@@ -1,0 +1,61 @@
+package urp
+
+import "container/list"
+
+// Cache constants from binaryurp/source/cache.hxx:35.
+const (
+	cacheSize   = 256
+	cacheIgnore = 0xFFFF
+)
+
+// lruCache is the writer-side cache (binaryurp/source/cache.hxx:39-91).
+//
+// A hit moves the entry to the front and reuses its index. A miss takes index
+// len(entries); when the cache is full the least recently used entry is evicted
+// and its index is reused. Indices are therefore stable for cached entries and
+// must be reproduced exactly, because the peer resolves them positionally.
+type lruCache[K comparable] struct {
+	size    int
+	entries map[K]*list.Element
+	order   *list.List // front = most recently used
+}
+
+type lruEntry[K comparable] struct {
+	key K
+	idx uint16
+}
+
+func newLRUCache[K comparable](size int) *lruCache[K] {
+	return &lruCache[K]{size: size, entries: make(map[K]*list.Element), order: list.New()}
+}
+
+func (c *lruCache[K]) add(key K) (uint16, bool) {
+	if e, ok := c.entries[key]; ok {
+		c.order.MoveToFront(e)
+		return e.Value.(*lruEntry[K]).idx, true //nolint:errcheck,forcetypeassert // the list only ever holds *lruEntry[K]
+	}
+
+	idx := uint16(len(c.entries))
+	if len(c.entries) >= c.size {
+		back := c.order.Back()
+		evicted := back.Value.(*lruEntry[K]) //nolint:errcheck,forcetypeassert // the list only ever holds *lruEntry[K]
+		idx = evicted.idx
+
+		c.order.Remove(back)
+		delete(c.entries, evicted.key)
+	}
+
+	e := c.order.PushFront(&lruEntry[K]{key: key, idx: idx})
+	c.entries[key] = e
+	return idx, false
+}
+
+// indexCache is the reader-side cache: a fixed array addressed by the index the
+// peer sent (binaryurp/source/readerstate.hxx:38-40). The reader never evicts.
+type indexCache[V any] struct {
+	entries [cacheSize]V
+}
+
+func (c *indexCache[V]) set(idx uint16, v V) { c.entries[idx] = v }
+
+func (c *indexCache[V]) get(idx uint16) V { return c.entries[idx] }

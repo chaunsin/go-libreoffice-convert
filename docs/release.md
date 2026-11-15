@@ -1,0 +1,91 @@
+# 发布流程
+
+> 对应 PRD §5.5 / §6（M5）、A15（CLI 与 SDK 同仓库同 tag）、AC-012。规格见 `docs/spec/spec-004-m5-release.md`。
+
+## 1. 版本策略
+
+- 遵循**语义化版本**（SemVer）；Go Module 路径 `github.com/chaunsin/go-libreoffice-convert`（A1），与仓库名一致。
+- **Go Module 不需要单独发布动作**：推送 `vX.Y.Z` tag 后，Go 工具链/模块代理直接按 tag 解析；`go.sum` 为空（零第三方依赖）。
+- **CLI 与 SDK 同仓库同 tag 发布**（A15）：`release.yml` 在 tag 推送时构建多平台 CLI 二进制并创建 GitHub Release。
+- CLI 源码内 `version` / `buildTime` / `commitHash` 均为 `var`（默认 `0.1.0` / `unknown` / `unknown`），release 构建用 `-ldflags "-X main.version=$TAG -X main.buildTime=<UTC RFC3339> -X main.commitHash=<git rev-parse HEAD>"` 注入，避免手工同步。本地等价入口：`make build-cli`（`VERSION=... make build-cli` 可指定版本）。`lo-convert --version` 或 `version` 子命令可查看三项构建信息。
+
+## 2. 发布前检查清单
+
+| # | 检查 | 命令 / 位置 |
+| --- | --- | --- |
+| 1 | 完整质量门 | `make check`（lint-config/build/vet/test/**race**/lint → 0 issues） |
+| 2 | AC-012 纯 Go 约束 | `make cross`（六平台编译 + 静态检查），报告 `docs/reports/ac-012-purego.md` |
+| 3 | 真实 Runtime 回归 | `LO_TEST_ENDPOINT=... go test ./uno ./converter -run 'TestM2\|TestVersionMatrix\|TestIntegration' -count=1` |
+| 4 | 稳定性与基准（版本级发布时） | `TestStabilityConversions`（1000 次）、`TestBenchChannels`，结果更新 `docs/compatibility.md` |
+| 5 | 26.2.x CI 矩阵结果 | `.github/workflows/ci.yml` 的 `lo-matrix` job（观测态）；结果须**人工回填**兼容性记录后才可升级为硬门禁 |
+| 6 | 文档一致性 | README 的「已验证版本」只在矩阵通过后更新；`docs/compatibility.md` 不得把未验证版本写成兼容 |
+| 7 | 外部 import 冒烟 | 见 §4 |
+
+## 3. 发布步骤
+
+```sh
+# 1. 确认本地与 CI 全绿（main 分支）
+make check && make cross
+
+# 2. 打带注释的 tag（本轮不执行，由维护者在发布窗口执行）
+git tag -s v0.1.0 -m "v0.1.0"
+git push origin v0.1.0
+```
+
+tag push 触发 `.github/workflows/release.yml`：
+
+1. `make check` + `make cross` 复核；
+2. 六平台 `CGO_ENABLED=0` CLI 构建（`-trimpath -ldflags "-s -w -X main.version=$TAG -X main.buildTime=$build_time -X main.commitHash=$commit_hash"`）；
+3. Unix 打包 `.tar.gz`、Windows 打包 `.zip`，生成 `SHA256SUMS`；
+4. `gh release create "$TAG" ... --generate-notes --verify-tag` 上传产物。
+
+产物命名：`lo-convert-<tag>-<os>-<arch>.tar.gz` / `.zip`。`workflow_dispatch` 可指定 tag 做**干跑**（只构建产物、不创建 Release）。
+
+## 4. 外部项目 `import` 冒烟
+
+Go Module 的可集成性由外部模块验证（不触 LibreOffice，只验证 import 与 API 形状）：
+
+```sh
+mkdir -p /tmp/lo-convert-smoke && cd /tmp/lo-convert-smoke
+cat > go.mod <<'EOF'
+module example.com/lo-convert-smoke
+
+go 1.26
+
+require github.com/chaunsin/go-libreoffice-convert v0.0.0
+
+replace github.com/chaunsin/go-libreoffice-convert => /path/to/go-libreoffice-convert
+EOF
+cat > main.go <<'EOF'
+package main
+
+import "github.com/chaunsin/go-libreoffice-convert/converter"
+
+func main() {
+	_ = converter.WithEndpoint("127.0.0.1:2002")
+	var req converter.Request
+	req.AutoDetectFilter = true
+	_ = req
+}
+EOF
+go build ./...
+```
+
+发布后可用 `go list -m -versions github.com/chaunsin/go-libreoffice-convert` 确认代理已收录 tag。
+
+## 5. CI 矩阵与版本回填
+
+| job | 状态 |
+| --- | --- |
+| `quality`（Go 1.26.x / stable） | 硬门禁 |
+| `cross`（六平台 + AC-012） | 硬门禁 |
+| `lo-matrix` 26.8.3.1 | 硬门禁 |
+| `lo-matrix` 26.2.7.2 | **观测态**（`continue-on-error`）：首次 CI 结果必须复制进 `docs/compatibility.md`，并明确标注版本/日期/机器；只有记录通过后才能去掉观测标记、升级为硬门禁 |
+
+「未验证版本不得宣称兼容」（AC-019 / A3）：观测态 job 即使通过，也**不会自动**改写文档或 README。
+
+## 6. 本轮交付边界
+
+- ✅ 本轮已交付：CI/release workflow、`make cross`/`make purego`、AC-012 报告、文档族、发布流程与检查清单、外部 import 冒烟方法。
+- ⛔ **本轮未执行**：`git tag`、`git push`、创建 GitHub Release、向模块代理发布——这些是需维护者在发布窗口触发的外部动作。
+- ⚠️ 26.2.x 在本机未实测（官方包下载超时、国内镜像无历史归档），CI job 结果待首次运行。

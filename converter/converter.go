@@ -1,0 +1,238 @@
+// Package converter is the public SDK for document conversion over URP
+// (FR-03~FR-20): single Convert, ConvertBatch, streaming (channel and
+// iter.Seq2), capability queries, output validation, security limits and a
+// scheduled worker pool. It contains no protocol logic: everything below it
+// lives in the pool, uno and urp packages.
+package converter
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/chaunsin/go-libreoffice-convert/pool"
+	"github.com/chaunsin/go-libreoffice-convert/uno"
+)
+
+// Converter owns the worker pool, the staging directory and the concurrency
+// cap. Build it with New; Close releases everything.
+type Converter struct {
+	opts     Options
+	p        *pool.Pool
+	temp     *tempSpace
+	sem      chan struct{}
+	log      *slog.Logger
+	ownsTemp bool
+	// exec is the per-task conversion unit (the test seam for batch/stream
+	// dispatch tests; production always uses run).
+	exec executor
+	// m carries the cumulative resource counters exposed via Metrics.
+	m metricsCounters
+
+	closed    atomic.Bool
+	closeOnce sync.Once
+}
+
+// New validates the options, establishes one session per endpoint (including
+// the first capability probe — AC-023 reports discovery failures instead of
+// building a degraded instance) and starts the health machinery. The staging
+// directory is created or verified here as well.
+func New(opts ...Option) (*Converter, error) {
+	o := defaultOptions()
+	for _, opt := range opts {
+		opt(&o)
+	}
+
+	endpoints, err := pool.ValidateEndpoints(o.Endpoints)
+	if err != nil {
+		return nil, fmt.Errorf("converter: %w", err)
+	}
+
+	o.Endpoints = endpoints
+
+	if verr := o.validate(len(endpoints)); verr != nil {
+		return nil, verr
+	}
+
+	dir, owned, err := setupTempDir(o.TempDir)
+	if err != nil {
+		return nil, err
+	}
+
+	p, err := pool.New(context.Background(), endpoints,
+		pool.WithHealthCheck(o.HealthCheckInterval, o.HealthCheckTimeout, o.HealthCheckFailures),
+		pool.WithReconnectPolicy(o.ReconnectPolicy),
+		pool.WithLogger(o.Logger),
+	)
+	if err != nil {
+		if owned {
+			_ = os.RemoveAll(dir)
+		}
+		return nil, fmt.Errorf("converter: %w", err)
+	}
+
+	maxWorkers := o.maxWorkers(len(endpoints))
+
+	c := &Converter{
+		opts:     o,
+		p:        p,
+		temp:     newTempSpace(dir, o.TempFileQuota),
+		sem:      make(chan struct{}, maxWorkers),
+		log:      o.Logger,
+		ownsTemp: owned,
+	}
+	c.exec = func(ctx context.Context, req Request) Result { return c.run(ctx, req) }
+	return c, nil
+}
+
+// Close is idempotent. It stops the health machinery and closes every
+// session. In-flight conversions are not waited on; their UNO calls fail with
+// connection errors once the sessions close. Every entry point returns
+// ErrClosed after Close.
+func (c *Converter) Close() error {
+	err := c.p.Close()
+	c.closed.Store(true)
+
+	if c.ownsTemp {
+		c.closeOnce.Do(func() {
+			_ = os.RemoveAll(c.temp.dir)
+		})
+	}
+	return err
+}
+
+// Closed reports whether the converter has been closed.
+func (c *Converter) Closed() bool { return c.closed.Load() }
+
+// Capabilities returns the snapshot of a healthy worker's Runtime (FR-14,
+// AC-005). It fails when the pool has no worker carrying a snapshot instead
+// of returning a "capability unknown" instance (FR-04 refresh rule).
+func (c *Converter) Capabilities(ctx context.Context) (*Capabilities, error) {
+	if err := c.checkOpen(); err != nil {
+		return nil, classify(OpCapabilities, "", err)
+	}
+
+	worker, caps := c.p.Capabilities()
+	if worker == nil || caps == nil {
+		return nil, classify(OpCapabilities, "", fmt.Errorf("%w: no worker with a capability snapshot", ErrWorkerUnavailable))
+	}
+	return capabilitiesView(worker.Endpoint(), worker.ConnectedAt(), caps), nil
+}
+
+// Runtime returns the Runtime identity of the connected LibreOffice (FR-14).
+func (c *Converter) Runtime(ctx context.Context) (*RuntimeInfo, error) {
+	caps, err := c.Capabilities(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &RuntimeInfo{ProductName: caps.ProductName, Version: caps.Version, BuildID: caps.BuildID}, nil
+}
+
+// RefreshCapabilities rebuilds every non-removed worker's snapshot (FR-04
+// explicit trigger; FR-09 rebuilds automatically after a reconnection).
+func (c *Converter) RefreshCapabilities(ctx context.Context) error {
+	if err := c.checkOpen(); err != nil {
+		return classify(OpCapabilities, "", err)
+	}
+
+	if err := c.p.RefreshCapabilities(ctx); err != nil {
+		return classify(OpCapabilities, "", err)
+	}
+	return nil
+}
+
+// Convert runs one conversion through the full FR-03 lifecycle. On failure
+// the returned Result is populated as far as the task got, with Err set to
+// the same *Error it returns.
+func (c *Converter) Convert(ctx context.Context, req Request) (Result, error) {
+	res := c.run(ctx, req)
+	return res, res.Err
+}
+
+// checkOpen reports whether the converter is still usable. Every entry point
+// calls it first so operations fail fast with ErrClosed after Close.
+func (c *Converter) checkOpen() error {
+	if c.closed.Load() {
+		return ErrClosed
+	}
+	return nil
+}
+
+// run bounds the task by the strictest of the three deadlines (A9), holds the
+// MaxWorkers throttle and delegates to convert.
+func (c *Converter) run(ctx context.Context, req Request) Result {
+	c.m.taskStart()
+
+	res := c.runTask(ctx, req)
+	c.m.taskDone(res)
+	return res
+}
+
+// runTask is the run body without the metrics bookkeeping.
+func (c *Converter) runTask(ctx context.Context, req Request) Result {
+	if err := c.checkOpen(); err != nil {
+		return failedResult(req, classify(OpAcquire, req.Source, err))
+	}
+
+	taskCtx, cancel, err := taskContext(ctx, req, c.opts.WorkerTimeout)
+	if err != nil {
+		return failedResult(req, classify(OpAcquire, req.Source, err))
+	}
+	defer cancel()
+
+	select {
+	case <-taskCtx.Done():
+		return failedResult(req, classify(OpAcquire, req.Source, taskCtx.Err()))
+	case c.sem <- struct{}{}:
+	}
+
+	defer func() { <-c.sem }()
+
+	return c.convert(taskCtx, req)
+}
+
+// taskContext derives the effective per-task deadline: the strictest of the
+// caller's remaining context deadline, Request.Timeout (L2) and
+// WorkerTimeout (L3). Cancellation of the parent stays attached.
+func taskContext(ctx context.Context, req Request, workerTimeout time.Duration) (context.Context, context.CancelFunc, error) {
+	deadline := time.Time{}
+	if d, ok := ctx.Deadline(); ok {
+		deadline = d
+	}
+
+	for _, d := range []time.Duration{req.Timeout, workerTimeout} {
+		if d <= 0 {
+			continue
+		}
+
+		if cand := time.Now().Add(d); deadline.IsZero() || cand.Before(deadline) {
+			deadline = cand
+		}
+	}
+
+	if deadline.IsZero() {
+		cctx, cancel := context.WithCancel(ctx)
+		return cctx, cancel, nil
+	}
+
+	if !time.Now().Before(deadline) {
+		return nil, nil, context.DeadlineExceeded
+	}
+
+	cctx, cancel := context.WithDeadline(ctx, deadline)
+	return cctx, cancel, nil
+}
+
+// failedResult builds the error result for a task that never started work.
+func failedResult(req Request, err *Error) Result {
+	return Result{
+		Source:      req.Source,
+		Destination: req.Destination,
+		Format:      uno.NormalizeFormat(req.Format),
+		Err:         err,
+	}
+}

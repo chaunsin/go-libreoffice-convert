@@ -1,0 +1,145 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      lo268_url:
+        description: 'Override the 26.8.x Linux tarball URL'
+        required: false
+        default: ''
+      lo262_url:
+        description: 'Override the 26.2.x Linux tarball URL'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # PRD §5.3: CI must cover Go 1.26 and the current stable toolchain.
+  quality:
+    name: quality (go ${{ matrix.go }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.26.x', 'stable']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          cache: true
+      - name: Install golangci-lint v2.15.0
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh \
+            | sh -s -- -b "$(go env GOPATH)/bin" v2.15.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: make check (lint-config/build/vet/test/race/lint)
+        run: make check
+
+  # AC-012 / A4: CGO_ENABLED=0 on every platform; Windows is compile-only.
+  cross:
+    name: cross compile + AC-012
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: true
+      - name: make cross
+        run: make cross
+      - name: Record AC-012 result
+        run: |
+          echo "### AC-012" >> "$GITHUB_STEP_SUMMARY"
+          echo "6/6 platforms built with CGO_ENABLED=0; no cgo, no third-party deps." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lo-convert-cross-binaries
+          path: dist/purego/*
+          if-no-files-found: error
+
+  # A3 version matrix. 26.8.x is a hard gate; 26.2.x is observational until
+  # its first CI result is recorded in docs/compatibility.md (M4 could not
+  # obtain a runnable 26.2 package locally). Never claim compatibility for an
+  # unverified version.
+  lo-matrix:
+    name: LO ${{ matrix.lo.version }} (${{ matrix.lo.mode }})
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.lo.mode == 'observational' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        lo:
+          - version: '26.8.3.1'
+            mode: 'gate'
+            url: 'https://downloadarchive.documentfoundation.org/libreoffice/old/26.8.3.1/deb/x86_64/LibreOffice_26.8.3.1_Linux_x86-64_deb.tar.gz'
+          - version: '26.2.7.2'
+            mode: 'observational'
+            url: 'https://downloadarchive.documentfoundation.org/libreoffice/old/26.2.7.2/deb/x86_64/LibreOffice_26.2.7.2_Linux_x86-64_deb.tar.gz'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: true
+      - name: Resolve LibreOffice package URL
+        id: pkg
+        env:
+          LO268_OVERRIDE: ${{ github.event.inputs.lo268_url || '' }}
+          LO262_OVERRIDE: ${{ github.event.inputs.lo262_url || '' }}
+          LO_VERSION: ${{ matrix.lo.version }}
+          LO_URL: ${{ matrix.lo.url }}
+        run: |
+          url="$LO_URL"
+          if [ "$LO_VERSION" = '26.8.3.1' ] && [ -n "$LO268_OVERRIDE" ]; then url="$LO268_OVERRIDE"; fi
+          if [ "$LO_VERSION" = '26.2.7.2' ] && [ -n "$LO262_OVERRIDE" ]; then url="$LO262_OVERRIDE"; fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      - name: Install official LibreOffice ${{ matrix.lo.version }}
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 5 -o /tmp/lo.tar.gz "${{ steps.pkg.outputs.url }}"
+          mkdir -p /tmp/lo-debs
+          tar -xzf /tmp/lo.tar.gz -C /tmp/lo-debs
+          sudo dpkg -i /tmp/lo-debs/*/DEBS/*.deb || sudo apt-get -f install -y
+          find /opt /usr -name soffice -type f -path '*/program/*' 2>/dev/null | head -3
+      - name: Start headless URP runtime (isolated profile, port 2002)
+        run: |
+          set -euo pipefail
+          soffice=$(find /opt /usr -name soffice -type f -path '*/program/*' 2>/dev/null | head -1)
+          if [ -z "$soffice" ]; then echo "soffice binary not found" >&2; exit 1; fi
+          "$soffice" --version
+          "$soffice" --headless --norestore --nodefault --nofirststartwizard \
+            '-env:UserInstallation=file:///tmp/lo-ci-profile' \
+            '--accept=socket,host=127.0.0.1,port=2002;urp;StarOffice.ComponentContext' &
+          for i in $(seq 1 90); do
+            if (echo > /dev/tcp/127.0.0.1/2002) 2>/dev/null; then echo "URP endpoint ready"; exit 0; fi
+            sleep 1
+          done
+          echo "URP endpoint did not open" >&2
+          exit 1
+      - name: FR-16 matrix + non-destructive integration tests
+        env:
+          LO_TEST_ENDPOINT: 127.0.0.1:2002
+          LO_VERSION: ${{ matrix.lo.version }}
+        run: |
+          set -o pipefail
+          go test ./uno ./converter \
+            -run 'TestM2|TestVersionMatrix|TestIntegration' \
+            -skip 'TestIntegrationReconnectLifecycle|TestStabilityMidFlightDisconnect' \
+            -v -count=1 -timeout 20m 2>&1 | tee /tmp/lo-matrix.log
+          echo "### LO $LO_VERSION (${{ matrix.lo.mode }})" >> "$GITHUB_STEP_SUMMARY"
+          grep -E 'MATRIX RESULT|^ok|^FAIL' /tmp/lo-matrix.log >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Observational-job notice
+        if: matrix.lo.mode == 'observational'
+        run: |
+          echo "26.2.x is OBSERVATIONAL: pass/fail must be copied into docs/compatibility.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "before this job is promoted to a required gate. Do not claim compatibility until then." >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,171 @@
+package urp
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+)
+
+// writer encodes outgoing messages and tracks the last type/OID/TID so they can
+// be omitted from subsequent headers (binaryurp/source/writer.cxx).
+type writer struct {
+	enc              *encoder
+	lastType         string
+	lastOID          string
+	lastTID          string
+	currentContextOn bool
+}
+
+func newWriter() *writer { return &writer{enc: newEncoder()} }
+
+func (w *writer) writeRequest(r *Request) error {
+	if r.Method == nil || r.Iface == nil {
+		return errors.New("urp: request without interface or method")
+	}
+
+	if len(r.Args) != len(r.Method.In) {
+		return fmt.Errorf("urp: %s expects %d in arguments, got %d", r.Method.Name, len(r.Method.In), len(r.Args))
+	}
+
+	fid := r.Method.FunctionID
+	// writer.cxx:235 — oneway methods must still be answered, except release.
+	forceSync := r.Method.OneWay && fid != FuncRelease
+	newType := r.Iface.Name != w.lastType
+	newOID := r.OID != w.lastOID
+	newTID := r.TID != w.lastTID
+
+	switch {
+	case newType || newOID || newTID || forceSync || fid > 0x3FFF:
+		flags := flagLongHeader | flagRequest
+		if newType {
+			flags |= flagNewType
+		}
+
+		if newOID {
+			flags |= flagNewOID
+		}
+
+		if newTID {
+			flags |= flagNewTID
+		}
+
+		if fid > 0xFF {
+			flags |= flagFunctionID16
+		}
+
+		if forceSync {
+			flags |= flagMoreFlags
+		}
+
+		w.enc.write8(flags)
+
+		if forceSync {
+			w.enc.write8(flagMustReply | flagSynchronous)
+		}
+
+		if fid <= 0xFF {
+			w.enc.write8(uint8(fid))
+		} else {
+			w.enc.write16(fid)
+		}
+
+		if newType {
+			if err := w.enc.writeType(r.Iface); err != nil {
+				return err
+			}
+		}
+
+		if newOID {
+			if err := w.enc.writeOid(r.OID); err != nil {
+				return err
+			}
+		}
+
+		if newTID {
+			if err := w.enc.writeTid(r.TID); err != nil {
+				return err
+			}
+		}
+	case fid <= 0x3F:
+		w.enc.write8(uint8(fid))
+	default:
+		w.enc.write8(flagRequest | uint8(fid>>8))
+		w.enc.write8(uint8(fid & 0xFF))
+	}
+
+	if w.currentContextOn && r.OID != ProtocolPropertiesOID && fid != FuncRelease {
+		// The Go side exports no UNO service object, so the current context is
+		// always null (bridge.cxx:287-300 with an empty UnoInterfaceReference).
+		if err := w.enc.writeValue(TypeXCurrentContext, Interface{}); err != nil {
+			return err
+		}
+	}
+
+	for i, t := range r.Method.In {
+		if err := w.enc.writeValue(t, r.Args[i]); err != nil {
+			return err
+		}
+	}
+
+	w.lastType = r.Iface.Name
+	w.lastOID = r.OID
+	w.lastTID = r.TID
+	return nil
+}
+
+func (w *writer) writeReply(r *Reply) error {
+	newTID := r.TID != w.lastTID
+
+	flags := flagLongHeader
+	if r.Exception {
+		flags |= flagException
+	}
+
+	if newTID {
+		flags |= flagNewTID
+	}
+
+	w.enc.write8(flags)
+
+	if newTID {
+		if err := w.enc.writeTid(r.TID); err != nil {
+			return err
+		}
+	}
+
+	if r.Exception {
+		if err := w.enc.writeValue(TypeAny, r.Return); err != nil {
+			return err
+		}
+	} else {
+		if r.Method == nil {
+			return errors.New("urp: reply without method")
+		}
+
+		if err := w.enc.writeValue(r.Method.Return, r.Return); err != nil {
+			return err
+		}
+
+		if len(r.OutArgs) != len(r.Method.Out) {
+			return fmt.Errorf("urp: %s expects %d out arguments, got %d", r.Method.Name, len(r.Method.Out), len(r.OutArgs))
+		}
+
+		for i, t := range r.Method.Out {
+			if err := w.enc.writeValue(t, r.OutArgs[i]); err != nil {
+				return err
+			}
+		}
+	}
+
+	w.lastTID = r.TID
+	return nil
+}
+
+// frame wraps a message body in the 8-byte block header: big-endian body size
+// followed by message count (writer.cxx:409-416).
+func frame(body []byte) []byte {
+	out := make([]byte, 8, 8+len(body))
+	binary.BigEndian.PutUint32(out[0:4], uint32(len(body)))
+	binary.BigEndian.PutUint32(out[4:8], 1)
+	return append(out, body...)
+}

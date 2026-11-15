@@ -11,6 +11,9 @@
 # Test binary, built with `go test -c`
 *.test
 
+# Generated cross-compilation artifacts (AC-012 / make cross)
+dist/
+
 # Code coverage profiles and other test artifacts
 *.out
 coverage.*
@@ -31,3 +34,15 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# macOS
+.DS_Store
+
+# AGENT
+.workbuddy
+
+# LibreOffice official source reference (local use only, never commit/upload)
+references/
+
+# WorkBuddy local session memory (skills/ are committed, memory/ stays local)
+/.workbuddy/memory/

@@ -1,0 +1,92 @@
+# URP 协议实现记录与 UNO 类型系统
+
+> 官方源码基线：本地 `references/libreoffice/core` @ `34554daa75201720d66f503661ab6a6ea558eb73`（仅用于源码研究，不进提交）。M0 报告见 `docs/decisions-and-open-questions.md` §5；实测 Runtime 为 LibreOffice 26.8.3.1。
+
+## 1. 连接与握手
+
+- UNO URL：`uno:socket,host=127.0.0.1,port=2002;urp;StarOffice.ComponentContext`。SDK 只做 TCP 连接，不启动进程；URL 解析口径与官方 `unourl.cxx` / `connector.cxx` 逐行核对（M0 结论）。
+- `urp/handshake.go` 完成协议握手并解析 `StarOffice.ComponentContext` 初始对象引用；`urp/conn.go` 维护长连接、请求/回复匹配与关闭语义，**TCP_NODELAY 已确认非问题**。
+- M0 门槛（AC-001）：完整会话初始化 + 一次无参 UNO 调用，返回值与官方 SDK 客户端一致；golden 向量取自官方实现真实字节流，保存在 `uno/wirecapture_test.go` / `urp/realwire_test.go`，非手写猜测。
+- 连接断开由 `urp.ErrClosed` / `*net.OpError` / `io.EOF` 上抛，`converter` 映射为 `CONNECTION`，`pool` 触发重连。
+
+## 2. 消息与编解码（`urp/`）
+
+| 文件 | 职责 |
+| --- | --- |
+| `message.go` / `reader.go` / `writer.go` | 消息头、请求/回复帧、块读取与写入 |
+| `encode.go` / `decode.go` | 标量、`Any`、`Struct`、`Sequence`、接口引用、异常回复的编解码 |
+| `type.go` / `typeclass.go` | 类型描述、注册表、内置类型、序列类型构造 |
+| `cache.go` | 类型/对象缓存，避免重复解析 |
+| `conn.go` / `handshake.go` | 连接生命周期、握手、请求分发 |
+
+编解码规则：复合类型的字段按 **基类成员在前、自身成员按 IDL 声明顺序**（`marshal.cxx:272-296`、`unmarshal.cxx:463-484`）排列；未知类型名**报错而非猜测**（PRD H8）。协议层不打印日志、不理解业务语义。
+
+## 3. 类型系统
+
+```go
+type Type struct {
+    Class TypeClass          // interface/struct/exception/enum/sequence/...
+    Name  string             // canonical UNO name, e.g. "[]com.sun.star.beans.PropertyValue"
+    Elem  *Type              // sequence element
+    Base  *Type              // struct/exception 基类
+    Fields []Field           // 自身成员（声明顺序）
+    Values []int32           // enum 合法值
+}
+type Any struct { Type *Type; Value any }
+type Struct struct { Type *Type; Values []any }   // wire order = Type.MemberTypes()
+type Interface struct { OID string; Type *Type } // OID 为空 = 空引用
+type Method struct { Name; FunctionID; In; Out; Return; OneWay; Exceptions }
+```
+
+- `MemberTypes()` 递归展开基类成员，保证异常/结构体解码顺序正确。
+- **FunctionID 编号规则**（`cppu/source/typelib/typelib.cxx:297-359`）：按 `ppAllMembers` 顺序编号，基接口方法在前、自身方法按 IDL 声明顺序，且读写属性各占额外槽位；`XInterface` 贡献 `queryInterface=0`、`acquire=1`（保留）、`release=2`。所有方法 ID 均从官方 IDL 核验并在 `uno/interfaces_test.go` 锁定，再经真实 Runtime 验证。
+
+## 4. 接口与方法表（`uno/interfaces.go`）
+
+已注册并实测的接口（均基于稳定 UNO 接口，不按版本分支）：
+
+| 接口 | 用途 | 关键方法 |
+| --- | --- | --- |
+| `XComponentLoader` | Desktop 加载文档 | `loadComponentFromURL` |
+| `XStorable` | 导出 | `storeToURL` |
+| `XCloseable` / `XComponent` | 关闭 / 释放 | `close(false)`、`dispose` |
+| `XServiceInfo` | 读加载文档的服务名 | `getSupportedServiceNames` |
+| `XMultiServiceFactory` / `XMultiComponentFactory` | 创建服务（配置提供者等） | `createInstanceWithArguments`、`createInstanceWithContext` |
+| `XNameAccess` / `XElementAccess` | 配置节点、FilterFactory/TypeDetection 条目 | `getByName`、`getElementNames` |
+| `XDesktop` / `XEnumerationAccess` / `XEnumeration` | 「可接受新加载」探针 | `getComponents`、`createEnumeration`、`hasMoreElements`、`nextElement` |
+
+结构体/异常：`PropertyValue`、`NamedValue`、`PropertyState`、`IOException`、`IllegalArgumentException`、`DisposedException`、`CloseVetoException`、`NoSuchElementException`、`WrappedTargetException`，以及密码交互异常链（`PasswordRequest` / `DocumentPasswordRequest(2)` / `DocumentMSPasswordRequest(2)` / `ClassifiedInteractionRequest` / `InteractionClassification` / `PasswordRequestMode`）。
+
+媒体描述符常量（官方 IDL 核验）：`MacroExecutionMode.NEVER_EXECUTE = 0`、`UpdateDocMode.NO_UPDATE = 0`；Filter 位含 `EXPORT` / `DEFAULT`（`writer_pdf_Export` 实测 `Flags=0x80042`）。
+
+## 5. 能力表来源（FR-04 / AC-022）
+
+```
+ConfigurationProvider → /org.openoffice.Setup/Product (Runtime 名称/版本)
+FilterFactory.getElementNames() → 逐个 getByName() → PropertyValue 序列 → Filter 记录
+TypeDetection.getByName(Type) → Extensions 关联 → 规范化后并入 Filter
+```
+
+- 26.8.3.1 实测 **252 个 Filter**；每个文档服务对 PDF 只有唯一 EXPORT Filter。
+- `uno/filter.go` 的 `NormalizeFormat` / `ResolveFilter` 是纯函数：显式 `FilterName` 优先，否则按规范化后的扩展名/内部 Type 精确匹配，多个候选时 `DEFAULT` 消歧，仍歧义则报 `ErrAmbiguousFilter` 并列出候选。
+- 能力快照不可变、访问器深拷贝；`Extensions` 等字段**只来自 TypeDetection 关联**，不虚构。
+
+## 6. 文件 URL（`uno/fileurl.go`）
+
+本地路径转 `file://` URL 时按官方 `unourl.cxx` 口径编码；实测中文、空格、`#` 路径均可正常加载/导出（M2 验收：`样 本#1.docx` → `中文 输出#1.pdf`）。目录白名单与符号链接穿越由 `converter/limits.go` 在 URP 调用前拦截，不向 LO 传递任意用户 URL。
+
+## 7. 实测事实与边界（M2/M3/M4）
+
+| 事实 | 结论 |
+| --- | --- |
+| 无 `InteractionHandler` 的 headless 加载加密文档 / 损坏文件 | `loadComponentFromURL` 都返回**空引用**，不抛密码异常族；`converter/sniff.go` 用 CFB 头 / ODF manifest `encryption-data` 嗅探区分 `ENCRYPTED_DOCUMENT` 与 `IO` |
+| 垃圾字节/空 `.docx` | LO 文本回退会**成功导入**，不能作为失败素材；确定性失败素材 = 合法 zip 含非文档条目 |
+| `BuildID` | 无稳定远程 UNO 来源，`RuntimeInfo.BuildID` 恒空，不用本地 `version.ini` 冒充 |
+| 「可接受新加载」探针 | 必须通过 `XDesktop.getComponents()` 枚举计数为 0；早期用 `createEnumeration` 直接探测曾误伤 bridge，已修复（决策文档 §6） |
+| 26.2.x | 本机未实测，CI 矩阵 job 已就位；结果未回填前不宣称兼容（[兼容性记录](compatibility.md)） |
+
+## 8. 参考
+
+- 官方文档/源码：`references/libreoffice/core` 下 `offapi/com/sun/star/**/*.idl`、`udkapi/com/sun/star/**/*.idl`、`cppuhelper/source/`、`remotebridges/`（sparse-checkout，本地研究用）。
+- 测试向量：`urp/*_test.go`（golden 字节流）、`uno/wirecapture_test.go`、`uno/conversion_test.go`（真实 Runtime 接口编号验证）。
+- 决策与偏差：`docs/decisions-and-open-questions.md` §5/§6。

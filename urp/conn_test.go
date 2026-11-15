@@ -1,0 +1,633 @@
+package urp
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakePeer plays the LibreOffice side of a connection. It reuses the codec but
+// keeps its own caches and last-type/OID/TID state, so a framing or cache bug on
+// either side shows up as a decode failure.
+type fakePeer struct {
+	nc net.Conn
+
+	mu      sync.Mutex
+	w       *writer
+	pending map[string]*Request
+
+	rd       *reader
+	incoming chan any
+	failed   chan error
+}
+
+func (p *fakePeer) loop() {
+	var hdr [8]byte
+
+	for {
+		if _, err := io.ReadFull(p.nc, hdr[:]); err != nil {
+			p.failed <- err
+			return
+		}
+
+		size := binary.BigEndian.Uint32(hdr[0:4])
+
+		body := make([]byte, size)
+		if _, err := io.ReadFull(p.nc, body); err != nil {
+			p.failed <- err
+			return
+		}
+
+		p.mu.Lock()
+		p.rd.startBlock(body)
+		msg, err := p.rd.readMessage(p.pending, p.w.currentContextOn)
+		p.mu.Unlock()
+
+		if err != nil {
+			p.failed <- err
+			return
+		}
+
+		p.incoming <- msg
+	}
+}
+
+func (p *fakePeer) next(t *testing.T) any {
+	t.Helper()
+
+	select {
+	case msg := <-p.incoming:
+		return msg
+	case err := <-p.failed:
+		t.Fatalf("peer read failed: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for a message")
+	}
+
+	return nil
+}
+
+func (p *fakePeer) nextRequest(t *testing.T) *incomingRequest {
+	t.Helper()
+
+	msg := p.next(t)
+
+	req, ok := msg.(*incomingRequest)
+	if !ok {
+		t.Fatalf("message = %T, want *incomingRequest", msg)
+	}
+
+	return req
+}
+
+func (p *fakePeer) reply(t *testing.T, r *Reply) {
+	t.Helper()
+
+	p.mu.Lock()
+
+	p.w.enc.buf = p.w.enc.buf[:0]
+	if err := p.w.writeReply(r); err != nil {
+		p.mu.Unlock()
+		t.Fatalf("peer writeReply: %v", err)
+	}
+
+	body := frame(p.w.enc.buf)
+	p.mu.Unlock()
+
+	if _, err := p.nc.Write(body); err != nil {
+		t.Fatalf("peer write: %v", err)
+	}
+}
+
+func (p *fakePeer) request(t *testing.T, r *Request) {
+	t.Helper()
+
+	p.mu.Lock()
+	p.pending[r.TID] = r
+
+	p.w.enc.buf = p.w.enc.buf[:0]
+	if err := p.w.writeRequest(r); err != nil {
+		p.mu.Unlock()
+		t.Fatalf("peer writeRequest: %v", err)
+	}
+
+	body := frame(p.w.enc.buf)
+	p.mu.Unlock()
+
+	if _, err := p.nc.Write(body); err != nil {
+		t.Fatalf("peer write: %v", err)
+	}
+}
+
+func (p *fakePeer) setCurrentContext(on bool) {
+	p.mu.Lock()
+	p.w.currentContextOn = on
+	p.mu.Unlock()
+}
+
+// The client wins the random comparison, so it commits CurrentContext itself.
+func TestHandshakeClientCommits(t *testing.T) {
+	c, p := pipePair(t)
+	done := handshakeAsync(c)
+
+	req := p.nextRequest(t)
+	if req.OID != ProtocolPropertiesOID || req.FunctionID != FuncRequestChange {
+		t.Fatalf("first message = %+v, want requestChange", req)
+	}
+
+	if req.TID != ProtocolPropertiesTID {
+		t.Fatalf("TID = %q, want %q", req.TID, ProtocolPropertiesTID)
+	}
+
+	if _, ok := req.Args[0].(int32); !ok {
+		t.Fatalf("requestChange argument = %#v, want long", req.Args[0])
+	}
+
+	p.reply(t, &Reply{TID: req.TID, Method: MethodRequestChange, Return: int32(1)})
+
+	commit := p.nextRequest(t)
+	if commit.FunctionID != FuncCommitChange {
+		t.Fatalf("second message = %+v, want commitChange", commit)
+	}
+
+	props, ok := commit.Args[0].([]any)
+	if !ok || len(props) != 1 {
+		t.Fatalf("commitChange argument = %#v, want one property", commit.Args[0])
+	}
+
+	prop, ok := props[0].(*Struct)
+	if !ok {
+		t.Fatalf("property = %T, want *Struct", props[0])
+	}
+
+	if prop.Values[0] != CurrentContextProperty {
+		t.Fatalf("property = %#v, want CurrentContext", prop.Values[0])
+	}
+
+	p.reply(t, &Reply{TID: commit.TID, Method: MethodCommitChange})
+
+	waitHandshake(t, done)
+
+	if !c.CurrentContextMode() {
+		t.Fatal("CurrentContext mode off after a successful commitChange")
+	}
+}
+
+// The peer rejects CurrentContext, so negotiation still succeeds but the writer
+// must not emit a current context.
+func TestHandshakeCurrentContextRejected(t *testing.T) {
+	c, p := pipePair(t)
+	done := handshakeAsync(c)
+
+	req := p.nextRequest(t)
+	p.reply(t, &Reply{TID: req.TID, Method: MethodRequestChange, Return: int32(1)})
+
+	commit := p.nextRequest(t)
+	p.reply(t, &Reply{
+		TID:       commit.TID,
+		Method:    MethodCommitChange,
+		Exception: true,
+		Return:    invalidProtocolChange(nil),
+	})
+
+	waitHandshake(t, done)
+
+	if c.CurrentContextMode() {
+		t.Fatal("CurrentContext mode on after InvalidProtocolChangeException")
+	}
+}
+
+// The peer wins the comparison: it answers 0 to our requestChange, sends its own
+// requestChange, then commits. We must reply 1 and accept its commit.
+func TestHandshakePeerCommits(t *testing.T) {
+	c, p := pipePair(t)
+	done := handshakeAsync(c)
+
+	ours := p.nextRequest(t)
+
+	random, ok := ours.Args[0].(int32)
+	if !ok {
+		t.Fatalf("requestChange argument = %T, want int32", ours.Args[0])
+	}
+
+	if random == int32(^uint32(0)>>1) {
+		t.Skip("client drew the maximum int32; peer cannot outrank it")
+	}
+
+	p.request(t, &Request{
+		TID: ProtocolPropertiesTID, OID: ProtocolPropertiesOID, Iface: TypeXProtocolProps,
+		Method: MethodRequestChange, Args: []any{random + 1},
+	})
+
+	ourReply := p.next(t)
+	if r, ok := ourReply.(*incomingReply); !ok || r.Return != int32(1) {
+		t.Fatalf("our requestChange reply = %#v, want long 1", ourReply)
+	}
+
+	p.reply(t, &Reply{TID: ours.TID, Method: MethodRequestChange, Return: int32(0)})
+
+	p.request(t, &Request{
+		TID: ProtocolPropertiesTID, OID: ProtocolPropertiesOID, Iface: TypeXProtocolProps,
+		Method: MethodCommitChange,
+		Args:   []any{[]any{&Struct{Type: TypeProtocolProperty, Values: []any{CurrentContextProperty, Any{Type: TypeVoid}}}}},
+	})
+
+	commitReply := p.next(t)
+	if r, ok := commitReply.(*incomingReply); !ok || r.Exception {
+		t.Fatalf("our commitChange reply = %#v, want success", commitReply)
+	}
+
+	p.setCurrentContext(true)
+
+	waitHandshake(t, done)
+
+	if !c.CurrentContextMode() {
+		t.Fatal("CurrentContext mode off after the peer committed it")
+	}
+}
+
+// Equal random numbers force both sides to draw again.
+func TestHandshakeEqualRandomRetries(t *testing.T) {
+	c, p := pipePair(t)
+	done := handshakeAsync(c)
+
+	ours := p.nextRequest(t)
+
+	random, ok := ours.Args[0].(int32)
+	if !ok {
+		t.Fatalf("requestChange argument = %T, want int32", ours.Args[0])
+	}
+
+	p.request(t, &Request{
+		TID: ProtocolPropertiesTID, OID: ProtocolPropertiesOID, Iface: TypeXProtocolProps,
+		Method: MethodRequestChange, Args: []any{random},
+	})
+
+	msg := p.next(t)
+
+	r, ok := msg.(*incomingReply)
+	if !ok {
+		t.Fatalf("message = %T, want *incomingReply", msg)
+	}
+
+	if r.Return != int32(-1) {
+		t.Fatalf("reply to equal random = %#v, want -1", r)
+	}
+
+	p.reply(t, &Reply{TID: ours.TID, Method: MethodRequestChange, Return: int32(-1)})
+
+	retry := p.nextRequest(t)
+	if retry.FunctionID != FuncRequestChange {
+		t.Fatalf("after a tie = %+v, want a fresh requestChange", retry)
+	}
+
+	p.reply(t, &Reply{TID: retry.TID, Method: MethodRequestChange, Return: int32(1)})
+
+	commit := p.nextRequest(t)
+	p.reply(t, &Reply{TID: commit.TID, Method: MethodCommitChange})
+
+	waitHandshake(t, done)
+}
+
+// A peer that predates protocol properties answers RuntimeException; the bridge
+// must fall back to no CurrentContext instead of failing (bridge.cxx:634-648).
+func TestHandshakeLegacyPeer(t *testing.T) {
+	c, p := pipePair(t)
+	done := handshakeAsync(c)
+
+	req := p.nextRequest(t)
+	p.reply(t, &Reply{
+		TID: req.TID, Method: MethodRequestChange, Exception: true,
+		Return: Any{Type: TypeRuntimeException, Value: &Struct{
+			Type: TypeRuntimeException, Values: []any{"unsupported", Interface{}},
+		}},
+	})
+
+	waitHandshake(t, done)
+
+	if c.CurrentContextMode() {
+		t.Fatal("CurrentContext mode on for a legacy peer")
+	}
+}
+
+func TestCallRoundTrip(t *testing.T) {
+	c, p := negotiatedPair(t)
+	want := Any{Type: TypeXInterface, Value: Interface{OID: "remote-1", Type: TypeXInterface}}
+
+	type result struct {
+		ret any
+		err error
+	}
+
+	ch := make(chan result, 1)
+
+	go func() {
+		ret, _, err := c.Call(context.Background(), "oid-1", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+		ch <- result{ret, err}
+	}()
+
+	req := p.nextRequest(t)
+	if req.OID != "oid-1" || req.FunctionID != FuncQueryInterface {
+		t.Fatalf("request = %+v", req)
+	}
+
+	if req.Args[0] != TypeXInterface {
+		t.Fatalf("argument = %#v, want XInterface type", req.Args[0])
+	}
+
+	p.reply(t, &Reply{TID: req.TID, Method: MethodQueryInterface, Return: want})
+
+	select {
+	case got := <-ch:
+		if got.err != nil {
+			t.Fatalf("Call: %v", got.err)
+		}
+
+		if got.ret != want {
+			t.Fatalf("return = %#v, want %#v", got.ret, want)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Call timed out")
+	}
+}
+
+func TestCallRemoteException(t *testing.T) {
+	c, p := negotiatedPair(t)
+	ch := make(chan error, 1)
+
+	go func() {
+		_, _, err := c.Call(context.Background(), "oid-1", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+		ch <- err
+	}()
+
+	req := p.nextRequest(t)
+	p.reply(t, &Reply{
+		TID: req.TID, Method: MethodQueryInterface, Exception: true,
+		Return: Any{Type: TypeRuntimeException, Value: &Struct{
+			Type: TypeRuntimeException, Values: []any{"no such object", Interface{}},
+		}},
+	})
+
+	select {
+	case err := <-ch:
+		var re *RemoteError
+		if !errors.As(err, &re) {
+			t.Fatalf("error = %v, want *RemoteError", err)
+		}
+
+		if re.Type != TypeRuntimeException || re.Message != "no such object" {
+			t.Fatalf("RemoteError = %+v", re)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Call timed out")
+	}
+}
+
+func TestCallContextCancel(t *testing.T) {
+	c, p := negotiatedPair(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := make(chan error, 1)
+
+	go func() {
+		_, _, err := c.Call(ctx, "oid-1", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+		ch <- err
+	}()
+
+	req := p.nextRequest(t)
+
+	cancel()
+
+	select {
+	case err := <-ch:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled Call did not return")
+	}
+
+	// A late reply must still be decodable and then dropped, not kill the
+	// connection or be mistaken for a new call's answer.
+	p.reply(t, &Reply{TID: req.TID, Method: MethodQueryInterface, Return: Any{Type: TypeVoid}})
+
+	c.mu.Lock()
+	waiters := len(c.waiters)
+	c.mu.Unlock()
+
+	if waiters != 0 {
+		t.Fatalf("waiters = %d after a late reply, want 0", waiters)
+	}
+
+	// The connection must still serve new calls.
+	ch2 := make(chan error, 1)
+
+	go func() {
+		_, _, err := c.Call(context.Background(), "oid-2", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+		ch2 <- err
+	}()
+
+	req2 := p.nextRequest(t)
+	p.reply(t, &Reply{TID: req2.TID, Method: MethodQueryInterface, Return: Any{Type: TypeVoid}})
+
+	if err := <-ch2; err != nil {
+		t.Fatalf("Call after a late reply: %v", err)
+	}
+}
+
+func TestCallBeforeHandshake(t *testing.T) {
+	c, _ := pipePair(t)
+	if _, _, err := c.Call(context.Background(), "o", TypeXInterface, MethodQueryInterface, []any{TypeXInterface}); err == nil {
+		t.Fatal("Call before handshake accepted, want error")
+	}
+}
+
+func TestConcurrentCalls(t *testing.T) {
+	c, p := negotiatedPair(t)
+
+	const n = 16
+
+	var wg sync.WaitGroup
+
+	errs := make(chan error, n)
+
+	for range n {
+		wg.Go(func() {
+			_, _, err := c.Call(context.Background(), "oid-1", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+			errs <- err
+		})
+	}
+
+	for i := range n {
+		req := p.nextRequest(t)
+		p.reply(t, &Reply{
+			TID: req.TID, Method: MethodQueryInterface,
+			Return: Any{Type: TypeLong, Value: int32(i)},
+		})
+	}
+
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent Call: %v", err)
+		}
+	}
+}
+
+func TestReleaseIsOneWay(t *testing.T) {
+	c, p := negotiatedPair(t)
+	if err := c.Release("oid-1", TypeXInterface); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	req := p.nextRequest(t)
+	if req.FunctionID != FuncRelease || req.OID != "oid-1" {
+		t.Fatalf("release request = %+v", req)
+	}
+
+	if len(req.Args) != 0 {
+		t.Fatalf("release args = %#v, want none", req.Args)
+	}
+}
+
+func TestPeerCloseFailsPendingCall(t *testing.T) {
+	c, p := negotiatedPair(t)
+	ch := make(chan error, 1)
+
+	go func() {
+		_, _, err := c.Call(context.Background(), "oid-1", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+		ch <- err
+	}()
+
+	p.nextRequest(t)
+	_ = p.nc.Close()
+
+	select {
+	case err := <-ch:
+		if err == nil {
+			t.Fatal("Call survived a peer disconnect")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Call did not notice the peer disconnect")
+	}
+
+	if _, _, err := c.Call(context.Background(), "o", TypeXInterface, MethodQueryInterface, []any{TypeXInterface}); err == nil {
+		t.Fatal("Call on a dead connection accepted, want error")
+	}
+}
+
+func TestCloseIsIdempotent(t *testing.T) {
+	c, _ := pipePair(t)
+	if err := c.Close(); err != nil {
+		t.Fatalf("first Close: %v", err)
+	}
+
+	if err := c.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+
+	if _, _, err := c.Call(context.Background(), "o", TypeXInterface, MethodQueryInterface, []any{TypeXInterface}); !errors.Is(err, ErrClosed) {
+		t.Fatalf("error = %v, want ErrClosed", err)
+	}
+}
+
+func TestHandshakeTwiceRejected(t *testing.T) {
+	c, _ := negotiatedPair(t)
+	if err := c.Handshake(context.Background()); err == nil {
+		t.Fatal("second Handshake accepted, want error")
+	}
+}
+
+func TestZeroMessageCountRejected(t *testing.T) {
+	client, server := net.Pipe()
+
+	c := NewConn(client, NewRegistry())
+	defer func() { _ = c.Close() }()
+	defer func() { _ = server.Close() }()
+
+	var hdr [8]byte // size 0, count 0
+
+	go func() { _, _ = server.Write(hdr[:]) }()
+
+	select {
+	case <-c.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("zero-count block did not terminate the connection")
+	}
+
+	if err := c.failure(); err == nil || errors.Is(err, ErrClosed) {
+		t.Fatalf("error = %v, want a protocol error", err)
+	}
+}
+
+func newFakePeer(nc net.Conn) *fakePeer {
+	p := &fakePeer{
+		nc:       nc,
+		w:        newWriter(),
+		pending:  make(map[string]*Request),
+		rd:       newReader(testRegistry()),
+		incoming: make(chan any, 32),
+		failed:   make(chan error, 1),
+	}
+	go p.loop()
+
+	return p
+}
+
+// pipePair returns a negotiated-ready client and its peer.
+func pipePair(t *testing.T) (*Conn, *fakePeer) {
+	t.Helper()
+
+	client, server := net.Pipe()
+	p := newFakePeer(server)
+	c := NewConn(client, NewRegistry())
+
+	t.Cleanup(func() {
+		_ = c.Close()
+		_ = server.Close()
+	})
+
+	return c, p
+}
+
+func handshakeAsync(c *Conn) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- c.Handshake(context.Background()) }()
+
+	return done
+}
+
+func waitHandshake(t *testing.T, done <-chan error) {
+	t.Helper()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("handshake: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("handshake timed out")
+	}
+}
+
+func negotiatedPair(t *testing.T) (*Conn, *fakePeer) {
+	t.Helper()
+
+	c, p := pipePair(t)
+	done := handshakeAsync(c)
+	req := p.nextRequest(t)
+	p.reply(t, &Reply{TID: req.TID, Method: MethodRequestChange, Return: int32(1)})
+
+	commit := p.nextRequest(t)
+	p.reply(t, &Reply{TID: commit.TID, Method: MethodCommitChange})
+	waitHandshake(t, done)
+	p.setCurrentContext(true)
+
+	return c, p
+}
