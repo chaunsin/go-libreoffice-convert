@@ -1,4 +1,4 @@
-// Copyright (c) 2024-2026 chaunsin
+// Copyright (c) 2026 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 // Package uno implements the minimal UNO client needed to reach a LibreOffice
