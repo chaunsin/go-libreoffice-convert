@@ -17,6 +17,7 @@ linters:
     - cyclop # 圈复杂度（执行路径）
     - contextcheck # 存在争议 
     - err113 # 不能定义局部错误只能定期全局变量方式
+    - exhaustruct # 自 v2.13.0 起弃用，由 exhaustruct_v5 取代（配置见下方 settings.exhaustruct_v5）
     - ireturn # 存在误报
     - interfacebloat #接口定义允许的最大方法数
     - gochecknoinits # 检查是否使用了init方法
@@ -307,52 +308,10 @@ linters:
       # 默认值：false
       default-case-required: false
 
-    exhaustruct:
-      # 需要处理的类型名称的正则表达式列表。
-      # 匿名结构体可以通过 '<anonymous>' 别名匹配。
-      #
-      # 每个正则表达式必须匹配完整的类型名称，包括包路径。
-      # 例如，要匹配类型 `net/http.Cookie`，正则表达式应为 `.*/http\.Cookie`，
-      # 而不是 `http\.Cookie`。
-      # 默认值：[]
-      include:
-        - '.+\.Test'
-        - 'example\.com/package\.ExampleStruct[\d]{1,2}'
-      # 要从处理中排除的类型名称的正则表达式列表。
-      # 匿名结构体可以通过 '<anonymous>' 别名匹配。
-      # 优先级高于 `include`。
-      # 每个正则表达式必须匹配完整的类型名称，包括包路径。
-      # 例如，要匹配类型 `net/http.Cookie`，正则表达式应为 `.*/http\.Cookie`，
-      # 而不是 `http\.Cookie`。
-      # 默认值：[]
-      exclude: []
-  
-      # 允许空结构体，实际上是将其从检查中排除。
-      # 默认值：false
-      allow-empty: false
-
-      # 允许为空的类型名称的正则表达式列表。
-      # 匿名结构体可以通过 '<anonymous>' 别名匹配。
-      # 每个正则表达式必须匹配完整的类型名称，包括包路径。
-      # 例如，要匹配类型 `net/http.Cookie`，正则表达式应为 `.*/http\.Cookie`，
-      # 而不是 `http\.Cookie`。
-      # 默认值：[]
-      allow-empty-rx:
-        - '.*/http\.Cookie'
-
-      # 允许在 return 语句中使用空结构体。
-      # 默认值：false
-      allow-empty-returns: false
-
-      # 允许在变量声明中使用空结构体。
-      # 默认值：false
-      allow-empty-declarations: false
-
-    # default: all 会同时启用 exhaustruct_v5（exhaustruct 自 v2.13.0 起被它取代）。
+    # exhaustruct（v3）已在上面 disable 中关闭（v2.13.0 起弃用），只保留它的替代者 exhaustruct_v5。
     # v5 的 enforce-patterns 语义是"追加必检类型"，不是 v3 include 的白名单：
     # 它默认检查全部结构体，只有 ignore-patterns 能缩小范围。
-    # 上面 exhaustruct.include 的两条正则在本仓库匹配不到任何类型，等价于不检查，
-    # 这里用 ignore-patterns 复现同一意图，避免要求 urp.Type / urp.Method 这类
+    # 这里用 ignore-patterns 关闭检查，避免要求 urp.Type / urp.Method 这类
     # "按 Class 只填相关字段"的协议描述类型补全 nil 字段。
     # 详见 docs/decisions-and-open-questions.md。
     exhaustruct_v5:
@@ -2246,9 +2205,11 @@ formatters:
       # 默认值：""
       module-path: ""
 
-      # 选择是否使用额外规则。
+      # 选择是否使用额外规则（弃用的单一开关 extra-rules 等价拆分为下面两项）。
       # 默认值：false
-      extra-rules: true
+      extra:
+        group-params: true
+        clothe-returns: true
 
     goimports:
       # 前缀列表，如果设置，则检查导入路径

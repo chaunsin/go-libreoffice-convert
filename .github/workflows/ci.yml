@@ -32,11 +32,12 @@ jobs:
       matrix:
         go: ['1.26.x', 'stable']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go }}
-          cache: true
+          # Zero third-party deps and no go.sum: setup-go cannot key its module cache here.
+          cache: false
       - name: Install golangci-lint v2.15.0
         run: |
           # master's install.sh is stale: its checksum grep also matches the .tar.gz.sbom.json asset.
@@ -51,18 +52,19 @@ jobs:
     name: cross compile + AC-012
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: 'stable'
-          cache: true
+          # Zero third-party deps and no go.sum: setup-go cannot key its module cache here.
+          cache: false
       - name: make cross
         run: make cross
       - name: Record AC-012 result
         run: |
           echo "### AC-012" >> "$GITHUB_STEP_SUMMARY"
           echo "6/6 platforms built with CGO_ENABLED=0; no cgo, no third-party deps." >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: lo-convert-cross-binaries
           path: dist/purego/*
@@ -87,11 +89,12 @@ jobs:
             mode: 'observational'
             url: 'https://downloadarchive.documentfoundation.org/libreoffice/old/26.2.7.2/deb/x86_64/LibreOffice_26.2.7.2_Linux_x86-64_deb.tar.gz'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: 'stable'
-          cache: true
+          # Zero third-party deps and no go.sum: setup-go cannot key its module cache here.
+          cache: false
       - name: Resolve LibreOffice package URL
         id: pkg
         env:

@@ -22,13 +22,14 @@ jobs:
     name: build + publish CLI binaries
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: 'stable'
-          cache: true
+          # Zero third-party deps and no go.sum: setup-go cannot key its module cache here.
+          cache: false
       - name: Install golangci-lint v2.15.0
         run: |
           # master's install.sh is stale: its checksum grep also matches the .tar.gz.sbom.json asset.

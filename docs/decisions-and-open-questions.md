@@ -402,7 +402,10 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
 **「暂时」的含义与复议触发点**: 这是临时接受而非永久结论。出现下列任一情况时应重新评估：
 - 新增业务结构体（如 `converter.Options` / `Request` / `Result`）希望强制字段显式初始化；
 - `golangci-lint` 升级后 `exhaustruct_v5` 的 `enforce-patterns` / `ignore-patterns` 语义变化；
-- 被废弃的 `exhaustruct`(v3) 从配置中彻底移除时，需同步清理其 `include` 残留以免误导。
+- ~~被废弃的 `exhaustruct`(v3) 从配置中彻底移除时，需同步清理其 `include` 残留以免误导。~~
+  **已完成（2026-11-15）**: 为消除 CI 的 `The linter 'exhaustruct' is deprecated` 告警，
+  `exhaustruct`(v3) 已加入 `linters.disable`（`default: all` 会连带启用它），其 `include` 等残留配置已删除，
+  `exhaustruct_v5.ignore-patterns: ['.*']` 维持不变，`golangci-lint run` 仍为 `0 issues.`。
 
 复议时需要的输入：一份「必须检查的结构体名单」，改用 `ignore-patterns` 精确排除其余类型。
 
