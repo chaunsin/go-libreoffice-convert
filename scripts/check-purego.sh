@@ -1,7 +1,7 @@
 #!/bin/sh
-# AC-012 pure-Go gate: cgo-free builds, cross compilation, third-party deps
-# limited to golang.org/x/crypto (A5/D14), and no LibreOffice process spawning
-# in the conversion path (the Standalone runtime is the sole exception, §6).
+# Pure-Go gate: cgo-free builds, cross compilation, third-party deps limited
+# to golang.org/x/crypto, and no LibreOffice process spawning in the conversion
+# path (the Standalone runtime is the sole exception).
 # Usage: sh scripts/check-purego.sh [--check-only]
 set -eu
 
@@ -63,8 +63,8 @@ if printf '%s\n' "$DEPS" | grep -qx 'runtime/cgo'; then
 fi
 printf '   ok (%s packages, no C / runtime/cgo)\n' "$(printf '%s\n' "$DEPS" | wc -l | tr -d ' ')"
 
-say "5. third-party deps limited to golang.org/x/crypto (A5/D14)"
-# A5/D14 permits exactly one direct dependency, golang.org/x/crypto (SSH
+say "5. third-party deps limited to golang.org/x/crypto"
+# The design permits exactly one direct dependency, golang.org/x/crypto (SSH
 # transport, pure Go). Its indirect golang.org/x/sys is also allowed. x/crypto's
 # go.mod lists further transitive modules (x/net, x/term, x/text) that are NOT
 # compiled into the SDK, so the authoritative check is the built package graph,
@@ -83,10 +83,10 @@ if [ -n "$FOREIGN" ]; then
 fi
 printf '   ok (direct=%s; only x/crypto/x/sys packages compiled)\n' "$DIRECT"
 
-say "6. conversion path never spawns LibreOffice (Standalone runtime excepted, D14)"
+say "6. conversion path never spawns LibreOffice (Standalone runtime excepted)"
 # The Standalone runtime (internal/runtime/standalone) and executable discovery
 # / process signaling (internal/platform) legitimately manage LO processes per
-# design.md §6. Every other production package must not spawn processes or load
+# design.md. Every other production package must not spawn processes or load
 # language bridges. Integration test fixtures (spawnLO in *_test.go) are excluded.
 HITS=$(find . -path ./references -prune -o -path ./.git -prune -o \
 	-path ./internal/runtime/standalone -prune -o -path ./internal/platform -prune -o \
@@ -102,7 +102,7 @@ CONVERT_TO=$(find . -path ./references -prune -o -path ./.git -prune -o \
 	xargs grep -nE '\-\-convert-to' || true)
 if [ -n "$CONVERT_TO" ]; then
 	printf '%s\n' "$CONVERT_TO" >&2
-	fail "production code uses soffice --convert-to (forbidden by design.md §1.4)"
+	fail "production code uses soffice --convert-to (forbidden by design.md)"
 fi
 printf '   ok (only the Standalone runtime manages processes; no --convert-to anywhere)\n'
 
@@ -112,5 +112,5 @@ printf '   urp/conn.go uses net.Dial; no language bridge or local SDK library\n'
 if [ "$CHECK_ONLY" -eq 1 ]; then
 	say "PASS (static checks only; use without --check-only for cross builds)"
 else
-	say "PASS (AC-012: pure Go, cgo-free, cross-platform, x/crypto-only deps)"
+	say "PASS (pure Go, cgo-free, cross-platform, x/crypto-only deps)"
 fi

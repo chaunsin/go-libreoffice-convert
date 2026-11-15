@@ -20,8 +20,10 @@ coverage.*
 !coverage.go
 *.coverprofile
 profile.cov
-lo-convert
-lo-convert.ext
+# Built CLI binary at the repo root (anchored so the cmd/lo-convert source
+# directory is never ignored).
+/lo-convert
+/lo-convert.ext
 
 # Dependency directories (remove the comment below to include it)
 # vendor/

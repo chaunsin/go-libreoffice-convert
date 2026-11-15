@@ -50,11 +50,11 @@ build-cli: ## 构建带版本/构建时间/commit hash 的 CLI 二进制
 		-o $(BUILD_DIR)/lo-convert ./cmd/lo-convert
 
 .PHONY: purego
-purego: ## AC-012 静态校验（无 cgo / 零依赖 / 不启动 LO）
+purego: ## 纯 Go 静态校验（无 cgo / 零依赖 / 不启动 LO）
 	sh scripts/check-purego.sh --check-only
 
 .PHONY: cross
-cross: ## AC-012 全量：六平台 CGO_ENABLED=0 交叉编译 + 静态校验
+cross: ## 纯 Go 全量：六平台 CGO_ENABLED=0 交叉编译 + 静态校验
 	sh scripts/check-purego.sh
 
 .PHONY: check

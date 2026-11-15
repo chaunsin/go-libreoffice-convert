@@ -2,7 +2,7 @@ name: Release
 
 # Go Module publishing needs nothing beyond the tag: the module proxy resolves
 # github.com/chaunsin/go-libreoffice-convert directly from the tag. This
-# workflow only builds and attaches the CLI binaries (A15: CLI ships with the
+# workflow only builds and attaches the CLI binaries (the CLI ships with the
 # SDK under the same tag).
 on:
   push:
@@ -46,7 +46,7 @@ jobs:
           echo "Building $tag"
       - name: make check
         run: make check
-      - name: make cross (AC-012)
+      - name: make cross (pure-Go checks)
         run: make cross
       - name: Build versioned CLI binaries for all platforms
         env:

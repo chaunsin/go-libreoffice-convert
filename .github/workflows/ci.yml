@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # PRD §5.3: CI must cover Go 1.26 and the current stable toolchain.
+  # CI must cover Go 1.26 and the current stable toolchain.
   quality:
     name: quality (go ${{ matrix.go }})
     runs-on: ubuntu-latest
@@ -47,9 +47,9 @@ jobs:
       - name: make check (lint-config/build/vet/test/race/lint)
         run: make check
 
-  # AC-012 / A4: CGO_ENABLED=0 on every platform; Windows is compile-only.
+  # Pure-Go gate: CGO_ENABLED=0 on every platform; Windows is compile-only.
   cross:
-    name: cross compile + AC-012
+    name: cross compile + pure-Go checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -60,9 +60,9 @@ jobs:
           cache: false
       - name: make cross
         run: make cross
-      - name: Record AC-012 result
+      - name: Record pure-Go result
         run: |
-          echo "### AC-012" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Pure-Go cross compilation" >> "$GITHUB_STEP_SUMMARY"
           echo "6/6 platforms built with CGO_ENABLED=0; no cgo, no third-party deps." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
@@ -70,10 +70,10 @@ jobs:
           path: dist/purego/*
           if-no-files-found: error
 
-  # A3 version matrix. 26.8.x is a hard gate; 26.2.x is observational until
-  # its first CI result is recorded in docs/compatibility.md (M4 could not
-  # obtain a runnable 26.2 package locally). Never claim compatibility for an
-  # unverified version.
+  # LibreOffice version matrix. 26.8.x is a hard gate; 26.2.x is observational
+  # until its first CI result is recorded in docs/compatibility.md (a runnable
+  # 26.2 package could not be obtained locally). Never claim compatibility for
+  # an unverified version.
   lo-matrix:
     name: LO ${{ matrix.lo.version }} (${{ matrix.lo.mode }})
     runs-on: ubuntu-latest
@@ -130,13 +130,13 @@ jobs:
           done
           echo "URP endpoint did not open" >&2
           exit 1
-      - name: FR-16 matrix + non-destructive integration tests
+      - name: Version matrix + non-destructive integration tests
         env:
           LO_TEST_ENDPOINT: 127.0.0.1:2002
           LO_VERSION: ${{ matrix.lo.version }}
         run: |
           set -o pipefail
-          go test ./uno ./converter \
+          go test ./internal/uno ./internal/engine \
             -run 'TestM2|TestVersionMatrix|TestIntegration' \
             -skip 'TestIntegrationReconnectLifecycle|TestStabilityMidFlightDisconnect' \
             -v -count=1 -timeout 20m 2>&1 | tee /tmp/lo-matrix.log
