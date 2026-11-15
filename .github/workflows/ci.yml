@@ -39,7 +39,8 @@ jobs:
           cache: true
       - name: Install golangci-lint v2.15.0
         run: |
-          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh \
+          # master's install.sh is stale: its checksum grep also matches the .tar.gz.sbom.json asset.
+          curl -sSfL https://golangci-lint.run/install.sh \
             | sh -s -- -b "$(go env GOPATH)/bin" v2.15.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: make check (lint-config/build/vet/test/race/lint)
