@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package remote implements the Remote run mode: the SDK connects to
 // separately deployed LibreOffice endpoints through an SSH tunnel (or an
 // explicit custom transport). It never starts or stops remote processes

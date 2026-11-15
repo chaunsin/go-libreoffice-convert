@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package engine is the internal conversion engine over URP (FR-03~FR-20):
 // single Convert, ConvertBatch, streaming (channel and iter.Seq2), capability
 // queries, output validation, security limits and a scheduled worker pool. It

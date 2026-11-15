@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package transport establishes the net.Conn that the UNO bridge consumes
 // (docs/design.md §3). It knows nothing about UNO/URP: an implementation only
 // dials a target and returns a standard connection. The bridge never learns

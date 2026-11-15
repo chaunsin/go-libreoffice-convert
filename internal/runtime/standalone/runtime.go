@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package standalone implements the default run mode: the SDK discovers,
 // starts and manages its own headless LibreOffice processes, one per worker,
 // each on a loopback port with an independent profile (docs/design.md §6).

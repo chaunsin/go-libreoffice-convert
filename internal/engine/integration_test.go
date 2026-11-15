@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package engine
 
 // Integration tests run the SDK against a real LibreOffice runtime. They are

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package loconvert
 
 // Ptr returns a pointer to v. It is a convenience for setting optional fields on

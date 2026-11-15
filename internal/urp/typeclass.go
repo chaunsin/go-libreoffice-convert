@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package urp implements the UNO Remote Protocol (URP) wire format and session
 // used to talk to a running LibreOffice instance.
 //

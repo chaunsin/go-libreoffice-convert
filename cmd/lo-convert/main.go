@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Command lo-convert drives the go-libreoffice-convert SDK from a shell. It
 // never starts LibreOffice; an already-running headless instance must listen
 // on the URP endpoint (FR-11).

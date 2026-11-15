@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Command fakelo is a test stand-in for soffice used only by the standalone
 // runtime tests. It listens on the loopback port named in --accept and accepts
 // connections until killed. It speaks no UNO; it exists to exercise process

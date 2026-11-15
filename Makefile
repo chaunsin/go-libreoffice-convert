@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
 GO ?= go
 GOLANGCI_LINT ?= golangci-lint
 LINT_CONFIG := .golangci.yaml

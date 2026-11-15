@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package worker schedules conversion work across one Worker per LibreOffice
 // endpoint: acquisition, periodic health arbitration, failure isolation and
 // configurable reconnection (FR-08 / FR-09). It contains no protocol codecs

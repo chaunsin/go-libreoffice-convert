@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Command examples demonstrates the go-libreoffice-convert SDK across common
 // scenarios. Except for "standalone", it never starts LibreOffice: point
 // LO_ENDPOINT (or EXAMPLE_ENDPOINT) at an already-running headless URP

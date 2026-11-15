@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package uno
 
 import "github.com/chaunsin/go-libreoffice-convert/internal/urp"

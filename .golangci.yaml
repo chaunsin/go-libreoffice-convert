@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
 # 本文件包含所有可用的配置选项及其默认值（在注释中说明）。
 # 详情参考: https://github.com/golangci/golangci-lint/blob/main/.golangci.reference.yml
 version: "2"

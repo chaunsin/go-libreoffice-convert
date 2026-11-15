@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
 name: Release
 
 # Go Module publishing needs nothing beyond the tag: the module proxy resolves

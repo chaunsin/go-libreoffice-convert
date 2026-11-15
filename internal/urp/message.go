@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package urp
 
 // Special function IDs (binaryurp/source/specialfunctionids.hxx:29-37).

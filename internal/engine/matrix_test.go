@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package engine
 
 // Version matrix suite (FR-16 / AC-019). TestVersionMatrix runs the FR-16

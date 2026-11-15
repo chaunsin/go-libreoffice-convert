@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package uno implements the minimal UNO client needed to reach a LibreOffice
 // component context over URP: UNO URL parsing, interface descriptions with their
 // function ID tables, remote object references and session bootstrap.

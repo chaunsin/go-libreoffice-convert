@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package platform holds the OS-specific helpers the Standalone runtime needs:
 // locating an installed LibreOffice and signaling processes the SDK started
 // (docs/design.md §6). It contains no conversion or protocol logic.

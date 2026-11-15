@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Pure-Go gate: cgo-free builds, cross compilation, third-party deps limited
 # to golang.org/x/crypto, and no LibreOffice process spawning in the conversion
 # path (the Standalone runtime is the sole exception).

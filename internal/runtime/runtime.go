@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package runtime defines the connection-target abstraction shared by the
 // Standalone and Remote runtimes (docs/design.md §6, §7). A Runtime owns the
 // endpoints a Converter dials and the transport used to reach them; the UNO

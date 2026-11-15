@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package engine
 
 // Stability suite (FR-17 / AC-020). The thousand-conversion gate runs a

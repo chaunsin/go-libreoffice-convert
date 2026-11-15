@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package loconvert is the root public SDK for LibreOffice document conversion
 // (docs/design.md §8). It selects a run mode — Standalone (the SDK starts and
 // manages local LibreOffice processes) or Remote (the SDK tunnels to separately

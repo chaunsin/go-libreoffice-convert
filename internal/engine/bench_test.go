@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package engine
 
 // AC-030 resource-bound benchmark. TestBenchChannels compares three caller

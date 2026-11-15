@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package engine
 
 // Encrypted-document integration tests. LibreOffice decrypts inside its own
