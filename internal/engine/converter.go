@@ -1,3 +1,4 @@
+// Copyright (c) 2024-2026 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 // Package engine is the internal conversion engine over URP (FR-03~FR-20):

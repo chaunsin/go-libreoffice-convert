@@ -1,3 +1,4 @@
+// Copyright (c) 2024-2026 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 // Command fakelo is a test stand-in for soffice used only by the standalone

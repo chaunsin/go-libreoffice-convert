@@ -1,3 +1,4 @@
+// Copyright (c) 2024-2026 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 // Package transport establishes the net.Conn that the UNO bridge consumes

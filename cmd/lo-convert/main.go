@@ -1,3 +1,4 @@
+// Copyright (c) 2024-2026 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 // Command lo-convert drives the go-libreoffice-convert SDK from a shell. It
