@@ -159,6 +159,49 @@ FR-03 起的转换链路、池、流式、CLI 属 M2~M4，**尚未实现**，不
 `readString` 与 `readTid` 都需要「压缩长度 + 边界检查 + 取字节」，抽成 `decoder.readBytes`（返回别名于块缓冲的切片，仅到下一次读取前有效）。
 **关键区别**: `readString` 额外做 UTF-8 校验；`readTid` **不做**——官方 `unmarshal.cxx:226-234` 把 TID 读成 `sequence<sal_Int8>`（原始字节），不是字符串。复用 `readString` 会引入官方没有的拒绝条件。
 
+### D14 [已定] `docs/design.md` v1.0 统一技术设计基线（用户 2026-11-15 批准）
+
+**背景**: 用户附上 `docs/design.md`（v1.0 统一技术设计文档）并要求「根据这设计文档进行功能补充与改造」。该文档自称新基线（「后续实现以此文档为准」），与 PRD 三处硬约束直接冲突。按 Skill「冲突上报、不得自行取舍」原则提请用户决策，用户答复：
+
+1. **进程管理**: 「以 design.md 为准实施」——按 design §6 实现 Standalone（探测/启动/管理 LO 进程），先同步更新决策文档再写代码。
+2. **SSH 依赖**: 「允许引入 x/crypto」——按 design §21.2 引入 `golang.org/x/crypto/ssh` 实现 SSHTransport。
+3. **API 布局**: 「增量补充，不破坏现有 API」——保留 `urp`/`uno`/`pool`/`converter` 现有公共包与 CLI；新增根包 `loconvert` API（Mode/Config/Request/Result）、`transport/`、`internal/runtime/`，内部复用现有 URP/UNO 实现。
+
+**对 PRD 硬约束的修订**（本条即 design.md 要求的「先更新技术决策」）:
+
+| PRD 原约束 | 修订后 |
+| --- | --- |
+| H3「不得使用 exec.Command 启动 LibreOffice」 | **转换链路**仍禁止 `exec.Command` 转换与语言桥；**Standalone Runtime** 允许按 design §6 探测/启动/管理自有 LO 进程（仅 loopback、仅自有进程）。Remote 模式不启动远程进程。 |
+| D2「SDK 不启动进程，进程重建归部署系统」 | Standalone 模式进程生命周期归 SDK（design §6.7 优雅关闭）；Remote 模式仍只重连、不管理远程进程。 |
+| A5「v1.0 零第三方依赖、go.sum 为空」 | 允许且仅允许 `golang.org/x/crypto`（SSH 用途，纯 Go、无 cgo，审计见下）；其余仍零依赖，测试仍只用标准库。 |
+
+**x/crypto 依赖审计**（A5 §4.2 #7 口径）: `golang.org/x/crypto/ssh` 与 `ssh/knownhosts` 为纯 Go 实现，无 cgo、无 Python/Java、无本地动态库、不启动 CLI；仅用于 Remote SSH 隧道。`CGO_ENABLED=0` 六平台编译与 `scripts/check-purego.sh` 需同步放行该依赖。
+
+**同步修订的治理文档**: `AGENTS.md`（模块描述、依赖策略、UNO 公共 API 边界、架构约束三处）。D1/Q2 遗留的「Keep UNO references out of public APIs」冲突一并修订为「`converter` 与根包 `loconvert` 不暴露 UNO 引用；`uno`/`urp` 为公开底层包」。
+
+**实施范围**（design.md Gate 映射，增量）:
+- Gate 0（URP/UNO）已由现有 `urp`/`uno` 完成并对真实 LO 26.8.3.1 验证，不重做。
+- Gate 1: `transport/`（接口 + TCP + SSH）、根包 API、错误体系（design §13）。
+- Gate 2: `internal/runtime/standalone` + `internal/platform`（design §6）。
+- Gate 3: `internal/runtime/remote`（design §7）、SSH 断线恢复。
+- Gate 4: Worker 回收（design §19）、有界队列确认、验收。
+
+### D15 [已定] 完全按 §16 迁入 internal/ + 根包统一暴露旧功能 + 按文档类型个性化参数（用户 2026-11-15 批准，取代 D14.3）
+
+**背景**: D14 落地后，用户追加三条绑定决策：
+
+1. **旧功能一并支持**: design.md 新功能之外，上一版本的批量转换、流式转换、批量流式转换、密码处理都必须在统一 API 可用。
+2. **目录编排**: 「完全按 §16 迁入 internal/」——取代 D14.3 的「增量保留公共包」。引擎四层 `converter`/`pool`/`uno`/`urp` 重命名并迁入 `internal/engine`/`internal/worker`/`internal/uno`/`internal/urp`；根包 `loconvert` 为唯一公共 SDK 表面，`transport/` 保持公共。这是对低层公共包的破坏性变更。
+3. **个性化参数**: 「混合：map 底座 + 类型化助手」「导出 + 加载都支持」——`Request.FilterData`/`LoadOptions`（动态 `map[string]any`，Go 值类型→UNO 类型）+ 类型化 `PDFExportOptions`；不用泛型。评估依据：Go 社区习惯（functional options + map）、易用度与内部架构简单高效。
+
+**落地**:
+- 根包 `ConvertBatch`（等长同序、单项 `Result.Err`）/`ConvertStream`（背压同序）/`ConvertIter`（`iter.Seq2`，break 取消）委托 `internal/engine`；密码经 `Request.Options["password"]` → `MediaDescriptor.Password`。
+- `FilterData` 编码为 `sequence<PropertyValue>`（`internal/engine/properties.go`），标量映射 bool→boolean、string→string、int32/int→long、int64→hyper、float32→float、float64→double；PDF `Quality`/`MaxImageResolution` 为 long。依据 `filter/source/pdf/pdfexport.cxx`、`udkapi/com/sun/star/beans/PropertyValue.idl`，references commit `34554daa75201720d66f503661ab6a6ea558eb73`。
+- CLI `convert`/`batch` 新增 `--filter-data JSON`/`--load-options JSON`（`cmd/lo-convert/options.go`，JSON 数字按范围映射 long/hyper/double）。
+- 文档同步：README/AGENTS/architecture/sdk-guide/design-landing 及 compatibility/deployment/protocol/release/streaming 的包路径与公共 API 已重写；历史 PRD/spec/reports 保留为决策时基线。
+
+**验证**: `make check`（含 race）/`make cross`/`make purego` 全绿、lint 0 issues；真实 LO 26.8.3.1 集成（FilterData、三类文档、流式、加密 ODF/OOXML 正确/缺失/错误密码、损坏批量、iter break、不同密码 Batch/Stream）通过；CLI 与 examples 冒烟通过。
+
 ---
 
 ## 2. 待用户确认 / 待实测问题
@@ -519,6 +562,7 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
 | 2026-11-15 | 处理用户在本文档中的三处批注：**Q2「导出」**→ `uno`/`urp` 移出 `internal/` 成为公开包，修订 D1，登记与 AGENTS.md/H6 的冲突待授权；**Q8「追加 iter.Seq2」**→ 流式定为 channel + `iter.Seq2` 双形态（M3 实现）；**Q10「GitHub Actions + 找现成组件」**→ 调研确认无可用现成 Action，官方归档可精确锁 26.8.3 / 26.2.7，给出 CI 建议形态。`make check` 全绿。 |
 | 2026-11-15 | 处理用户「q11 配置暂时保留维持现状 / q12 允许」：Q11 定稿为暂时接受并写明复议触发点；执行 sparse-checkout 补齐 `cppuhelper`/`remotebridges`/`ridljar`，逐行对照 `unourl.cxx` 与 `connector.cxx` 核验 URL 解析，**修正 2 处真实偏差**（参数值字符集过度校验、host 缺省值），保留 port 严格校验并记录理由，核验 TCP_NODELAY 为非问题；新增 3 个测试。`sal` 未授权检出，非 ASCII 值行为标为未核验。`make check` 全绿。 |
 | 2026-11-15 | **M2 完成**：定稿 `docs/spec/spec-001-m2-minimal-conversion.md`；落地 `ConfigNode`、不可变能力快照（`DiscoverCapabilities`）、纯函数 Filter 解析（`ResolveFilter` + 4 个稳定错误类别）及确定性单测；真实 Runtime 集成测试补齐三类文档转换（DOCX/XLSX/PPTX→PDF，中文/空格/`#` 输入输出路径）。`make check` 全绿（含 race）。详见第 6 节。 |
+| 2026-11-15 | **D14**：用户批准 `docs/design.md` 为 v1.0 统一技术设计基线（Standalone 进程管理、允许 x/crypto、增量 API 布局）。同步修订 `AGENTS.md` 三处约束；开始按 design Gate 1~4 补充 `transport/`、根包 `loconvert` API、`internal/runtime/`。 |
 
 ---
 

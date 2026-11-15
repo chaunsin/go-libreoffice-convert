@@ -7,7 +7,7 @@
 - UNO URL：`uno:socket,host=127.0.0.1,port=2002;urp;StarOffice.ComponentContext`。SDK 只做 TCP 连接，不启动进程；URL 解析口径与官方 `unourl.cxx` / `connector.cxx` 逐行核对（M0 结论）。
 - `urp/handshake.go` 完成协议握手并解析 `StarOffice.ComponentContext` 初始对象引用；`urp/conn.go` 维护长连接、请求/回复匹配与关闭语义，**TCP_NODELAY 已确认非问题**。
 - M0 门槛（AC-001）：完整会话初始化 + 一次无参 UNO 调用，返回值与官方 SDK 客户端一致；golden 向量取自官方实现真实字节流，保存在 `uno/wirecapture_test.go` / `urp/realwire_test.go`，非手写猜测。
-- 连接断开由 `urp.ErrClosed` / `*net.OpError` / `io.EOF` 上抛，`converter` 映射为 `CONNECTION`，`pool` 触发重连。
+- 连接断开由 `internal/urp.ErrClosed` / `*net.OpError` / `io.EOF` 上抛，`internal/engine` 映射为 `CONNECTION`，`internal/worker` 触发重连。
 
 ## 2. 消息与编解码（`urp/`）
 
@@ -73,13 +73,13 @@ TypeDetection.getByName(Type) → Extensions 关联 → 规范化后并入 Filte
 
 ## 6. 文件 URL（`uno/fileurl.go`）
 
-本地路径转 `file://` URL 时按官方 `unourl.cxx` 口径编码；实测中文、空格、`#` 路径均可正常加载/导出（M2 验收：`样 本#1.docx` → `中文 输出#1.pdf`）。目录白名单与符号链接穿越由 `converter/limits.go` 在 URP 调用前拦截，不向 LO 传递任意用户 URL。
+本地路径转 `file://` URL 时按官方 `unourl.cxx` 口径编码；实测中文、空格、`#` 路径均可正常加载/导出（M2 验收：`样 本#1.docx` → `中文 输出#1.pdf`）。目录白名单与符号链接穿越由 `internal/engine/limits.go` 在 URP 调用前拦截，不向 LO 传递任意用户 URL。
 
 ## 7. 实测事实与边界（M2/M3/M4）
 
 | 事实 | 结论 |
 | --- | --- |
-| 无 `InteractionHandler` 的 headless 加载加密文档 / 损坏文件 | `loadComponentFromURL` 都返回**空引用**，不抛密码异常族；`converter/sniff.go` 用 CFB 头 / ODF manifest `encryption-data` 嗅探区分 `ENCRYPTED_DOCUMENT` 与 `IO` |
+| 无 `InteractionHandler` 的 headless 加载加密文档 / 损坏文件 | `loadComponentFromURL` 都返回**空引用**，不抛密码异常族；`internal/engine/sniff.go` 用 CFB 头 / ODF manifest `encryption-data` 嗅探区分 `ENCRYPTED_DOCUMENT` 与 `IO` |
 | 垃圾字节/空 `.docx` | LO 文本回退会**成功导入**，不能作为失败素材；确定性失败素材 = 合法 zip 含非文档条目 |
 | `BuildID` | 无稳定远程 UNO 来源，`RuntimeInfo.BuildID` 恒空，不用本地 `version.ini` 冒充 |
 | 「可接受新加载」探针 | 必须通过 `XDesktop.getComponents()` 枚举计数为 0；早期用 `createEnumeration` 直接探测曾误伤 bridge，已修复（决策文档 §6） |

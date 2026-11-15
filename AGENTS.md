@@ -2,9 +2,9 @@
 
 ## Project Structure & Module Organization
 
-This Go module implements the v1.0 SDK/CLI (`urp` → `uno` → `pool` → `converter` → `cmd/lo-convert`). `go.mod` declares `github.com/chaunsin/go-libreoffice-convert` with zero third-party dependencies; `README.md` is the entry point and `docs/` holds the PRD, SPEC, SDK/deployment/protocol guides and verification reports. Read `docs/prd/prd-001-go-libreoffice-uno-urp-converter.md` for scope, `prd-001-fr-ac.md` for requirements and acceptance criteria, and `prd-001-appendix.md` for decisions and references, all under `docs/prd/`.
+This Go module implements the v1.0 SDK/CLI (root `loconvert` → `internal/engine` → `internal/worker` → `internal/uno` → `internal/urp`, plus `transport/`, `internal/runtime/{standalone,remote}` and the CLI in `cmd/lo-convert`). `go.mod` declares `github.com/chaunsin/go-libreoffice-convert`; the only third-party dependency is `golang.org/x/crypto` (SSH transport, per design.md §21.2). `README.md` is the entry point and `docs/` holds the PRD, SPEC, SDK/deployment/protocol guides and verification reports. `docs/design.md` is the v1.0 unified technical design baseline (supersedes PRD H3/D2/A5 where noted in `docs/decisions-and-open-questions.md` D14). Read `docs/prd/prd-001-go-libreoffice-uno-urp-converter.md` for scope, `prd-001-fr-ac.md` for requirements and acceptance criteria, and `prd-001-appendix.md` for decisions and references, all under `docs/prd/`.
 
-Follow the planned `converter` → `pool` → `uno` → `urp` layering, with the CLI in `cmd/lo-convert/`. Place tests beside implementation files and fixtures in package-local `testdata/` directories. `examples/` holds one runnable multi-scenario program (`go run ./examples <scene>`) that demonstrates the public SDK without starting LibreOffice; keep its scenario table in `examples/README.md` and `examples/main_test.go` in sync.
+Follow the `loconvert` → `internal/engine` → `internal/worker` → `internal/uno` → `internal/urp` layering, with the CLI in `cmd/lo-convert/`. The conversion engine, worker pool and UNO/URP protocol are internal packages; only the root `loconvert` SDK and `transport/` are public. Place tests beside implementation files and fixtures in package-local `testdata/` directories. `examples/` holds one runnable multi-scenario program (`go run ./examples <scene>`) that demonstrates the public SDK without starting LibreOffice; keep its scenario table in `examples/README.md` and `examples/main_test.go` in sync.
 
 ## Development Principles
 
@@ -40,7 +40,7 @@ CI (`.github/workflows/ci.yml`) runs the same gate on Go 1.26 and stable, the cr
 
 ## Coding Style & Naming Conventions
 
-Follow Effective Go and Go Code Review Comments. Use tabs and follow `.golangci.yaml` for linting and formatting (`gci`, `gofumpt`, `goimports`, `golines`, `swaggo`). Use lowercase package names, exported `MixedCaps` identifiers, and descriptive filenames such as `handshake.go`. Keep v1.0 free of third-party dependencies, including test libraries. Preserve error chains using `%w`, `errors.Is`, and `errors.As`; use `log/slog` for logging. Keep UNO references out of public APIs.
+Follow Effective Go and Go Code Review Comments. Use tabs and follow `.golangci.yaml` for linting and formatting (`gci`, `gofumpt`, `goimports`, `golines`, `swaggo`). Use lowercase package names, exported `MixedCaps` identifiers, and descriptive filenames such as `handshake.go`. Keep third-party dependencies minimal: only `golang.org/x/crypto` (SSH transport) is permitted, and no test libraries. Preserve error chains using `%w`, `errors.Is`, and `errors.As`; use `log/slog` for logging. Keep UNO references out of the root `loconvert` public API; `internal/uno`/`internal/urp` are internal low-level packages whose callers own protocol semantics.
 
 ## Testing Guidelines
 
@@ -52,4 +52,4 @@ History contains only `Initial commit`, so no established message convention exi
 
 ## Architecture & Runtime Constraints
 
-Pass the documented M0 protocol feasibility gate before implementing conversion APIs. SDK and CLI conversion must use UNO/URP without spawning LibreOffice or language bridges. Deploy LibreOffice separately on the same host with shared filesystem access and loopback endpoints. Keep `references/`, `.env`, and generated artifacts out of commits.
+Pass the documented M0 protocol feasibility gate before implementing conversion APIs. The conversion path must use UNO/URP without language bridges and never shell out to `soffice --convert-to`. Per the `docs/design.md` v1.0 baseline (decision D14), the Standalone runtime may discover, start and manage its own LibreOffice processes on loopback endpoints, and the Remote runtime connects to separately deployed LibreOffice through an SSH tunnel; both share the same UNO bridge and conversion engine. Keep `references/`, `.env`, and generated artifacts out of commits.

@@ -1,0 +1,153 @@
+package engine
+
+import (
+	"errors"
+	"math"
+	"testing"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
+	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+)
+
+func TestUnoAnyMapping(t *testing.T) {
+	cases := []struct {
+		in   any
+		want *urp.Type
+		val  any
+	}{
+		{true, urp.TypeBoolean, true},
+		{"1-3", urp.TypeString, "1-3"},
+		{int8(-5), urp.TypeByte, int8(-5)},
+		{int16(7), urp.TypeShort, int16(7)},
+		{uint16(7), urp.TypeUnsignedShort, uint16(7)},
+		{int32(90), urp.TypeLong, int32(90)},
+		{uint32(90), urp.TypeUnsignedLong, uint32(90)},
+		{int(90), urp.TypeLong, int32(90)},
+		{uint(90), urp.TypeUnsignedLong, uint32(90)},
+		{int64(90), urp.TypeHyper, int64(90)},
+		{uint64(90), urp.TypeUnsignedHyper, uint64(90)},
+		{float32(1.5), urp.TypeFloat, float32(1.5)},
+		{float64(1.5), urp.TypeDouble, float64(1.5)},
+	}
+	for _, c := range cases {
+		got, err := unoAny(c.in)
+		if err != nil {
+			t.Fatalf("unoAny(%T): %v", c.in, err)
+		}
+
+		if got.Type != c.want || got.Value != c.val {
+			t.Errorf("unoAny(%T) = {%v %v}, want {%v %v}", c.in, got.Type, got.Value, c.want, c.val)
+		}
+	}
+}
+
+func TestUnoAnyRejectsUnsupported(t *testing.T) {
+	for _, v := range []any{[]string{"x"}, struct{}{}, complex(1, 2)} {
+		if _, err := unoAny(v); !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("unoAny(%T) err = %v, want INVALID_REQUEST", v, err)
+		}
+	}
+}
+
+func TestUnoAnyIntOverflow(t *testing.T) {
+	if _, err := unoAny(int(math.MaxInt32) + 1); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("overflowing int err = %v, want INVALID_REQUEST", err)
+	}
+}
+
+func TestUnoAnyUintOverflow(t *testing.T) {
+	if _, err := unoAny(uint(math.MaxUint32) + 1); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("overflowing uint err = %v, want INVALID_REQUEST", err)
+	}
+}
+
+func TestFilterDataValueSortedAndTyped(t *testing.T) {
+	v, err := filterDataValue(map[string]any{
+		"Quality":         int32(90),
+		"PageRange":       "1-3",
+		"ExportBookmarks": true,
+	})
+	if err != nil {
+		t.Fatalf("filterDataValue: %v", err)
+	}
+
+	if v.Type.Class != urp.ClassSequence || v.Type.Elem != uno.PropertyValue {
+		t.Fatalf("FilterData type = %v, want sequence<PropertyValue>", v.Type)
+	}
+
+	items, ok := v.Value.([]any)
+	if !ok || len(items) != 3 {
+		t.Fatalf("FilterData value = %T (%d items), want 3 PropertyValues", v.Value, len(items))
+	}
+
+	// Keys are sorted so the wire output is deterministic.
+	wantNames := []string{"ExportBookmarks", "PageRange", "Quality"}
+	for i, name := range wantNames {
+		if got := propName(t, items[i]); got != name {
+			t.Errorf("item %d name = %q, want %q", i, got, name)
+		}
+	}
+
+	st, ok := items[2].(*urp.Struct)
+	if !ok {
+		t.Fatalf("item 2 is %T, want *urp.Struct", items[2])
+	}
+
+	q, ok := st.Values[2].(urp.Any)
+	if !ok || q.Type != urp.TypeLong || q.Value != int32(90) {
+		t.Errorf("Quality value = %#v, want long 90", st.Values[2])
+	}
+}
+
+func TestStorePropsFilterData(t *testing.T) {
+	plain, err := storeProps("writer_pdf_Export", nil)
+	if err != nil {
+		t.Fatalf("storeProps: %v", err)
+	}
+
+	if len(plain) != 2 {
+		t.Fatalf("plain storeProps has %d properties, want 2", len(plain))
+	}
+
+	withData, err := storeProps("writer_pdf_Export", map[string]any{"PageRange": "1"})
+	if err != nil {
+		t.Fatalf("storeProps with FilterData: %v", err)
+	}
+
+	if len(withData) != 3 {
+		t.Fatalf("storeProps with FilterData has %d properties, want 3", len(withData))
+	}
+
+	if name := propName(t, withData[2]); name != "FilterData" {
+		t.Fatalf("last property = %q, want FilterData", name)
+	}
+}
+
+func TestLoadPropsLoadOptions(t *testing.T) {
+	props, err := loadProps(Request{ReadOnly: true, LoadOptions: map[string]any{"Zoom": int16(100)}})
+	if err != nil {
+		t.Fatalf("loadProps: %v", err)
+	}
+
+	if len(props) != 5 {
+		t.Fatalf("loadProps has %d properties, want 5", len(props))
+	}
+
+	if name := propName(t, props[4]); name != "Zoom" {
+		t.Fatalf("last property = %q, want Zoom", name)
+	}
+}
+
+func TestValidatePropertyMaps(t *testing.T) {
+	if err := validatePropertyMaps(Request{LoadOptions: map[string]any{"Hidden": true}}); !errors.Is(err, ErrInvalidRequest) {
+		t.Errorf("protected LoadOptions err = %v, want INVALID_REQUEST", err)
+	}
+
+	if err := validatePropertyMaps(Request{FilterData: map[string]any{"X": []string{}}}); !errors.Is(err, ErrInvalidRequest) {
+		t.Errorf("unsupported FilterData err = %v, want INVALID_REQUEST", err)
+	}
+
+	if err := validatePropertyMaps(Request{FilterData: map[string]any{"PageRange": "1"}}); err != nil {
+		t.Errorf("valid FilterData err = %v, want nil", err)
+	}
+}

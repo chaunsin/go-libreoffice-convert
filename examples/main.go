@@ -1,6 +1,8 @@
 // Command examples demonstrates the go-libreoffice-convert SDK across common
-// scenarios. It never starts LibreOffice: point LO_ENDPOINT (or
-// EXAMPLE_ENDPOINT) at an already-running headless URP instance.
+// scenarios. Except for "standalone", it never starts LibreOffice: point
+// LO_ENDPOINT (or EXAMPLE_ENDPOINT) at an already-running headless URP
+// instance. The "standalone" scene shows the root loconvert API starting and
+// managing its own LibreOffice process.
 //
 //	go run ./examples basic
 //	go run ./examples stream-io
@@ -19,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chaunsin/go-libreoffice-convert/converter"
+	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 )
 
 const defaultEndpoint = "127.0.0.1:2002"
@@ -63,6 +65,7 @@ func sceneFuncs() map[string]sceneFunc {
 	return map[string]sceneFunc{
 		"basic":        sceneBasic,
 		"stream-io":    sceneStreamIO,
+		"filter-data":  sceneFilterData,
 		"batch":        sceneBatch,
 		"pipeline":     scenePipeline,
 		"iter":         sceneIter,
@@ -72,6 +75,8 @@ func sceneFuncs() map[string]sceneFunc {
 		"errors":       sceneErrors,
 		"metrics":      sceneMetrics,
 		"multiworker":  sceneMultiWorker,
+		"remote":       sceneRemote,
+		"standalone":   sceneStandalone,
 	}
 }
 
@@ -116,7 +121,7 @@ func fixtureDir() string {
 		return v
 	}
 
-	root := filepath.Join("converter", "testdata")
+	root := filepath.Join("internal", "engine", "testdata")
 	if _, err := os.Stat(root); err == nil {
 		return root
 	}
@@ -163,12 +168,12 @@ func taskCtx() (context.Context, context.CancelFunc) {
 
 // newConverter builds a Converter with the shared endpoint; extra options
 // (limits, buffering, health checks) can be layered on top.
-func newConverter(opts ...converter.Option) (*converter.Converter, error) {
-	all := append([]converter.Option{converter.WithEndpoint(endpoint())}, opts...)
+func newConverter(opts ...engine.Option) (*engine.Converter, error) {
+	all := append([]engine.Option{engine.WithEndpoint(endpoint())}, opts...)
 
-	c, err := converter.New(all...)
+	c, err := engine.New(all...)
 	if err != nil {
-		return nil, fmt.Errorf("converter.New: %w", err)
+		return nil, fmt.Errorf("engine.New: %w", err)
 	}
 	return c, nil
 }
@@ -183,8 +188,8 @@ func outputDir() (string, error) {
 	return dir, nil
 }
 
-func baseRequest(src, dst string) converter.Request {
-	return converter.Request{
+func baseRequest(src, dst string) engine.Request {
+	return engine.Request{
 		Source:           src,
 		Destination:      dst,
 		Format:           "pdf",
@@ -202,7 +207,7 @@ func firstSource(args []string) (string, error) {
 }
 
 // printResult renders the parts of Result most useful when learning the API.
-func printResult(label string, res converter.Result) {
+func printResult(label string, res engine.Result) {
 	_, _ = fmt.Fprintf(os.Stdout, "%s: filter=%s size=%dB validated=%t load=%s export=%s total=%s\n",
 		label, res.FilterName, res.Size, res.OutputValidated,
 		res.LoadDuration.Round(time.Millisecond), res.ExportDuration.Round(time.Millisecond),

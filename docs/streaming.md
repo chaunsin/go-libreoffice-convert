@@ -18,7 +18,7 @@
 | **L2 缓冲** | `SourceReader` 且 staged 总量 < `SpillThreshold` | 分块 staging，按「缓冲」计入 `BufferedBytes` |
 | **L3 spill** | `SourceReader` 且 staged 总量 ≥ `SpillThreshold` | 分块 staging，计入 `Spills` |
 
-**实现诚实说明**（`converter/staging.go`）：L2 与 L3 的**落盘结果一致**（都产生一个 0700 目录下的 staging 文件），差异只在配额计费/指标分类时机；这是 spec-002 §7 已登记的边界，不宣称存在独立的内存缓冲区通道。基准报告的 A/B/C 三行对照的是**调用方数据形态**（磁盘源 / 全量内存 / 分块流），不是三种 LO 内部 IO 方式。
+**实现诚实说明**（`internal/engine/staging.go`）：L2 与 L3 的**落盘结果一致**（都产生一个 0700 目录下的 staging 文件），差异只在配额计费/指标分类时机；这是 spec-002 §7 已登记的边界，不宣称存在独立的内存缓冲区通道。基准报告的 A/B/C 三行对照的是**调用方数据形态**（磁盘源 / 全量内存 / 分块流），不是三种 LO 内部 IO 方式。
 
 三条路径的 Filter 解析、输出校验、错误分类与清理语义完全一致（AC-028）。
 

@@ -10,8 +10,9 @@ import (
 // the README.
 func TestScenesComplete(t *testing.T) {
 	want := []string{
-		"basic", "batch", "capabilities", "errors", "iter", "metrics",
-		"multiworker", "options", "passwords", "pipeline", "stream-io",
+		"basic", "batch", "capabilities", "errors", "filter-data", "iter",
+		"metrics", "multiworker", "options", "passwords", "pipeline", "remote",
+		"standalone", "stream-io",
 	}
 
 	got := sceneNames()

@@ -6,12 +6,12 @@ import (
 	"os"
 	"strings"
 
-	"github.com/chaunsin/go-libreoffice-convert/converter"
+	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 )
 
 // cmdFilters implements `filters` (alias `capabilities`): Runtime information
 // plus the Filter table (FR-11 / AC-005, AC-011).
-func cmdFilters(args []string, cfg func() []converter.Option) int {
+func cmdFilters(args []string, cfg func() []engine.Option) int {
 	fs := flag.NewFlagSet("filters", flag.ContinueOnError)
 	fs.Usage = func() {}
 
@@ -19,13 +19,16 @@ func cmdFilters(args []string, cfg func() []converter.Option) int {
 		return exitUsage
 	}
 
-	c, err := converter.New(cfg()...)
+	c, err := engine.New(cfg()...)
 	if err != nil {
 		return failUsage("configuration error: %v", err)
 	}
 	defer func() { _ = c.Close() }()
 
-	caps, err := c.Capabilities(defaultCtx())
+	ctx, cancel := defaultCtx()
+	defer cancel()
+
+	caps, err := c.Capabilities(ctx)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: filters: %v\n", err)
 		return exitFailed
@@ -44,7 +47,7 @@ func cmdFilters(args []string, cfg func() []converter.Option) int {
 }
 
 // filterFlags renders the capability bits as their official names.
-func filterFlags(f converter.FilterView) string {
+func filterFlags(f engine.FilterView) string {
 	flags := ""
 	if f.Import {
 		flags += "IMPORT,"
@@ -62,7 +65,7 @@ func filterFlags(f converter.FilterView) string {
 
 // cmdHealth implements `health`: probe the Runtime and require a non-empty
 // capability table (FR-11). Exit 0 healthy, 1 not.
-func cmdHealth(args []string, cfg func() []converter.Option) int {
+func cmdHealth(args []string, cfg func() []engine.Option) int {
 	fs := flag.NewFlagSet("health", flag.ContinueOnError)
 	fs.Usage = func() {}
 
@@ -70,14 +73,17 @@ func cmdHealth(args []string, cfg func() []converter.Option) int {
 		return exitUsage
 	}
 
-	c, err := converter.New(cfg()...)
+	c, err := engine.New(cfg()...)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: health: %v\n", err)
 		return exitUnhealth
 	}
 	defer func() { _ = c.Close() }()
 
-	caps, err := c.Capabilities(defaultCtx())
+	ctx, cancel := defaultCtx()
+	defer cancel()
+
+	caps, err := c.Capabilities(ctx)
 	if err != nil || len(caps.Filters) == 0 {
 		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: health: unhealthy\n")
 		return exitUnhealth
@@ -101,13 +107,16 @@ func cmdVersion(args []string, endpoint string) int {
 
 	_, _ = fmt.Fprintln(os.Stdout, buildInfo())
 
-	c, err := converter.New(converter.WithEndpoint(endpoint))
+	c, err := engine.New(engine.WithEndpoint(endpoint))
 	if err != nil {
 		return exitOK // Runtime probe is optional here
 	}
 	defer func() { _ = c.Close() }()
 
-	rt, err := c.Runtime(defaultCtx())
+	ctx, cancel := defaultCtx()
+	defer cancel()
+
+	rt, err := c.Runtime(ctx)
 	if err != nil {
 		return exitOK
 	}

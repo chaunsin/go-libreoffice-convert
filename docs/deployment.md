@@ -73,7 +73,7 @@ LibreOffice 是复杂解析引擎；处理外部上传文档时**必须**配合�
 ## 7. 升级与兼容
 
 - 版本矩阵、1000 次稳定性与已知边界见 [兼容性记录](compatibility.md)；**26.2.x 未验证（待 CI）**，未回填结果前不宣称兼容。
-- 能力以运行时探测为准，不按版本号做业务分支；升级 LO 后先跑 `LO_TEST_ENDPOINT=... go test ./converter -run TestVersionMatrix -v` 复验六步矩阵。
+- 能力以运行时探测为准，不按版本号做业务分支；升级 LO 后先跑 `LO_TEST_ENDPOINT=... go test ./internal/engine -run TestVersionMatrix -v` 复验六步矩阵。
 - 跨版本质量口径：只比较 PDF 签名/页数/大小/耗时，**不比较二进制**；渲染类指标须固定同一机器与字体集。
 - 26.2 分支 EOL 后按 A3 改 26.8.x 单线或换下一稳定分支，替换策略写入兼容性记录。
 

@@ -2,7 +2,7 @@
 
 > 生成日期：2026-11-15　|　依据：`docs/spec/spec-003-m4-stability-matrix-bench.md`、PRD A3/A17、FR-16/FR-17。
 > 测试机：macOS arm64，Go 1.27.4，LibreOffice 26.8.3.1；scratch 实例均为 headless + 独立 profile + 独立端口，用户既有进程未触碰。
-> 复现入口：`converter/matrix_test.go`、`converter/stability_test.go`、`converter/bench_test.go`。
+> 复现入口：`internal/engine/matrix_test.go`、`internal/engine/stability_test.go`、`internal/engine/bench_test.go`。
 
 ## 1. 版本矩阵（AC-019 / FR-16 / A3）
 
@@ -98,10 +98,10 @@ soffice --headless --norestore --nodefault --nofirststartwizard \
   '-env:UserInstallation=file:///tmp/lo-profile' \
   '--accept=socket,host=127.0.0.1,port=2008;urp;StarOffice.ComponentContext'
 
-LO_TEST_ENDPOINT=127.0.0.1:2008 go test ./converter -run TestVersionMatrix -v
-LO_TEST_ENDPOINT=127.0.0.1:2008 go test ./converter -run TestStabilityConversions -v   # 1000 次
+LO_TEST_ENDPOINT=127.0.0.1:2008 go test ./internal/engine -run TestVersionMatrix -v
+LO_TEST_ENDPOINT=127.0.0.1:2008 go test ./internal/engine -run TestStabilityConversions -v   # 1000 次
 LO_TEST_ENDPOINT=127.0.0.1:2008 LO_TEST_ENDPOINTS=127.0.0.1:2008,127.0.0.1:2009 \
-  LO_TEST_BENCH_N=50 go test ./converter -run TestBenchChannels -v
+  LO_TEST_BENCH_N=50 go test ./internal/engine -run TestBenchChannels -v
 make check
 ```
 

@@ -2,34 +2,41 @@
 
 > 对应 PRD §5.5「架构」；规格见 `docs/spec/spec-001~003`。本文描述 v1.0 已实现的结构，不写未来计划。
 
-## 1. 四层包结构
+## 1. 分层包结构
 
 ```
-cmd/lo-convert/    CLI：仅组装 converter.Options，不含协议逻辑
+cmd/lo-convert/        CLI：组装根包 loconvert 配置，不含协议逻辑
       │
-converter/         公共 SDK：Options/Request/Result/Error/Metrics、
-      │            Convert 生命周期、能力查询、安全限制、批量、流式、
-      │            临时文件配额、输出校验与原子落盘
-      ├── pool/    Worker 状态机、健康检查、失效隔离、singleflight 重连
-      │     │
-      │     └── uno/   UNO 会话、对象/接口查询、Filter 解析、能力快照、
-      │                桌面组件探针、Runtime 配置读取、FileURL
-      │                 │
-      │                 └── urp/  URP 连接/握手、消息帧、类型注册表、编解码
-      └── (直接使用 uno 的公开底层类型，如 PropertyValueOf)
+loconvert（根包）      公共 SDK：Mode/Config/Request/Result/Error、
+      │                Convert/ConvertBatch/ConvertStream/ConvertIter、
+      │                HealthCheck/Version/Capabilities/Close、PDFExportOptions
+      ├── internal/runtime/{standalone,remote}   进程管理 / 隧道编排
+      │         │
+      │         └── transport/   TCP / SSH / 自定义，输出 net.Conn（公共包）
+      │
+      └── internal/engine/       转换引擎：任务生命周期、错误分类、批量/流式、
+                │                资源与安全、能力快照视图、FilterData 编码
+                └── internal/worker/   Worker 状态机、健康检查、失效隔离、重连
+                      │
+                      └── internal/uno/   UNO 会话、对象/接口查询、Filter 解析、
+                                │         能力快照、桌面探针、FileURL
+                                └── internal/urp/  URP 连接/握手、消息帧、类型注册表、编解码
 ```
 
-依赖方向单向：`cmd → converter → {pool, uno} → urp`。**公共 API 不暴露 UNO 引用**（AGENTS.md）：`converter` 的 `Capabilities`/`RuntimeInfo`/`FilterView` 都是自有的视图类型，`uno.Object`、`urp.Any` 等只出现在 `uno/urp` 包与内部实现里。
+依赖方向单向：`cmd → loconvert → internal/runtime → transport`，引擎侧 `loconvert → internal/engine → internal/worker → internal/uno → internal/urp`。UNO Bridge 不反向依赖 Transport（design.md §5）。**公共 API 不暴露 UNO 引用**（AGENTS.md）：根包 `loconvert` 的 `Capabilities`/`FilterView` 都是自有视图类型，`uno.Object`、`urp.Any` 等只出现在 `internal/uno`、`internal/urp` 与内部实现里。`transport/` 保持公共，供自定义 Transport；引擎四层按 design.md §16 迁入 `internal/`。
 
 | 包 | 拥有的职责 | 明确不做 |
 | --- | --- | --- |
-| `urp` | TCP 连接、握手、消息头/回复、类型描述与编解码 | 不懂业务语义、不打日志 |
-| `uno` | 会话对象链、接口/方法表、能力快照、Filter 解析、URL | 不做任务调度、不落盘业务输出 |
-| `pool` | 每 endpoint 一个 Worker、Acquire/Release、健康探针、重连 | 不组装转换请求 |
-| `converter` | 完整任务生命周期、错误分类、批量/流式、资源与安全 | 不直接写 URP 字节流 |
+| `internal/urp` | TCP 连接、握手、消息头/回复、类型描述与编解码 | 不懂业务语义、不打日志 |
+| `internal/uno` | 会话对象链、接口/方法表、能力快照、Filter 解析、URL | 不做任务调度、不落盘业务输出 |
+| `internal/worker` | 每 endpoint 一个 Worker、Acquire/Release、健康探针、重连 | 不组装转换请求 |
+| `internal/engine` | 完整任务生命周期、错误分类、批量/流式、资源与安全 | 不直接写 URP 字节流 |
+| `internal/runtime` | Standalone 进程管理 / Remote 隧道编排，输出 Transport 与 Endpoints | 不做转换 |
+| `transport` | `DialContext` 输出 `net.Conn`；TCP/SSH/自定义 | 不懂 UNO 语义 |
+| `loconvert`（根） | 公共 SDK 表面、Mode 分发、配置校验、错误映射 | 不暴露 UNO 类型 |
 | `cmd` | 参数解析、退出码 | 不重复实现批量/流式管道 |
 
-## 2. 转换生命周期（FR-03，`converter/task.go`）
+## 2. 转换生命周期（FR-03，`internal/engine/task.go`）
 
 ```
 1  validateRequest   Format/Filter 规则、路径/流互斥、目录白名单、大小上限（URP 前拒绝）
@@ -46,7 +53,7 @@ converter/         公共 SDK：Options/Request/Result/Error/Metrics、
 12 success           释放 Worker、清理 staged 输入与临时输出（失败路径同样清理）
 ```
 
-任何失败都返回 `*converter.Error`（`Op` + `Code` + `Source` + 保留 cause 的错误链），并按原因决定是否摘除 Worker：导出失败且输出目录不可写属可复用失败（回 idle），超时/断链/close veto 一律摘除，交给健康检查仲裁。
+任何失败都返回 `*engine.Error`（`Op` + `Code` + `Source` + 保留 cause 的错误链），并按原因决定是否摘除 Worker：导出失败且输出目录不可写属可复用失败（回 idle），超时/断链/close veto 一律摘除，交给健康检查仲裁。根包 `loconvert` 再把它映射为公共 `*loconvert.Error`（字符串 `ErrorCode`）。
 
 ## 3. Worker 状态机与重连（FR-08/FR-09）
 
@@ -72,7 +79,7 @@ converter/         公共 SDK：Options/Request/Result/Error/Metrics、
 
 ## 4. 能力快照（FR-04 / FR-14 / AC-022）
 
-- `uno.DiscoverCapabilities` 从 `FilterFactory`（`getElementNames` / `getByName`）取 Filter 属性，再用 `TypeDetection` 关联出扩展名，构造**不可变快照**；访问器深拷贝，防止调用方篡改。
+- `internal/uno.DiscoverCapabilities` 从 `FilterFactory`（`getElementNames` / `getByName`）取 Filter 属性，再用 `TypeDetection` 关联出扩展名，构造**不可变快照**；访问器深拷贝，防止调用方篡改。
 - 属性只取官方 IDL 列出的字段（`Name`/`UIName`/`DocumentService`/`Type`/`Flags` 等），**不虚构** `Extensions` 等运行时不存在的属性。
 - 探测失败或返回空集 → 明确报错，不进入降级态（AC-023）。
 - 刷新只在显式 `RefreshCapabilities()` 或重连成功后发生；任务绑定发起时的快照。
@@ -81,13 +88,13 @@ converter/         公共 SDK：Options/Request/Result/Error/Metrics、
 
 ## 5. 错误分类（FR-07 / A13）
 
-`converter.Error{Op, Code, Source, Err}` 与 13 个哨兵 1:1（`CodeInternal` 无业务哨兵）；底层 `uno` 哨兵、`urp` 异常、`*net.OpError` / `*os.PathError`、`ctx` 超时按固定优先级映射。用 `errors.Is` 判断，`Error()` 保留完整 cause 链。完整映射表见 [SDK 开发指南](sdk-guide.md#错误码)。
+`engine.Error{Op, Code, Source, Err}` 与 13 个哨兵 1:1（`CodeInternal` 无业务哨兵）；底层 `internal/uno` 哨兵、`internal/urp` 异常、`*net.OpError` / `*os.PathError`、`ctx` 超时按固定优先级映射。用 `errors.Is` 判断，`Error()` 保留完整 cause 链。根包 `loconvert` 将其映射为 20 个字符串 `ErrorCode`（design.md §13）。完整映射表见 [SDK 开发指南](sdk-guide.md#错误码)。
 
 ## 6. 关键设计约束
 
-- **H2/H3**：纯 Go、cgo-free；SDK/CLI 从不启动 `soffice`（`scripts/check-purego.sh` 检查非测试代码无 `os/exec`）。
+- **H2/H3（D14 修订）**：纯 Go、cgo-free；转换路径从不启动 `soffice`，Standalone Runtime 可管理自有 LO 进程（仅 loopback）；`scripts/check-purego.sh` 检查转换路径无 `os/exec`。
 - **D3/D5**：LO 只接受 `file://` URL，字节流输入必须先 staging；「流式」指调用方数据与结果逐项产出，**不等于 LO 内部零落地**。
-- **A5**：零第三方依赖（含测试），只用标准库 `testing`。
+- **A5（D14 修订）**：第三方依赖仅限 `golang.org/x/crypto`（SSH transport），测试只用标准库 `testing`。
 - **FR-15**：`log/slog` 由 `WithLogger` 注入，关键字段含 `op/source/destination/filter/duration/error_code`；底层协议包不直接打印日志。
 - **FR-12**：SDK 提供限制开关，部署侧负责容器/OS 级资源隔离（见 [部署契约](deployment.md)）。
 

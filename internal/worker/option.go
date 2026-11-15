@@ -1,0 +1,207 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"strings"
+	"time"
+)
+
+// ReconnectPolicy configures FR-09 reconnection. Zero values are replaced by
+// DefaultReconnectPolicy.
+type ReconnectPolicy struct {
+	// MaxAttempts is the number of dial attempts after the initial failure;
+	// the first connection is not a retry (A7).
+	MaxAttempts int
+	// InitialInterval is the wait before the first retry.
+	InitialInterval time.Duration
+	// BackoffFactor multiplies the interval after each failed attempt.
+	BackoffFactor float64
+	// MaxInterval caps the backoff interval.
+	MaxInterval time.Duration
+	// TotalWindow bounds the whole retry sequence; exhausted when either the
+	// attempt count or the window is reached first (A7).
+	TotalWindow time.Duration
+}
+
+// DefaultReconnectPolicy is the A7 default.
+var DefaultReconnectPolicy = ReconnectPolicy{
+	MaxAttempts:     3,
+	InitialInterval: 200 * time.Millisecond,
+	BackoffFactor:   2,
+	MaxInterval:     5 * time.Second,
+	TotalWindow:     30 * time.Second,
+}
+
+// Config is the pool configuration after option application and validation.
+type Config struct {
+	HealthCheckInterval time.Duration
+	HealthCheckTimeout  time.Duration
+	HealthCheckFailures int
+	ReconnectPolicy     ReconnectPolicy
+	DialTimeout         time.Duration
+	Logger              *slog.Logger
+	Dial                func(ctx context.Context, endpoint string, log *slog.Logger) (Session, error)
+
+	// MaxTasksPerWorker recycles a worker's connection after it serves this
+	// many tasks; zero disables the count threshold (design.md §19).
+	MaxTasksPerWorker int
+	// MaxWorkerLifetime recycles a worker's connection once it reaches this
+	// age; zero disables the lifetime threshold (design.md §19).
+	MaxWorkerLifetime time.Duration
+}
+
+// Option mutates Config.
+type Option func(*Config)
+
+func (c *Config) validate() error {
+	if c.HealthCheckInterval <= 0 {
+		return errors.New("pool: health check interval must be positive")
+	}
+
+	if c.HealthCheckTimeout <= 0 {
+		return errors.New("pool: health check timeout must be positive")
+	}
+
+	if c.HealthCheckFailures < 1 {
+		return errors.New("pool: health check failure threshold must be >= 1")
+	}
+
+	if c.DialTimeout <= 0 {
+		return errors.New("pool: dial timeout must be positive")
+	}
+
+	if c.Logger == nil {
+		return errors.New("pool: logger must not be nil")
+	}
+
+	if c.Dial == nil {
+		return errors.New("pool: dial function must not be nil")
+	}
+
+	if c.MaxTasksPerWorker < 0 {
+		return errors.New("pool: max tasks per worker must be >= 0")
+	}
+
+	if c.MaxWorkerLifetime < 0 {
+		return errors.New("pool: max worker lifetime must be >= 0")
+	}
+
+	p := c.ReconnectPolicy
+	if p.MaxAttempts < 0 {
+		return errors.New("pool: reconnect attempts must be >= 0")
+	}
+
+	if p.InitialInterval <= 0 {
+		return errors.New("pool: reconnect initial interval must be positive")
+	}
+
+	if p.BackoffFactor < 1 {
+		return errors.New("pool: reconnect backoff factor must be >= 1")
+	}
+
+	if p.MaxInterval < p.InitialInterval {
+		return errors.New("pool: reconnect max interval must be >= initial interval")
+	}
+
+	if p.TotalWindow <= 0 {
+		return errors.New("pool: reconnect total window must be positive")
+	}
+	return nil
+}
+
+// WithHealthCheck overrides the periodic health check tuning (A9 defaults:
+// 10s period, 5s probe timeout, 3 consecutive failures).
+func WithHealthCheck(interval, timeout time.Duration, failures int) Option {
+	return func(c *Config) {
+		c.HealthCheckInterval = interval
+		c.HealthCheckTimeout = timeout
+		c.HealthCheckFailures = failures
+	}
+}
+
+// WithReconnectPolicy overrides the reconnection policy (A7).
+func WithReconnectPolicy(p ReconnectPolicy) Option {
+	return func(c *Config) { c.ReconnectPolicy = p }
+}
+
+// WithDialTimeout bounds a single dial attempt during (re)connection.
+func WithDialTimeout(d time.Duration) Option {
+	return func(c *Config) { c.DialTimeout = d }
+}
+
+// WithLogger injects the structured logger (A12).
+func WithLogger(log *slog.Logger) Option {
+	return func(c *Config) { c.Logger = log }
+}
+
+// WithDial replaces the session factory. Production code uses the default
+// (*UnoSession over a real URP dial); tests substitute scripted sessions.
+func WithDial(dial func(ctx context.Context, endpoint string, log *slog.Logger) (Session, error)) Option {
+	return func(c *Config) { c.Dial = dial }
+}
+
+// WithRecycling enables connection recycling (design.md §19). A worker that
+// serves maxTasks tasks or reaches maxLifetime age has its connection closed
+// and rebuilt through the reconnect path before it accepts new work. Zero
+// disables the corresponding threshold. Recycling rebuilds the UNO connection
+// and capability snapshot; it does not restart the LibreOffice process, which
+// the runtime owns.
+func WithRecycling(maxTasks int, maxLifetime time.Duration) Option {
+	return func(c *Config) {
+		c.MaxTasksPerWorker = maxTasks
+		c.MaxWorkerLifetime = maxLifetime
+	}
+}
+
+// ValidateEndpoints normalizes and validates the endpoint list: non-empty,
+// unique, valid host:port shapes (A2 / FR-02).
+func ValidateEndpoints(endpoints []string) ([]string, error) {
+	if len(endpoints) == 0 {
+		return nil, errors.New("pool: at least one endpoint is required")
+	}
+
+	seen := make(map[string]struct{}, len(endpoints))
+	out := make([]string, 0, len(endpoints))
+
+	for _, ep := range endpoints {
+		ep = strings.TrimSpace(ep)
+		if ep == "" {
+			return nil, errors.New("pool: endpoint must not be empty")
+		}
+
+		host, port, err := net.SplitHostPort(ep)
+		if err != nil || host == "" || port == "" {
+			return nil, fmt.Errorf("pool: endpoint %q is not a valid host:port", ep)
+		}
+
+		if n, err := net.LookupPort("tcp", port); err != nil || n < 1 || n > 65535 {
+			return nil, fmt.Errorf("pool: endpoint %q has an invalid port", ep)
+		}
+
+		if _, dup := seen[ep]; dup {
+			return nil, fmt.Errorf("pool: duplicate endpoint %q", ep)
+		}
+
+		seen[ep] = struct{}{}
+		out = append(out, ep)
+	}
+	return out, nil
+}
+
+func defaultConfig() Config {
+	return Config{
+		HealthCheckInterval: 10 * time.Second,
+		HealthCheckTimeout:  5 * time.Second,
+		HealthCheckFailures: 3,
+		ReconnectPolicy:     DefaultReconnectPolicy,
+		DialTimeout:         15 * time.Second,
+		Logger:              slog.Default(),
+		Dial: func(ctx context.Context, endpoint string, log *slog.Logger) (Session, error) {
+			return NewUnoSession(ctx, endpoint, log)
+		},
+	}
+}

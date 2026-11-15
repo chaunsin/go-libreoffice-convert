@@ -7,21 +7,19 @@ import (
 	"os"
 	"strings"
 
-	"github.com/chaunsin/go-libreoffice-convert/converter"
+	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 )
 
-func errorsAs(err error, target **converter.Error) bool {
-	return errors.As(err, target)
-}
-
 // cmdConvert implements `convert SRC DST --format F [--filter N]`.
-func cmdConvert(args []string, cfg func() []converter.Option) int {
+func cmdConvert(args []string, cfg func() []engine.Option) int {
 	fs := flag.NewFlagSet("convert", flag.ContinueOnError)
 	fs.Usage = func() {}
 	format := fs.String("format", "", "target format (e.g. pdf)")
 	filterName := fs.String("filter", "", "explicit internal Filter name")
 	readOnly := fs.Bool("read-only", true, "load the source read-only")
 	password := fs.String("password", "", "password for an encrypted source document")
+	filterData := fs.String("filter-data", "", "JSON object of per-filter export options (e.g. '{\"Quality\":90}')")
+	loadOptions := fs.String("load-options", "", "JSON object of MediaDescriptor load properties")
 
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -36,13 +34,26 @@ func cmdConvert(args []string, cfg func() []converter.Option) int {
 		return failUsage("convert requires --format or --filter")
 	}
 
-	c, err := converter.New(cfg()...)
+	fdata, err := parseOptionMap(*filterData)
+	if err != nil {
+		return failUsage("--filter-data: %v", err)
+	}
+
+	lopts, err := parseOptionMap(*loadOptions)
+	if err != nil {
+		return failUsage("--load-options: %v", err)
+	}
+
+	c, err := engine.New(cfg()...)
 	if err != nil {
 		return failUsage("configuration error: %v", err)
 	}
 	defer func() { _ = c.Close() }()
 
-	res, err := c.Convert(defaultCtx(), converter.Request{
+	ctx, cancel := defaultCtx()
+	defer cancel()
+
+	res, err := c.Convert(ctx, engine.Request{
 		Source:           rest[0],
 		Destination:      rest[1],
 		Format:           *format,
@@ -50,6 +61,8 @@ func cmdConvert(args []string, cfg func() []converter.Option) int {
 		ReadOnly:         *readOnly,
 		Password:         *password,
 		AutoDetectFilter: true,
+		FilterData:       fdata,
+		LoadOptions:      lopts,
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: convert %s: %s: %v\n", res.Source, errorCode(err), err)
@@ -67,6 +80,6 @@ func cmdConvert(args []string, cfg func() []converter.Option) int {
 // isRequestError reports whether the exit code should be the argument/config
 // code (1) instead of the conversion-failure code (2).
 func isRequestError(err error) bool {
-	var cerr *converter.Error
-	return errorsAs(err, &cerr) && cerr.Code == converter.CodeInvalidRequest
+	var cerr *engine.Error
+	return errors.As(err, &cerr) && cerr.Code == engine.CodeInvalidRequest
 }

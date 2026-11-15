@@ -1,0 +1,163 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"syscall"
+	"testing"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
+	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+	"github.com/chaunsin/go-libreoffice-convert/internal/worker"
+)
+
+func TestClassifyFullTable(t *testing.T) {
+	netErr := &net.OpError{Op: "read", Err: io.EOF}
+	pathErr := &os.PathError{Op: "open", Path: "/x", Err: errors.New("nope")}
+
+	cases := []struct {
+		name string
+		err  error
+		code Code
+	}{
+		{"uno invalid request", fmt.Errorf("uno: resolve: %w", uno.ErrInvalidRequest), CodeInvalidRequest},
+		{"uno filter not found", fmt.Errorf("wrap: %w", uno.ErrFilterNotFound), CodeFilterNotFound},
+		{"uno unsupported", uno.ErrUnsupportedFormat, CodeUnsupportedFormat},
+		{"uno ambiguous", uno.ErrAmbiguousFilter, CodeAmbiguousFilter},
+		{"ctx deadline", context.DeadlineExceeded, CodeTimeout},
+		{"ctx canceled", context.Canceled, CodeTimeout},
+		{"pool closed", worker.ErrClosed, CodeClosed},
+		{"pool exhausted", worker.ErrExhausted, CodeWorkerUnavailable},
+		{"urp closed", fmt.Errorf("uno: load: %w", urp.ErrClosed), CodeConnection},
+		{"close veto", remote("com.sun.star.util.CloseVetoException"), CodeCleanupFailed},
+		{"disposed", remote("com.sun.star.lang.DisposedException"), CodeConnection},
+		{"remote io", remote("com.sun.star.io.IOException"), CodeIO},
+		{"password base", remote("com.sun.star.task.PasswordRequest"), CodeEncryptedDocument},
+		{"password document", remote("com.sun.star.task.DocumentPasswordRequest"), CodeEncryptedDocument},
+		{"password document2", remote("com.sun.star.task.DocumentPasswordRequest2"), CodeEncryptedDocument},
+		{"password ms", remote("com.sun.star.task.DocumentMSPasswordRequest"), CodeEncryptedDocument},
+		{"password ms2", remote("com.sun.star.task.DocumentMSPasswordRequest2"), CodeEncryptedDocument},
+		{"password classified", remote("com.sun.star.task.ClassifiedInteractionRequest"), CodeEncryptedDocument},
+		{"net error", fmt.Errorf("urp: write message: %w", netErr), CodeConnection},
+		{"unexpected eof", fmt.Errorf("urp: read block body: %w", io.ErrUnexpectedEOF), CodeConnection},
+		{"os path error", pathErr, CodeIO},
+		// A real errno under a PathError must reach the os branch: syscall
+		// Errno values implement net.Error (Timeout/Temporary), so a
+		// net.Error match would steal them into CONNECTION.
+		{"errno path error", &os.PathError{Op: "open", Path: "/x", Err: syscall.EACCES}, CodeIO},
+		// A bare null load carries no encryption evidence: LibreOffice aborts
+		// password prompts and unrecognizable content the same way, so only
+		// sniffed container evidence upgrades the mapping (sniff.go).
+		{"load aborted", uno.ErrLoadAborted, CodeIO},
+		{
+			"load aborted with evidence",
+			chainedError{sentinel: errEncryptedEvidence, cause: uno.ErrLoadAborted},
+			CodeEncryptedDocument,
+		},
+		// Converter-local sentinels attached by stage code decide the
+		// category even when a typed os error sits underneath.
+		{"local invalid request", fmt.Errorf("converter: source %q: %w", "x", ErrInvalidRequest), CodeInvalidRequest},
+		{"local output invalid", fmt.Errorf("converter: export: %w", ErrOutputInvalid), CodeOutputInvalid},
+		{"local io", fmt.Errorf("converter: staged input: %w", ErrIO), CodeIO},
+		{"urp decode", errors.New("urp: exception reply carries int, want any"), CodeProtocol},
+		{"uno shape", errors.New("uno: getComponents returned int, want an interface"), CodeProtocol},
+		{"unknown remote", remote("com.sun.star.uno.RuntimeException"), CodeProtocol},
+		{"unknown", errors.New("mysterious"), CodeInternal},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classify(OpLoad, "src.docx", tc.err)
+			if got.Code != tc.code {
+				t.Fatalf("code = %s, want %s (err %v)", got.Code, tc.code, got)
+			}
+
+			if got.Op != OpLoad || got.Source != "src.docx" {
+				t.Fatalf("op/source = %s/%s", got.Op, got.Source)
+			}
+		})
+	}
+}
+
+func TestClassifyPreservesChains(t *testing.T) {
+	// The classified error must answer both the converter sentinel and the
+	// original cause through errors.Is / errors.As.
+	orig := fmt.Errorf("uno: load: %w", context.DeadlineExceeded)
+	err := classify(OpLoad, "", orig)
+
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatal("errors.Is(err, ErrTimeout) = false")
+	}
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("context.DeadlineExceeded lost from the chain")
+	}
+
+	unsupported := fmt.Errorf("uno: resolve: %w", uno.ErrUnsupportedFormat)
+
+	got := classify(OpFilter, "", unsupported)
+	if !errors.Is(got, ErrUnsupportedFormat) || !errors.Is(got, uno.ErrUnsupportedFormat) {
+		t.Fatalf("chain lost: %v", got)
+	}
+
+	password := classify(OpLoad, "", fmt.Errorf("load: %w", remote("com.sun.star.task.DocumentPasswordRequest2")))
+	if !errors.Is(password, ErrEncryptedDocument) {
+		t.Fatalf("password classification lost: %v", password)
+	}
+}
+
+func TestErrorSentinelsOnePerCode(t *testing.T) {
+	// Every Code except INTERNAL carries a sentinel with the same name
+	// (A13). Match them against their uno/pool counterparts' codes.
+	pairs := map[Code]error{
+		CodeClosed:            ErrClosed,
+		CodeWorkerUnavailable: ErrWorkerUnavailable,
+		CodeUnsupportedFormat: ErrUnsupportedFormat,
+		CodeFilterNotFound:    ErrFilterNotFound,
+		CodeInvalidRequest:    ErrInvalidRequest,
+		CodeAmbiguousFilter:   ErrAmbiguousFilter,
+		CodeTimeout:           ErrTimeout,
+		CodeProtocol:          ErrProtocol,
+		CodeConnection:        ErrConnection,
+		CodeOutputInvalid:     ErrOutputInvalid,
+		CodeIO:                ErrIO,
+		CodeEncryptedDocument: ErrEncryptedDocument,
+		CodeCleanupFailed:     ErrCleanupFailed,
+		CodeQueueFull:         ErrQueueFull,
+		// INTERNAL is the log-only fallback category with no sentinel (A13).
+		CodeInternal: nil,
+	}
+	for code, sentinel := range pairs {
+		if sentinel == nil {
+			continue
+		}
+
+		e := &Error{Op: OpLoad, Code: code, Err: sentinel}
+		if !errors.Is(e, sentinel) {
+			t.Errorf("code %s: errors.Is failed for its sentinel", code)
+		}
+	}
+}
+
+func TestErrorMessageShape(t *testing.T) {
+	e := classify(OpLoad, "in.docx", context.DeadlineExceeded)
+
+	want := "converter: load in.docx: TIMEOUT: converter: task deadline exceeded: context deadline exceeded"
+	if e.Error() != want {
+		t.Fatalf("message = %q, want %q", e.Error(), want)
+	}
+
+	nilSrc := classify(OpExport, "", context.Canceled)
+	if want := "converter: export: TIMEOUT: converter: task deadline exceeded: context canceled"; nilSrc.Error() != want {
+		t.Fatalf("message = %q, want %q", nilSrc.Error(), want)
+	}
+}
+
+// remote builds a remote exception chain the way urp.Conn.deliver does.
+func remote(typeName string) error {
+	return &urp.RemoteError{Type: &urp.Type{Class: urp.ClassException, Name: typeName}, Message: "boom"}
+}

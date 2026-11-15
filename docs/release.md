@@ -15,7 +15,7 @@
 | --- | --- | --- |
 | 1 | 完整质量门 | `make check`（lint-config/build/vet/test/**race**/lint → 0 issues） |
 | 2 | AC-012 纯 Go 约束 | `make cross`（六平台编译 + 静态检查），报告 `docs/reports/ac-012-purego.md` |
-| 3 | 真实 Runtime 回归 | `LO_TEST_ENDPOINT=... go test ./uno ./converter -run 'TestM2\|TestVersionMatrix\|TestIntegration' -count=1` |
+| 3 | 真实 Runtime 回归 | `LO_TEST_ENDPOINT=... go test ./internal/uno ./internal/engine -run 'TestM2\|TestVersionMatrix\|TestIntegration' -count=1` |
 | 4 | 稳定性与基准（版本级发布时） | `TestStabilityConversions`（1000 次）、`TestBenchChannels`，结果更新 `docs/compatibility.md` |
 | 5 | 26.2.x CI 矩阵结果 | `.github/workflows/ci.yml` 的 `lo-matrix` job（观测态）；结果须**人工回填**兼容性记录后才可升级为硬门禁 |
 | 6 | 文档一致性 | README 的「已验证版本」只在矩阵通过后更新；`docs/compatibility.md` 不得把未验证版本写成兼容 |
@@ -59,12 +59,12 @@ EOF
 cat > main.go <<'EOF'
 package main
 
-import "github.com/chaunsin/go-libreoffice-convert/converter"
+import loconvert "github.com/chaunsin/go-libreoffice-convert"
 
 func main() {
-	_ = converter.WithEndpoint("127.0.0.1:2002")
-	var req converter.Request
-	req.AutoDetectFilter = true
+	_ = loconvert.WithConfig(loconvert.Config{Mode: loconvert.ModeStandalone})
+	var req loconvert.Request
+	req.OutputFormat = "pdf"
 	_ = req
 }
 EOF

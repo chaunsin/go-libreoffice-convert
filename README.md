@@ -1,12 +1,12 @@
 # go-libreoffice-convert
 
-纯 Go、零第三方依赖的 LibreOffice 文档转换 SDK 与 CLI：通过 **UNO/URP** 直连同主机已运行的 headless LibreOffice，把 DOCX/XLSX/PPTX 等文档导出为 PDF 等目标格式。
+纯 Go 的 LibreOffice 文档转换 SDK 与 CLI：通过 **UNO/URP** 把 DOCX/XLSX/PPTX 等文档导出为 PDF 等目标格式。唯一第三方依赖是 `golang.org/x/crypto`（SSH 隧道，design.md §21.2）。
 
-- **不启动 LibreOffice**：Runtime 由部署侧单独启动，SDK/CLI 只连 URP 端口（AGENTS.md H3 / D2）。
+- **两种运行模式**：`Standalone` 由 SDK 发现/启动/管理本机 LibreOffice（仅 loopback、仅自有进程）；`Remote` 经 SSH 隧道连接部署侧单独启动的实例。转换路径始终走 UNO/URP，绝不 `soffice --convert-to`（AGENTS.md H3 / D2，D14 修订）。
 - **纯 Go**：`CGO_ENABLED=0` 六平台编译通过，无 cgo、无 Python/Java、无本地 LO 动态库（[AC-012 报告](docs/reports/ac-012-purego.md)）。
 - **能力驱动**：Filter 从运行时 `FilterFactory × TypeDetection` 探测，不按版本号做业务分支；能力探测失败明确报错，不降级。
 - **生产级生命周期**：Worker 池与健康检查、可配置重连、超时三层取最严格、错误分类 1:1、输出校验与原子落盘、目录白名单与大小上限、临时文件配额与背压。
-- **流式与批量**：`Convert` / `ConvertBatch` / `ConvertStream` / `ConvertIter`，大批量场景逐项产出、背压可取消。
+- **批量与流式**：`Convert` / `ConvertBatch` / `ConvertStream` / `ConvertIter`，大批量场景逐项产出、背压可取消；每请求独立密码与按文档类型的个性化导出/加载参数（`FilterData` / `LoadOptions` / `PDFExportOptions`）。
 
 ## 状态与兼容性
 
@@ -19,9 +19,10 @@
 | 平台 | Linux amd64/arm64、macOS amd64/arm64 主测；Windows 仅 `CGO_ENABLED=0` 编译校验，不做运行时功能验证（A4） |
 | 许可证 | Apache-2.0 |
 
-## 前置条件：启动 LibreOffice（SDK 不会替你启动）
+## 运行模式与 LibreOffice 前置条件
 
-SDK 通过 `file://` URL 让 LO 读写文件，因此 **LO 与 SDK 必须同主机、共享文件系统**。示例（独立 Profile + loopback 端口，避免干扰桌面实例）：
+- **Standalone（默认）**：SDK 自行发现本机 `soffice`（或 `LO_EXECUTABLE`/`Config.Standalone.Executable`），用独立 Profile + loopback 端口启动并管理它，`Close` 时只关闭自有进程。无需手动启动 LO。
+- **Remote**：连接部署侧单独启动的 LibreOffice（经 SSH 隧道或自定义 Transport）。此时 **LO 与 SDK 必须同主机、共享文件系统**（LO 经 `file://` URL 读写文件）。手动启动示例（独立 Profile + loopback 端口，避免干扰桌面实例）：
 
 ```sh
 soffice --headless --norestore --nodefault --nofirststartwizard \
@@ -52,33 +53,36 @@ import (
 	"context"
 	"log"
 
-	"github.com/chaunsin/go-libreoffice-convert/converter"
+	loconvert "github.com/chaunsin/go-libreoffice-convert"
 )
 
 func main() {
-	c, err := converter.New(converter.WithEndpoint("127.0.0.1:2002"))
+	c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
+		Mode: loconvert.ModeStandalone, // SDK 启动并管理本机 LibreOffice
+	}))
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer func() { _ = c.Close() }()
 
-	res, err := c.Convert(context.Background(), converter.Request{
-		Source:           "invoice.docx",
-		Destination:      "invoice.pdf",
-		Format:           "pdf", // ".PDF" / " PDF " 等价
-		AutoDetectFilter: true,  // 按目标格式解析运行时 Filter
-		ReadOnly:         true,
+	res, err := c.Convert(context.Background(), &loconvert.Request{
+		InputPath:    "invoice.docx",
+		OutputPath:   "invoice.pdf",
+		OutputFormat: "pdf", // ".PDF" / " PDF " 等价
+		Options:      map[string]any{"readOnly": true},
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("%s -> %s (%d bytes, filter %s)", res.Source, res.Destination, res.Size, res.FilterName)
+	log.Printf("%s -> %s (%d bytes)", res.InputPath, res.OutputPath, res.Size)
 }
 ```
 
-错误用 `errors.Is(err, converter.ErrEncryptedDocument)` 等哨兵判断，`*converter.Error` 携带 `Op` / `Code` / `Source`；完整 API、配置表与错误码见 [SDK 开发指南](docs/sdk-guide.md)。
+错误用 `errors.Is(err, &loconvert.Error{Code: loconvert.ErrDocumentLoad})` 按类别判断，`*loconvert.Error` 携带 `Code` / `Op` / `WorkerID` / `Cause`（保留完整错误链）；完整 API、配置表与错误码见 [SDK 开发指南](docs/sdk-guide.md)。
 
-**更多场景示例**：[examples/](examples/README.md) 提供 11 个可直接运行的场景（基础转换、字节流、批量、流式管道、迭代器、能力查询、生产级配置、错误分类、Metrics、多密码、多 Worker）：
+按文档类型的个性化参数：`Request.FilterData`（导出 `sequence<PropertyValue>`，如 PDF `PageRange`/`Quality`）与 `Request.LoadOptions`（加载属性）；常见 PDF 场景可用类型化助手 `loconvert.PDFExportOptions{Quality: loconvert.Ptr(int32(90))}.FilterData()`。加密文档密码经 `Options["password"]` 透传。
+
+**更多场景示例**：[examples/](examples/README.md) 提供 14 个可直接运行的场景（基础转换、字节流、个性化参数、批量、流式管道、迭代器、能力查询、生产级配置、错误分类、Metrics、多密码、多 Worker、Standalone、Remote）：
 
 ```sh
 go run ./examples scenes      # 列出场景
@@ -96,7 +100,7 @@ lo-convert version                              # 版本 / 构建时间 / commit
 lo-convert --version                            # 仅打印构建信息并退出，不需要 COMMAND 或 LO
 ```
 
-全局 flag 必须放在子命令之前：`--endpoint host:port`（默认 `127.0.0.1:2002`，可用 `LO_ENDPOINT` 覆盖）、`--timeout d`（默认 90s）、`--version`（打印构建信息并退出，不需要子命令或运行中的 LO）。`convert` 支持 `--filter NAME`（显式内部 Filter 名）、`--read-only`、`--password P`（加密文档密码）；`batch` 支持 `--outdir` 与**每文件不同密码**：
+全局 flag 必须放在子命令之前：`--endpoint host:port`（默认 `127.0.0.1:2002`，可用 `LO_ENDPOINT` 覆盖）、`--timeout d`（默认 90s）、`--version`（打印构建信息并退出，不需要子命令或运行中的 LO）。`convert` 支持 `--filter NAME`（显式内部 Filter 名）、`--read-only`、`--password P`（加密文档密码）、`--filter-data JSON`（按文档类型的导出参数）、`--load-options JSON`（加载属性）；`batch` 支持 `--outdir`、同样的 `--filter-data`/`--load-options` 与**每文件不同密码**：
 
 ```sh
 # 单文件加密文档
@@ -115,7 +119,7 @@ lo-convert batch --format pdf --passwords 'alpha,,beta' a.odt plain.docx b.docx
 ## 已知边界
 
 - LO 侧始终经 `file://` 读取/写出，**流式不等于 LO 内部零落地**；零落地流式属 FR-18 后续候选。
-- **加密文档**：`Request.Password` 按请求透传给 LibreOffice 的 `MediaDescriptor.Password`，解密在 LO 进程内完成（ODF 与 OOXML 加密包均实测支持）；批量/流式里每个文件可用不同密码。无密码或密码错返回 `ErrEncryptedDocument`，不挂起等待交互，Worker 保持可复用。
+- **加密文档**：`Options["password"]` 按请求透传给 LibreOffice 的 `MediaDescriptor.Password`，解密在 LO 进程内完成（ODF 与 OOXML 加密包均实测支持）；批量/流式里每个文件可用不同密码。无密码或密码错返回 `DOCUMENT_LOAD_FAILED`（`ErrDocumentLoad`），不挂起等待交互，Worker 保持可复用。
 - 无 `InteractionHandler` 时，加密文档与损坏文件都可能返回空引用：SDK 用容器嗅探区分（`ENCRYPTED_DOCUMENT` / `IO`）；legacy `.doc`（也是 OLE 复合文件）加载失败可能被误判为加密，属已知限制。
 - `RuntimeInfo.BuildID` 恒为空：无稳定远程 UNO 来源，不伪造本地版本号。
 - 任务级重试（FR-13）v1.0 不做；超时任务一律摘除 Worker，不默认重试。
@@ -125,8 +129,9 @@ lo-convert batch --format pdf --passwords 'alpha,,beta' a.odt plain.docx b.docx
 | 文档 | 内容 |
 | --- | --- |
 | [SDK 开发指南](docs/sdk-guide.md) | API、配置、错误码、批量/流式、已知限制 |
-| [示例集](examples/README.md) | 11 个可运行场景（basic / stream-io / batch / pipeline / iter / capabilities / options / errors / metrics / passwords / multiworker） |
-| [架构](docs/architecture.md) | 四层包结构、转换生命周期、Worker 状态机、错误分类 |
+| [示例集](examples/README.md) | 14 个可运行场景（basic / stream-io / filter-data / batch / pipeline / iter / capabilities / options / errors / metrics / passwords / multiworker / standalone / remote） |
+| [技术设计基线](docs/design.md) / [落地说明](docs/design-landing.md) | v1.0 统一设计；设计→实现映射与偏差/延期项 |
+| [架构](docs/architecture.md) | 分层包结构、转换生命周期、Worker 状态机、错误分类 |
 | [URP 协议与 UNO 类型](docs/protocol.md) | 握手/字节流、类型系统与接口表、能力表来源 |
 | [流式与缓冲策略](docs/streaming.md) | 三级数据通道、配额/背压、Metrics、配置建议 |
 | [部署契约](docs/deployment.md) | Runtime 启动参数、Profile/端口、临时目录与配额、责任划分 |

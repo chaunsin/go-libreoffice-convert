@@ -1,0 +1,79 @@
+package standalone
+
+import (
+	"context"
+	"time"
+)
+
+// supervise watches one worker's process and restarts it on the same loopback
+// port after an unexpected exit, so the engine's reconnect re-establishes the
+// UNO session without a new endpoint (design.md §6.1 fault recovery, §18.4).
+// Restarts are bounded by RestartLimit and spaced by RestartBackoff. It never
+// restarts a process during Close, and never touches a process it did not start.
+func (r *Runtime) supervise(w *worker) {
+	defer r.wg.Done()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		select {
+		case <-r.stopCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
+	for {
+		r.mu.Lock()
+		proc := w.proc
+		r.mu.Unlock()
+
+		if proc == nil {
+			return
+		}
+
+		select {
+		case <-proc.done:
+		case <-r.stopCh:
+			return
+		}
+
+		r.mu.Lock()
+		if r.closing || w.restarts >= r.cfg.RestartLimit {
+			r.mu.Unlock()
+			return
+		}
+
+		w.restarts++
+		r.mu.Unlock()
+
+		if r.cfg.RestartBackoff > 0 {
+			select {
+			case <-time.After(r.cfg.RestartBackoff):
+			case <-r.stopCh:
+				return
+			}
+		}
+
+		restarted, err := startProcess(r.exe, w.port, w.dirs)
+		if err != nil {
+			return
+		}
+
+		if err := waitReady(ctx, restarted, w.port, r.cfg.StartupTimeout); err != nil {
+			restarted.stop(r.cfg.ShutdownTimeout)
+			return
+		}
+
+		r.mu.Lock()
+		if r.closing {
+			r.mu.Unlock()
+			restarted.stop(r.cfg.ShutdownTimeout)
+			return
+		}
+
+		w.proc = restarted
+		r.mu.Unlock()
+	}
+}

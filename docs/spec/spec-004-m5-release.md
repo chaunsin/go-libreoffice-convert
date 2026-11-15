@@ -26,12 +26,14 @@
 | LO 矩阵 | 26.8.3.1（门禁）+ 26.2.7.2（**观测态**，非硬门禁） | A3「实际矩阵以 CI 可获得的官方发行包为准」；26.2 本机未验证，首次 CI 结果未出前不得宣称兼容、也不得假装已通过 | 本规格定稿 |
 | 26.2 观测态输出 | job 显式打印 `MATRIX RESULT`，失败不阻塞 workflow，但结果必须回填 `docs/compatibility.md` 后才可升级为门禁 | 诚实记录未验证状态 | 本规格定稿 |
 | 纯 Go 检查位置 | `scripts/check-purego.sh` + `make cross`/`make purego`，不塞进 `make check` | 保持提交前门禁轻量；CI 单独 job | 本规格定稿 |
-| `exec.Command` 口径 | 只检查**非测试**生产代码；集成测试的 `spawnLO` 是测试夹具，不算 SDK 启动 LO | AC-012 约束的是 SDK/CLI 运行时行为 | 本规格定稿 |
+| `exec.Command` 口径 | 只检查**非测试**生产代码，且排除 `internal/runtime/standalone`、`internal/platform`（design.md §6 授权的进程管理）；集成测试 `spawnLO` 是测试夹具 | AC-012 约束转换路径；Standalone Runtime 按 D14 可启动并管理自有 LO | D14 修订 |
 | 发布动作 | 本轮只交付流程与 workflow；**不执行** `git tag`/`push`/创建 Release | 发布是需用户触发的外部动作 | 本规格定稿 |
 | CLI 版本标识 | 保留源码内 `version = "0.1.0"`，release workflow 用 `ldflags -X main.version` 注入 tag | 避免源码与 tag 手工同步 | 本规格定稿 |
 | 文档语言 | 中文为主，代码/命令/API 名保持英文 | 与现有 docs 一致 | 本规格定稿 |
 
 ## 2. AC-012 判定口径
+
+> D14 修订（design.md v1.0 基线）：第 5 项由「零第三方依赖」改为「仅限 `golang.org/x/crypto`」（A5）；第 6 项由「SDK/CLI 不启动 LO」改为「转换路径不启动 LO，Standalone Runtime 除外」（H3）。详见 `docs/decisions-and-open-questions.md` D14。
 
 | # | 检查 | 命令/方式 | 通过标准 |
 | --- | --- | --- | --- |
@@ -39,8 +41,8 @@
 | 2 | 六平台交叉编译 | 每个 `GOOS/GOARCH` 组合 `CGO_ENABLED=0 go build ./...` + CLI 单二进制 | 六个组合全部成功 |
 | 3 | 无 cgo 文件 | `go list -f '{{.CgoFiles}}' ./...` | 所有包为空 |
 | 4 | 无 cgo 依赖 | `go list -deps ./...` 不含伪包 `C`、不含 `runtime/cgo` | 不含 |
-| 5 | 零第三方依赖 | `go.mod` 无 `require`；`go.sum` 不存在或为空；`go list -m all` 仅主模块 | 满足 |
-| 6 | SDK/CLI 不启动 LO | 非测试 `.go` 文件 grep `os/exec` / `exec.Command` | 无命中（测试夹具 `*_test.go` 排除） |
+| 5 | 第三方依赖仅限 x/crypto | 直接依赖（非 indirect、非主模块）恰为 `golang.org/x/crypto`；编译包图 `go list -deps ./...` 中非标准库、非主模块包仅属 `golang.org/x/crypto`、`golang.org/x/sys` | 满足（A5/D14） |
+| 6 | 转换路径不启动 LO | 非测试 `.go` grep `os/exec`/`exec.Command`/`plugin.Open`/`syscall.LoadLibrary`，排除 `internal/runtime/standalone`、`internal/platform`；另全仓非测试代码 grep `--convert-to` | 转换路径无命中；无 `--convert-to`（D14） |
 | 7 | 无跨语言中转 | 同上 + 人工核对 URP 直连 TCP | 无 Python/Java/本地 SDK 动态库 |
 
 结果写入 `docs/reports/ac-012-purego.md`，含本机环境（Go 版本、OS/ARCH）与逐项输出。
@@ -92,7 +94,7 @@ LO_TEST_ENDPOINT=127.0.0.1:2002 go test ./uno ./converter \
 
 ## 6. 验收清单
 
-- [x] AC-012：六平台 `CGO_ENABLED=0` 编译、无 cgo、零第三方依赖、非测试代码不启动 LO，报告写入 `docs/reports/ac-012-purego.md`
+- [x] AC-012：六平台 `CGO_ENABLED=0` 编译、无 cgo、第三方依赖仅限 `golang.org/x/crypto`、转换路径不启动 LO（Standalone Runtime 除外），报告写入 `docs/reports/ac-012-purego.md`（A5/D14 修订）
 - [x] CI：Go 1.26 + stable 双版本、交叉编译、LO 26.8/26.2 矩阵 job 就位；YAML 语法通过校验
 - [x] 文档族 9 项齐备，README 可独立引导 SDK/CLI 使用
 - [x] Go Module 外部 import 冒烟通过；release workflow 就位（未执行发布）

@@ -1,0 +1,820 @@
+package engine
+
+// Integration tests run the SDK against a real LibreOffice runtime. They are
+// skipped unless LO_TEST_ENDPOINT names the URP endpoint of a scratch
+// instance (bare host:port, or a full UNO URL whose port is extracted).
+// The SDK never starts LibreOffice itself (AGENTS.md H3); an operator starts
+// it first, for example:
+//
+//	soffice --headless --norestore --nodefault --nofirststartwizard \
+//	  '-env:UserInstallation=file:///tmp/lo-go-sdk-m0-profile' \
+//	  '--accept=socket,host=127.0.0.1,port=2002;urp;StarOffice.ComponentContext'
+//
+// WARNING: TestIntegrationReconnectLifecycle kills the process listening on
+// the endpoint port and respawns its own scratch runtime. Point
+// LO_TEST_ENDPOINT only at an instance that may be killed.
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
+	"github.com/chaunsin/go-libreoffice-convert/internal/worker"
+)
+
+const testEndpointEnv = "LO_TEST_ENDPOINT"
+
+// sofficeBinEnv optionally overrides the LibreOffice binary used to respawn a
+// scratch runtime in TestIntegrationReconnectLifecycle.
+const sofficeBinEnv = "LO_TEST_SOFFICE"
+
+// TestIntegrationConvertDocumentFamilies verifies the FR-04 split for the
+// three document families (AC-002, AC-003): the auto-resolved filter names,
+// the populated Result and a validated PDF output.
+func TestIntegrationConvertDocumentFamilies(t *testing.T) {
+	c := newConverterForTest(t)
+
+	cases := []struct {
+		name   string
+		src    string
+		filter string
+	}{
+		{"docx", "testdata/sample.docx", "writer_pdf_Export"},
+		{"xlsx", "testdata/sample.xlsx", "calc_pdf_Export"},
+		{"pptx", "testdata/sample.pptx", "impress_pdf_Export"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "out.pdf")
+
+			ctx, cancel := convertCtx()
+			defer cancel()
+
+			res, err := c.Convert(ctx, Request{
+				Source: tc.src, Destination: out, Format: "pdf",
+				AutoDetectFilter: true, ReadOnly: true,
+			})
+			if err != nil || res.Err != nil {
+				t.Fatalf("convert %s: %v / %v", tc.src, err, res.Err)
+			}
+
+			if res.FilterName != tc.filter {
+				t.Errorf("filter = %s, want %s", res.FilterName, tc.filter)
+			}
+
+			if res.Size <= 0 {
+				t.Errorf("size = %d", res.Size)
+			}
+
+			if !res.OutputValidated {
+				t.Error("pdf output must pass the signature table (OutputValidated)")
+			}
+
+			if res.Duration <= 0 || res.LoadDuration <= 0 || res.ExportDuration <= 0 {
+				t.Errorf("timings not recorded: %+v", res)
+			}
+
+			assertPDF(t, out)
+		})
+	}
+}
+
+// TestIntegrationConvertFilterData verifies per-filter export options reach
+// storeToURL as a typed sequence<PropertyValue> and are accepted by a real
+// LibreOffice (FR-04 personalized parameters). The map exercises the three UNO
+// scalar shapes the encoder emits: string (PageRange), boolean (ExportBookmarks)
+// and long (Quality). A wrong UNO type would raise a remote exception here.
+func TestIntegrationConvertFilterData(t *testing.T) {
+	c := newConverterForTest(t)
+
+	out := filepath.Join(t.TempDir(), "out.pdf")
+
+	ctx, cancel := convertCtx()
+	defer cancel()
+
+	res, err := c.Convert(ctx, Request{
+		Source: "testdata/sample.docx", Destination: out, Format: "pdf",
+		AutoDetectFilter: true, ReadOnly: true,
+		FilterData: map[string]any{
+			"PageRange":       "1",
+			"ExportBookmarks": true,
+			"Quality":         int32(90),
+		},
+	})
+	if err != nil || res.Err != nil {
+		t.Fatalf("convert with FilterData: %v / %v", err, res.Err)
+	}
+
+	if res.Size <= 0 || !res.OutputValidated {
+		t.Errorf("FilterData export not validated: %+v", res)
+	}
+
+	assertPDF(t, out)
+}
+
+// TestIntegrationConvertStreamIO covers the byte-stream path (FR-20): the
+// input is staged, the validated export is streamed to the writer.
+func TestIntegrationConvertStreamIO(t *testing.T) {
+	c := newConverterForTest(t)
+
+	src, err := os.ReadFile("testdata/sample.docx")
+	if err != nil {
+		t.Fatalf("read sample: %v", err)
+	}
+
+	var buf bytes.Buffer
+
+	ctx, cancel := convertCtx()
+	defer cancel()
+
+	res, err := c.Convert(ctx, Request{
+		SourceReader: bytes.NewReader(src), DestinationWriter: &buf,
+		Format: "pdf", AutoDetectFilter: true,
+	})
+	if err != nil || res.Err != nil {
+		t.Fatalf("stream convert: %v / %v", err, res.Err)
+	}
+
+	if res.Size <= 0 || int64(buf.Len()) != res.Size {
+		t.Errorf("size = %d, buffer = %d", res.Size, buf.Len())
+	}
+
+	if !bytes.HasPrefix(buf.Bytes(), []byte("%PDF-")) {
+		t.Error("streamed output does not start with the PDF signature")
+	}
+}
+
+// TestIntegrationEncryptedDocument verifies that loading a password
+// protected document fails with ErrEncryptedDocument (AC-009 family).
+func TestIntegrationEncryptedDocument(t *testing.T) {
+	endpoint := testEndpoint(t)
+
+	encPath := filepath.Join(t.TempDir(), "encrypted.odt")
+
+	newEncryptedFixture(t, endpoint, encPath)
+
+	c := newConverterForTest(t)
+
+	ctx, cancel := convertCtx()
+	defer cancel()
+
+	res, err := c.Convert(ctx, Request{
+		Source: encPath, Destination: filepath.Join(t.TempDir(), "out.pdf"),
+		Format: "pdf", AutoDetectFilter: true, ReadOnly: true,
+	})
+	if err == nil || res.Err == nil {
+		t.Fatalf("converting an encrypted document must fail; result %+v, err %v", res, err)
+	}
+
+	if !errors.Is(res.Err, ErrEncryptedDocument) {
+		t.Fatalf("err = %v, want the ErrEncryptedDocument chain", res.Err)
+	}
+}
+
+// TestIntegrationUnsupportedFormatAndUnknownFilter verifies the
+// filter-resolution sentinels against the real capability table (AC-007).
+func TestIntegrationUnsupportedFormatAndUnknownFilter(t *testing.T) {
+	c := newConverterForTest(t)
+
+	ctx, cancel := convertCtx()
+	defer cancel()
+
+	res, err := c.Convert(ctx, Request{
+		Source: "testdata/sample.docx", Destination: filepath.Join(t.TempDir(), "out.xyz"),
+		Format: "xyz", AutoDetectFilter: true, ReadOnly: true,
+	})
+	if err == nil || res.Err == nil {
+		t.Fatalf("format xyz must fail; result %+v, err %v", res, err)
+	}
+
+	if !errors.Is(res.Err, ErrUnsupportedFormat) {
+		t.Fatalf("err = %v, want the ErrUnsupportedFormat chain", res.Err)
+	}
+
+	res2, err2 := c.Convert(ctx, Request{
+		Source:      "testdata/sample.docx",
+		Destination: filepath.Join(t.TempDir(), "out.pdf"),
+		FilterName:  "no_such_filter_xyz", ReadOnly: true,
+	})
+	if err2 == nil || res2.Err == nil {
+		t.Fatalf("unknown filter must fail; result %+v, err %v", res2, err2)
+	}
+
+	if !errors.Is(res2.Err, ErrFilterNotFound) {
+		t.Fatalf("err = %v, want the ErrFilterNotFound chain", res2.Err)
+	}
+}
+
+// TestIntegrationUnwritableOutputDir verifies that a task whose destination
+// directory rejects writes fails with a file-family code (AC-006 family).
+func TestIntegrationUnwritableOutputDir(t *testing.T) {
+	c := newConverterForTest(t)
+
+	dir := t.TempDir()
+
+	if err := os.Chmod(dir, 0o555); err != nil { //nolint:gosec // 0555 is the required read-only fixture mode.
+		t.Fatalf("chmod: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_ = os.Chmod(dir, 0o700) //nolint:gosec // restore the fixture directory so t.TempDir cleanup can remove it.
+	})
+
+	ctx, cancel := convertCtx()
+	defer cancel()
+
+	res, err := c.Convert(ctx, Request{
+		Source: "testdata/sample.docx", Destination: filepath.Join(dir, "out.pdf"),
+		Format: "pdf", AutoDetectFilter: true, ReadOnly: true,
+	})
+	if err == nil || res.Err == nil {
+		t.Fatalf("conversion into a read-only directory must fail; result %+v, err %v", res, err)
+	}
+
+	var cerr *Error
+
+	if !errors.As(res.Err, &cerr) {
+		t.Fatalf("err = %v, want a *Error", res.Err)
+	}
+
+	if cerr.Code != CodeIO && cerr.Code != CodeOutputInvalid {
+		t.Fatalf("code = %s, want IO or OUTPUT_INVALID; err %v", cerr.Code, res.Err)
+	}
+}
+
+// TestIntegrationCapabilitiesAndRuntime verifies the public capability and
+// runtime views against the live FilterFactory (AC-005, AC-014).
+func TestIntegrationCapabilitiesAndRuntime(t *testing.T) {
+	c := newConverterForTest(t)
+
+	endpoint := testEndpoint(t)
+
+	ctx, cancel := convertCtx()
+	defer cancel()
+
+	caps, err := c.Capabilities(ctx)
+	if err != nil {
+		t.Fatalf("Capabilities: %v", err)
+	}
+
+	if caps.Endpoint != endpoint {
+		t.Errorf("endpoint = %s, want %s", caps.Endpoint, endpoint)
+	}
+
+	if len(caps.Filters) == 0 {
+		t.Fatal("empty filter table")
+	}
+
+	found := false
+
+	for _, f := range caps.Filters {
+		if f.Name != "writer_pdf_Export" {
+			continue
+		}
+
+		found = true
+
+		if !f.Export {
+			t.Errorf("writer_pdf_Export Export = false")
+		}
+
+		if f.DocumentService != "com.sun.star.text.TextDocument" {
+			t.Errorf("DocumentService = %s", f.DocumentService)
+		}
+	}
+
+	if !found {
+		t.Error("writer_pdf_Export missing from the capability table")
+	}
+
+	rt, err := c.Runtime(ctx)
+	if err != nil {
+		t.Fatalf("Runtime: %v", err)
+	}
+
+	if rt.ProductName == "" || rt.Version == "" {
+		t.Errorf("runtime identity incomplete: %+v", rt)
+	}
+
+	if rt.BuildID != "" {
+		t.Errorf("BuildID = %q, want empty (M2 decision: no client version.ini)", rt.BuildID)
+	}
+
+	if err := c.RefreshCapabilities(ctx); err != nil {
+		t.Errorf("RefreshCapabilities: %v", err)
+	}
+}
+
+// TestIntegrationBatchWithCorruptItem verifies FR-10 against the live
+// runtime: equal length, same order, one corrupt input fails alone.
+func TestIntegrationBatchWithCorruptItem(t *testing.T) {
+	c := newConverterForTest(t)
+
+	corrupt := filepath.Join(t.TempDir(), "corrupt.docx")
+
+	corruptZipFixture(t, corrupt)
+
+	outdir := t.TempDir()
+
+	requests := []Request{
+		{Source: "testdata/sample.docx", Destination: filepath.Join(outdir, "a.pdf"), Format: "pdf", AutoDetectFilter: true, ReadOnly: true},
+		{Source: corrupt, Destination: filepath.Join(outdir, "b.pdf"), Format: "pdf", AutoDetectFilter: true, ReadOnly: true},
+		{Source: "testdata/sample.xlsx", Destination: filepath.Join(outdir, "c.pdf"), Format: "pdf", AutoDetectFilter: true, ReadOnly: true},
+	}
+
+	ctx, cancel := convertCtx()
+	defer cancel()
+
+	results, err := c.ConvertBatch(ctx, requests)
+	if err != nil {
+		t.Fatalf("wholesale error = %v, want nil for a partial failure", err)
+	}
+
+	if len(results) != len(requests) {
+		t.Fatalf("len = %d, want %d", len(results), len(requests))
+	}
+
+	if results[0].Err != nil || results[2].Err != nil {
+		t.Fatalf("healthy items failed: %v / %v", results[0].Err, results[2].Err)
+	}
+
+	if results[0].Size <= 0 || results[2].Size <= 0 {
+		t.Error("healthy items produced empty output")
+	}
+
+	if results[1].Err == nil {
+		t.Fatal("the corrupt item must fail")
+	}
+
+	t.Logf("corrupt item classified as %v", results[1].Err)
+}
+
+// TestIntegrationStreamSlowConsumer verifies FR-19 end to end: 100 live
+// conversions delivered in input order while the consumer applies
+// backpressure.
+func TestIntegrationStreamSlowConsumer(t *testing.T) {
+	c := newConverterForTest(t)
+
+	outdir := t.TempDir()
+
+	want := make([]string, 0, 100)
+
+	for i := range 100 {
+		want = append(want, filepath.Join(outdir, fmt.Sprintf("out-%03d.pdf", i)))
+	}
+
+	requests := make(chan Request)
+	produced := make(chan struct{})
+
+	go func() {
+		defer close(produced)
+		defer close(requests)
+
+		for _, dst := range want {
+			requests <- Request{Source: "testdata/sample.docx", Destination: dst, Format: "pdf", AutoDetectFilter: true, ReadOnly: true}
+		}
+	}()
+
+	i := 0
+
+	ctx, cancel := convertCtx()
+	defer cancel()
+
+	for res := range c.ConvertStream(ctx, requests) {
+		time.Sleep(25 * time.Millisecond) // slow consumer drives the backpressure
+
+		if res.Err != nil {
+			t.Fatalf("item %d: %v", i, res.Err)
+		}
+
+		if i >= len(want) {
+			t.Fatalf("result %d exceeds the input count", i)
+		}
+
+		if res.Destination != want[i] {
+			t.Fatalf("out-of-order delivery at %d: got %s want %s", i, res.Destination, want[i])
+		}
+
+		i++
+	}
+
+	<-produced
+
+	if i != len(want) {
+		t.Fatalf("consumed %d results, want %d", i, len(want))
+	}
+
+	assertPDF(t, want[0])
+}
+
+// TestIntegrationConvertIterBreak verifies that breaking out of the range
+// loop releases the production without leaking the runtime.
+func TestIntegrationConvertIterBreak(t *testing.T) {
+	c := newConverterForTest(t)
+
+	outdir := t.TempDir()
+
+	in := func(yield func(Request) bool) {
+		for i := range 10 {
+			if !yield(Request{
+				Source:      "testdata/sample.docx",
+				Destination: filepath.Join(outdir, fmt.Sprintf("out-%d.pdf", i)),
+				Format:      "pdf", AutoDetectFilter: true, ReadOnly: true,
+			}) {
+				return
+			}
+		}
+	}
+
+	n := 0
+
+	ctx, cancel := convertCtx()
+	defer cancel()
+
+	for _, err := range c.ConvertIter(ctx, in) {
+		if err != nil {
+			t.Fatalf("item %d: %v", n, err)
+		}
+
+		n++
+
+		if n == 3 {
+			break
+		}
+	}
+
+	if n != 3 {
+		t.Fatalf("consumed %d, want 3", n)
+	}
+}
+
+// TestIntegrationReconnectLifecycle verifies FR-09 against a real runtime in
+// both directions: a killed scratch runtime is recovered by reconnection,
+// and a runtime that never comes back leaves the pool wholesale unavailable.
+// It kills the process listening on the endpoint port, so LO_TEST_ENDPOINT
+// must point at a disposable instance.
+func TestIntegrationReconnectLifecycle(t *testing.T) {
+	endpoint := testEndpoint(t)
+
+	req := func(dst string) Request {
+		return Request{
+			Source: "testdata/sample.docx", Destination: dst,
+			Format: "pdf", AutoDetectFilter: true, ReadOnly: true,
+		}
+	}
+
+	// cResurrect retries reconnection long enough to outlive a cold soffice
+	// start, so the pool recovers as soon as the respawned runtime listens.
+	cResurrect := newConverterForTest(t,
+		WithHealthCheck(200*time.Millisecond, 2*time.Second, 3),
+		WithReconnectPolicy(worker.ReconnectPolicy{
+			MaxAttempts: 240, InitialInterval: 250 * time.Millisecond,
+			BackoffFactor: 1, MaxInterval: time.Second, TotalWindow: 120 * time.Second,
+		}),
+	)
+
+	// cGiveUp removes its worker quickly once the endpoint stays dead.
+	cGiveUp := newConverterForTest(t,
+		WithHealthCheck(200*time.Millisecond, time.Second, 3),
+		WithReconnectPolicy(worker.ReconnectPolicy{
+			MaxAttempts: 1, InitialInterval: 200 * time.Millisecond,
+			BackoffFactor: 2, MaxInterval: time.Second, TotalWindow: 3 * time.Second,
+		}),
+	)
+
+	for i, cc := range []*Converter{cResurrect, cGiveUp} {
+		ctx, cancel := convertCtx()
+
+		res, err := cc.Convert(ctx, req(filepath.Join(t.TempDir(), fmt.Sprintf("sanity-%d.pdf", i))))
+
+		cancel()
+
+		if err != nil || res.Err != nil {
+			t.Fatalf("sanity convert %d: %v / %v", i, err, res.Err)
+		}
+	}
+
+	killLO(t, endpoint)
+
+	// Phase A: nobody respawns the runtime. The give-up pool exhausts its
+	// reconnect attempts, removes the worker and rejects new work wholesale.
+	ctxA, cancelA := convertCtx()
+
+	_, _ = cGiveUp.Convert(ctxA, req(filepath.Join(t.TempDir(), "dead.pdf")))
+
+	cancelA()
+
+	waitFor(t, 30*time.Second, "worker removal after reconnect exhaustion", func() bool {
+		return cGiveUp.p.Stats().Removed == 1
+	})
+
+	ctxA2, cancelA2 := convertCtx()
+
+	resA, errA := cGiveUp.Convert(ctxA2, req(filepath.Join(t.TempDir(), "dead2.pdf")))
+
+	cancelA2()
+
+	if errA == nil || resA.Err == nil {
+		t.Fatalf("convert after exhaustion must fail; result %+v, err %v", resA, errA)
+	}
+
+	if !errors.Is(resA.Err, ErrWorkerUnavailable) {
+		t.Fatalf("err = %v, want the ErrWorkerUnavailable chain", resA.Err)
+	}
+
+	// Phase B: respawn a fresh runtime; the resurrect pool recovers.
+	spawnLO(t, endpoint)
+
+	waitFor(t, 90*time.Second, "respawned runtime to listen", func() bool {
+		return portListens(endpoint)
+	})
+
+	waitFor(t, 120*time.Second, "pool to reconnect and convert", func() bool {
+		ctxB, cancelB := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancelB()
+
+		res, err := cResurrect.Convert(ctxB, req(filepath.Join(t.TempDir(), "recovered.pdf")))
+
+		return err == nil && res.Err == nil
+	})
+
+	if got := cResurrect.p.Stats().Reconnects; got == 0 {
+		t.Errorf("stats.Reconnects = %d, want >= 1", got)
+	}
+}
+
+// newConverterForTest builds a Converter bound to the test endpoint and
+// closes it when the test ends.
+func newConverterForTest(t *testing.T, opts ...Option) *Converter {
+	t.Helper()
+
+	all := append([]Option{
+		WithEndpoint(testEndpoint(t)),
+		WithLogger(testLogger()),
+	}, opts...)
+
+	c, err := New(all...)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	t.Cleanup(func() { _ = c.Close() })
+
+	return c
+}
+
+func convertCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 2*time.Minute)
+}
+
+// waitFor polls cond until it holds or the budget is spent.
+func waitFor(t *testing.T, d time.Duration, what string, cond func() bool) {
+	t.Helper()
+
+	deadline := time.Now().Add(d)
+
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	t.Fatalf("%s did not happen within %s", what, d)
+}
+
+func portOf(endpoint string) string {
+	_, port, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		if i := strings.LastIndex(endpoint, ":"); i >= 0 {
+			return endpoint[i+1:]
+		}
+
+		return endpoint
+	}
+
+	return port
+}
+
+func portListens(endpoint string) bool {
+	out, err := exec.Command("/usr/sbin/lsof", "-t", "-iTCP:"+portOf(endpoint), "-sTCP:LISTEN").Output() //nolint:gosec // endpoint comes from the test-controlled LO_TEST_ENDPOINT.
+	return err == nil && len(bytes.TrimSpace(out)) > 0
+}
+
+// killLO terminates the process listening on the endpoint port. Only a
+// scratch instance pointed at by LO_TEST_ENDPOINT may be killed.
+func killLO(t *testing.T, endpoint string) {
+	t.Helper()
+
+	out, err := exec.Command("/usr/sbin/lsof", "-t", "-iTCP:"+portOf(endpoint), "-sTCP:LISTEN").Output() //nolint:gosec // endpoint comes from the test-controlled LO_TEST_ENDPOINT.
+	if err != nil || len(bytes.TrimSpace(out)) == 0 {
+		t.Fatalf("no process listens on %s: %v", endpoint, err)
+	}
+
+	for field := range strings.FieldsSeq(string(out)) {
+		pid, perr := strconv.Atoi(field)
+		if perr != nil {
+			t.Fatalf("lsof printed %q: %v", field, perr)
+		}
+
+		proc, perr := os.FindProcess(pid)
+		if perr != nil {
+			t.Fatalf("find pid %d: %v", pid, perr)
+		}
+
+		if perr := proc.Signal(os.Kill); perr != nil {
+			t.Fatalf("kill pid %d: %v", pid, perr)
+		}
+
+		t.Logf("killed scratch runtime pid %d", pid)
+	}
+
+	waitFor(t, 10*time.Second, "endpoint port to close", func() bool {
+		return !portListens(endpoint)
+	})
+}
+
+// spawnLO starts a fresh headless LibreOffice scratch runtime with a new
+// profile on the test endpoint. The process is killed when the test ends.
+func spawnLO(t *testing.T, endpoint string) {
+	t.Helper()
+
+	bin := os.Getenv(sofficeBinEnv)
+	if bin == "" {
+		bin = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+	}
+
+	if _, err := os.Stat(bin); err != nil { //nolint:gosec // bin comes from the test-controlled LO_TEST_SOFFICE.
+		t.Skipf("LibreOffice binary %q unavailable (%v); set %s", bin, err, sofficeBinEnv)
+	}
+
+	host, port, _ := net.SplitHostPort(endpoint)
+	if host == "" {
+		host = "127.0.0.1"
+	}
+
+	cmd := exec.Command(bin, //nolint:gosec // bin comes from the test-controlled LO_TEST_SOFFICE.
+		"--headless", "--norestore", "--nodefault", "--nofirststartwizard",
+		"-env:UserInstallation=file://"+filepath.Join(t.TempDir(), "profile"),
+		"--accept=socket,host="+host+",port="+port+";urp;StarOffice.ComponentContext")
+
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("spawn soffice: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+
+	t.Logf("spawned scratch runtime pid %d", cmd.Process.Pid)
+}
+
+func assertPDF(t *testing.T, path string) {
+	t.Helper()
+
+	magic, err := os.ReadFile(path) //nolint:gosec // path is a t.TempDir output of this test.
+	if err != nil {
+		t.Fatalf("read output: %v", err)
+	}
+
+	if !bytes.HasPrefix(magic, []byte("%PDF-")) {
+		t.Fatalf("output %s does not start with the PDF signature", path)
+	}
+}
+
+// newEncryptedFixture creates a password-protected ODF text document with a
+// private UNO session and closes everything before the converter's health
+// probes run (the pool requires a runtime without resident components).
+func newEncryptedFixture(t *testing.T, endpoint, path string) {
+	t.Helper()
+	newEncryptedFixtureWith(t, endpoint, path, "geheim", "writer8")
+}
+
+// newEncryptedFixtureWith stores a password-protected document using the
+// given password and internal Filter name. Verified against 26.8.3.1: ODF
+// ("writer8") produces a zip with manifest encryption-data, OOXML
+// ("MS Word 2007 XML") produces an OLE2 encrypted package.
+func newEncryptedFixtureWith(t *testing.T, endpoint, path, password, filter string) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	url := fmt.Sprintf("uno:socket,host=%s,port=%s;urp;StarOffice.ComponentContext", "127.0.0.1", portOf(endpoint))
+
+	s, err := uno.Dial(ctx, url, testLogger())
+	if err != nil {
+		t.Fatalf("uno.Dial for fixture generation: %v", err)
+	}
+
+	defer func() { _ = s.Close() }()
+
+	doc, err := s.LoadComponent(ctx, "private:factory/swriter", []any{
+		uno.PropertyValueOf("Hidden", urpBool(true)),
+	})
+	if err != nil {
+		t.Fatalf("create writer document: %v", err)
+	}
+
+	fileURL, ferr := uno.FileURL(path)
+	if ferr != nil {
+		t.Fatalf("file url: %v", ferr)
+	}
+
+	props := []any{
+		uno.PropertyValueOf("FilterName", urpString(filter)),
+		uno.PropertyValueOf("Overwrite", urpBool(true)),
+		uno.PropertyValueOf("Password", urpString(password)),
+	}
+
+	if err := storeToURL(ctx, doc, fileURL, props); err != nil {
+		t.Fatalf("store encrypted fixture: %v", err)
+	}
+
+	if err := closeDocument(doc, testLogger()); err != nil {
+		t.Fatalf("close fixture document: %v", err)
+	}
+
+	if _, err := os.Stat(path); err != nil { //nolint:gosec // path is a t.TempDir output of this test.
+		t.Fatalf("fixture missing after store: %v", err)
+	}
+}
+
+// corruptZipFixture writes a structurally valid zip archive holding a single
+// non-document entry under a .docx name. LibreOffice refuses this load with a
+// null component reference, which makes the batch item fail deterministically
+// (diagnostic matrix, docs/decisions-and-open-questions.md §6.5; garbage
+// bytes and empty files are NOT rejected — the text fallback imports them).
+func corruptZipFixture(t *testing.T, path string) {
+	t.Helper()
+
+	var buf bytes.Buffer
+
+	zw := zip.NewWriter(&buf)
+
+	w, err := zw.Create("readme.txt")
+	if err != nil {
+		t.Fatalf("zip entry: %v", err)
+	}
+
+	if _, err := w.Write([]byte("hello")); err != nil {
+		t.Fatalf("zip write: %v", err)
+	}
+
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil { //nolint:gosec // path is a t.TempDir output of this test.
+		t.Fatalf("write fixture: %v", err)
+	}
+}
+
+// testEndpoint resolves the integration endpoint from LO_TEST_ENDPOINT. It
+// accepts both host:port and the full UNO URL shape (extracting port=NNN).
+func testEndpoint(t *testing.T) string {
+	t.Helper()
+
+	raw := os.Getenv(testEndpointEnv)
+	if raw == "" {
+		t.Skipf("%s not set; integration tests need a real LibreOffice runtime", testEndpointEnv)
+	}
+
+	if _, _, err := net.SplitHostPort(raw); err == nil {
+		return raw
+	}
+
+	if _, rest, found := strings.Cut(raw, "port="); found {
+		port, _, _ := strings.Cut(rest, ",")
+
+		if end := strings.IndexAny(port, ";"); end >= 0 {
+			port = port[:end]
+		}
+
+		if _, err := strconv.Atoi(port); err == nil {
+			return "127.0.0.1:" + port
+		}
+	}
+
+	t.Skipf("%s=%q is not a host:port or a UNO URL", testEndpointEnv, raw)
+
+	return ""
+}

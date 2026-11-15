@@ -20,6 +20,8 @@ coverage.*
 !coverage.go
 *.coverprofile
 profile.cov
+lo-convert
+lo-convert.ext
 
 # Dependency directories (remove the comment below to include it)
 # vendor/

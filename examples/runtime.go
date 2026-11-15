@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chaunsin/go-libreoffice-convert/converter"
-	"github.com/chaunsin/go-libreoffice-convert/pool"
+	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
+	"github.com/chaunsin/go-libreoffice-convert/internal/worker"
 )
 
 // sceneCapabilities reads the immutable runtime snapshot: product/version,
@@ -93,23 +93,23 @@ func sceneOptions(ctx context.Context, args []string) error {
 		return err
 	}
 
-	opts := []converter.Option{
-		converter.WithLogger(slog.Default()),
-		converter.WithWorkerTimeout(60 * time.Second),
-		converter.WithHealthCheck(5*time.Second, 2*time.Second, 3),
-		converter.WithReconnectPolicy(pool.ReconnectPolicy{
+	opts := []engine.Option{
+		engine.WithLogger(slog.Default()),
+		engine.WithWorkerTimeout(60 * time.Second),
+		engine.WithHealthCheck(5*time.Second, 2*time.Second, 3),
+		engine.WithReconnectPolicy(worker.ReconnectPolicy{
 			MaxAttempts: 5, InitialInterval: 200 * time.Millisecond,
 			BackoffFactor: 2, MaxInterval: 5 * time.Second, TotalWindow: 30 * time.Second,
 		}),
-		converter.WithLimits(32<<20, 32<<20, allowedSrc, allowedDst),
-		converter.WithStreamBufferSize(64 << 10),
-		converter.WithSpillThreshold(1 << 20),
-		converter.WithMaxTempFileSize(16 << 20),
-		converter.WithTempFileQuota(64 << 20),
-		converter.WithTempDir(tempDir),
+		engine.WithLimits(32<<20, 32<<20, allowedSrc, allowedDst),
+		engine.WithStreamBufferSize(64 << 10),
+		engine.WithSpillThreshold(1 << 20),
+		engine.WithMaxTempFileSize(16 << 20),
+		engine.WithTempFileQuota(64 << 20),
+		engine.WithTempDir(tempDir),
 		// StreamPrefetch is capped at MaxWorkers (= endpoint count). With one
 		// endpoint the only legal value is 1; add endpoints to raise it.
-		converter.WithStreamPrefetch(1),
+		engine.WithStreamPrefetch(1),
 	}
 
 	c, err := newConverter(opts...)
@@ -149,8 +149,8 @@ func sceneMetrics(ctx context.Context, args []string) error {
 	}
 
 	c, err := newConverter(
-		converter.WithStreamBufferSize(1<<10),
-		converter.WithSpillThreshold(1<<10),
+		engine.WithStreamBufferSize(1<<10),
+		engine.WithSpillThreshold(1<<10),
 	)
 	if err != nil {
 		return err
@@ -163,7 +163,7 @@ func sceneMetrics(ctx context.Context, args []string) error {
 		var sink bytes.Buffer
 
 		if i%2 == 1 {
-			req = converter.Request{
+			req = engine.Request{
 				SourceReader:      bytes.NewReader(data),
 				DestinationWriter: &sink,
 				Format:            "pdf",
@@ -213,13 +213,13 @@ func sceneMultiWorker(ctx context.Context, args []string) error {
 		return err
 	}
 
-	c, err := converter.New(converter.WithEndpoints(endpoints), converter.WithMaxWorkers(len(endpoints)))
+	c, err := engine.New(engine.WithEndpoints(endpoints), engine.WithMaxWorkers(len(endpoints)))
 	if err != nil {
-		return fmt.Errorf("converter.New (multi-worker): %w", err)
+		return fmt.Errorf("engine.New (multi-worker): %w", err)
 	}
 	defer func() { _ = c.Close() }()
 
-	requests := make([]converter.Request, 0, 12)
+	requests := make([]engine.Request, 0, 12)
 	for i := range 12 {
 		requests = append(requests, baseRequest(srcs[i%len(srcs)], filepath.Join(dir, fmt.Sprintf("multi-%02d.pdf", i))))
 	}

@@ -10,20 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chaunsin/go-libreoffice-convert/converter"
+	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 )
 
 // defaultCtx bounds the CLI process with a generous cancelable context so a
-// stuck task cannot hang the shell forever; the per-task timeouts still
-// apply.
-func defaultCtx() context.Context {
-	ctx, cancel := context.WithCancel(context.Background())
-
-	go func() {
-		time.Sleep(time.Hour)
-		cancel()
-	}()
-	return ctx
+// stuck task cannot hang the shell forever; the per-task timeouts still apply.
+// Callers must defer the returned cancel.
+func defaultCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), time.Hour)
 }
 
 // cmdBatch implements `batch --format F [--outdir D] [--passwords ... | --password-file F] FILE...`
@@ -32,7 +26,7 @@ func defaultCtx() context.Context {
 // batch of differently encrypted documents works in one invocation. Output is
 // one line per file; exit 0 when all succeeded, 3 on any failure, 2 when the
 // whole pipeline is unavailable.
-func cmdBatch(args []string, cfg func() []converter.Option) int {
+func cmdBatch(args []string, cfg func() []engine.Option) int {
 	fs := flag.NewFlagSet("batch", flag.ContinueOnError)
 	fs.Usage = func() {}
 	format := fs.String("format", "", "target format (e.g. pdf)")
@@ -41,6 +35,8 @@ func cmdBatch(args []string, cfg func() []converter.Option) int {
 	readOnly := fs.Bool("read-only", true, "load the source read-only")
 	passwords := fs.String("passwords", "", "comma-separated passwords, one per FILE (empty entry = no password)")
 	passwordFile := fs.String("password-file", "", "file with one password per line, in FILE order (empty line = no password)")
+	filterData := fs.String("filter-data", "", "JSON object of per-filter export options applied to every FILE")
+	loadOptions := fs.String("load-options", "", "JSON object of MediaDescriptor load properties applied to every FILE")
 
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -70,18 +66,31 @@ func cmdBatch(args []string, cfg func() []converter.Option) int {
 		}
 	}
 
-	c, err := converter.New(cfg()...)
+	fdata, err := parseOptionMap(*filterData)
+	if err != nil {
+		return failUsage("--filter-data: %v", err)
+	}
+
+	lopts, err := parseOptionMap(*loadOptions)
+	if err != nil {
+		return failUsage("--load-options: %v", err)
+	}
+
+	c, err := engine.New(cfg()...)
 	if err != nil {
 		return failUsage("configuration error: %v", err)
 	}
 	defer func() { _ = c.Close() }()
 
-	requests := make(chan converter.Request)
+	ctx, cancel := defaultCtx()
+	defer cancel()
+
+	requests := make(chan engine.Request)
 	go func() {
 		defer close(requests)
 
 		for i, file := range files {
-			requests <- converter.Request{
+			req := engine.Request{
 				Source:           file,
 				Destination:      batchDestination(file, *outdir, *format),
 				Format:           *format,
@@ -89,13 +98,21 @@ func cmdBatch(args []string, cfg func() []converter.Option) int {
 				ReadOnly:         *readOnly,
 				Password:         resolved[i],
 				AutoDetectFilter: true,
+				FilterData:       fdata,
+				LoadOptions:      lopts,
+			}
+
+			select {
+			case requests <- req:
+			case <-ctx.Done():
+				return
 			}
 		}
 	}()
 
 	failed := 0
 
-	for res := range c.ConvertStream(defaultCtx(), requests) {
+	for res := range c.ConvertStream(ctx, requests) {
 		if res.Err != nil {
 			failed++
 
@@ -160,13 +177,17 @@ func resolvePasswords(spec, path string, count int) ([]string, error) {
 }
 
 // batchDestination derives the target path: outdir when given, otherwise the
-// source's own directory, with the normalized format as the extension.
+// source's own directory. The normalized format becomes the extension; when no
+// format is given (filter-only mode) the source extension is simply stripped.
 func batchDestination(source, outdir, format string) string {
-	ext := "." + strings.TrimLeft(strings.TrimSpace(format), ".")
+	base := strings.TrimSuffix(filepath.Base(source), filepath.Ext(source))
+	if ext := strings.TrimLeft(strings.TrimSpace(format), "."); ext != "" {
+		base += "." + ext
+	}
 
 	dir := filepath.Dir(source)
 	if outdir != "" {
 		dir = outdir
 	}
-	return filepath.Join(dir, strings.TrimSuffix(filepath.Base(source), filepath.Ext(source))+ext)
+	return filepath.Join(dir, base)
 }

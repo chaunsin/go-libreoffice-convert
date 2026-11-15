@@ -1,0 +1,170 @@
+package loconvert
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
+	"github.com/chaunsin/go-libreoffice-convert/internal/platform"
+	"github.com/chaunsin/go-libreoffice-convert/transport"
+)
+
+// ErrorCode is the stable error category carried by every *Error
+// (docs/design.md §13). The string values are part of the observable contract.
+type ErrorCode string
+
+const (
+	ErrInvalidConfig       ErrorCode = "INVALID_CONFIG"
+	ErrLibreOfficeNotFound ErrorCode = "LO_NOT_FOUND"
+	ErrProcessStart        ErrorCode = "PROCESS_START_FAILED"
+	ErrProcessExit         ErrorCode = "PROCESS_EXITED"
+	ErrTransportDial       ErrorCode = "TRANSPORT_DIAL_FAILED"
+	ErrSSHAuthentication   ErrorCode = "SSH_AUTH_FAILED"
+	ErrSSHHostKey          ErrorCode = "SSH_HOST_KEY_INVALID"
+	ErrSSHForward          ErrorCode = "SSH_FORWARD_FAILED"
+	ErrUNOConnect          ErrorCode = "UNO_CONNECT_FAILED"
+	ErrUNOProtocol         ErrorCode = "UNO_PROTOCOL_ERROR"
+	ErrQueueFull           ErrorCode = "QUEUE_FULL"
+	ErrTimeout             ErrorCode = "CONVERSION_TIMEOUT"
+	ErrCanceled            ErrorCode = "CONVERSION_CANCELED"
+	ErrUnsupportedFormat   ErrorCode = "UNSUPPORTED_FORMAT"
+	ErrDocumentLoad        ErrorCode = "DOCUMENT_LOAD_FAILED"
+	ErrDocumentExport      ErrorCode = "DOCUMENT_EXPORT_FAILED"
+	ErrOutputInvalid       ErrorCode = "OUTPUT_INVALID"
+	ErrWorkerUnhealthy     ErrorCode = "WORKER_UNHEALTHY"
+	ErrExecutionUnknown    ErrorCode = "EXECUTION_UNKNOWN"
+	ErrClosed              ErrorCode = "SDK_CLOSED"
+)
+
+// Error is the public error type (design.md §13). It keeps the original cause
+// so errors.Is / errors.As traverse the underlying chain, and it never carries
+// private keys, passphrases or document content.
+type Error struct {
+	Code     ErrorCode
+	Op       string
+	WorkerID string
+	Message  string
+	Cause    error
+}
+
+func (e *Error) Error() string {
+	if e.WorkerID != "" {
+		return fmt.Sprintf("loconvert: %s %s: %s: %s", e.Op, e.WorkerID, e.Code, e.Message)
+	}
+	return fmt.Sprintf("loconvert: %s: %s: %s", e.Op, e.Code, e.Message)
+}
+
+// Unwrap exposes the original cause for errors.Is / errors.As.
+func (e *Error) Unwrap() error { return e.Cause }
+
+// Is lets callers match by category: errors.Is(err, &Error{Code: ErrTimeout}).
+func (e *Error) Is(target error) bool {
+	var other *Error
+	return errors.As(target, &other) && other.Code == e.Code
+}
+
+func newError(code ErrorCode, op, workerID string, cause error) *Error {
+	msg := ""
+	if cause != nil {
+		msg = cause.Error()
+	}
+	return &Error{Code: code, Op: op, WorkerID: workerID, Message: msg, Cause: cause}
+}
+
+// mapConverterError translates an engine *engine.Error into the public
+// error system, preserving the cause chain and the failing Worker.
+func mapConverterError(err error, workerID string) *Error {
+	var cerr *engine.Error
+	if !errors.As(err, &cerr) {
+		return newError(ErrExecutionUnknown, "convert", workerID, err)
+	}
+
+	code := converterCode(cerr.Code, cerr.Op, cerr.Err)
+	return &Error{Code: code, Op: cerr.Op, WorkerID: workerID, Message: cerr.Error(), Cause: err}
+}
+
+func converterCode(code engine.Code, op string, cause error) ErrorCode {
+	switch code {
+	case engine.CodeClosed:
+		return ErrClosed
+	case engine.CodeQueueFull:
+		return ErrQueueFull
+	case engine.CodeWorkerUnavailable, engine.CodeCleanupFailed:
+		return ErrWorkerUnhealthy
+	case engine.CodeUnsupportedFormat, engine.CodeFilterNotFound, engine.CodeAmbiguousFilter:
+		return ErrUnsupportedFormat
+	case engine.CodeInvalidRequest:
+		return ErrInvalidConfig
+	case engine.CodeTimeout:
+		if errors.Is(cause, context.Canceled) {
+			return ErrCanceled
+		}
+		return ErrTimeout
+	case engine.CodeProtocol:
+		return ErrUNOProtocol
+	case engine.CodeConnection:
+		return connectionCode(cause)
+	case engine.CodeOutputInvalid:
+		return ErrOutputInvalid
+	case engine.CodeEncryptedDocument:
+		return ErrDocumentLoad
+	case engine.CodeIO:
+		switch op {
+		case engine.OpLoad:
+			return ErrDocumentLoad
+		case engine.OpExport, engine.OpFinalize:
+			return ErrDocumentExport
+		default:
+			return ErrExecutionUnknown
+		}
+	default:
+		return ErrExecutionUnknown
+	}
+}
+
+// connectionCode splits a connection failure into transport dial, SSH and UNO
+// connect categories so callers can tell a tunnel problem from a bridge one.
+func connectionCode(cause error) ErrorCode {
+	if code, ok := transportCode(cause); ok {
+		return code
+	}
+
+	if _, ok := errors.AsType[*net.OpError](cause); ok {
+		return ErrTransportDial
+	}
+	return ErrUNOConnect
+}
+
+// transportCode maps the transport sentinels (design.md §3.5) to public codes.
+func transportCode(err error) (ErrorCode, bool) {
+	switch {
+	case errors.Is(err, transport.ErrSSHAuth):
+		return ErrSSHAuthentication, true
+	case errors.Is(err, transport.ErrSSHHostKey):
+		return ErrSSHHostKey, true
+	case errors.Is(err, transport.ErrSSHForward):
+		return ErrSSHForward, true
+	case errors.Is(err, transport.ErrConfig):
+		return ErrInvalidConfig, true
+	default:
+		return "", false
+	}
+}
+
+// mapRuntimeError classifies a runtime construction/start failure by mode.
+func mapRuntimeError(mode Mode, err error) *Error {
+	if code, ok := transportCode(err); ok {
+		return newError(code, "runtime", "", err)
+	}
+
+	if errors.Is(err, platform.ErrNotFound) {
+		return newError(ErrLibreOfficeNotFound, "runtime", "", err)
+	}
+
+	if mode == ModeStandalone {
+		return newError(ErrProcessStart, "runtime", "", err)
+	}
+	return newError(ErrUNOConnect, "runtime", "", err)
+}

@@ -17,12 +17,13 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"time"
 
-	"github.com/chaunsin/go-libreoffice-convert/converter"
+	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 )
 
 // Build identity. These are vars so release builds inject them with
@@ -76,10 +77,10 @@ func run(args []string) int {
 		return exitUsage
 	}
 
-	cfg := func() []converter.Option {
-		return []converter.Option{
-			converter.WithEndpoint(*endpoint),
-			converter.WithWorkerTimeout(*timeout),
+	cfg := func() []engine.Option {
+		return []engine.Option{
+			engine.WithEndpoint(*endpoint),
+			engine.WithWorkerTimeout(*timeout),
 		}
 	}
 
@@ -112,8 +113,9 @@ func usage(fs *flag.FlagSet) {
 	fmt.Fprintln(os.Stderr, `usage: lo-convert [--endpoint host:port] [--timeout d] [--version] COMMAND
 
 commands:
-  convert SRC DST --format F [--filter N] [--read-only]
-  batch --format F [--outdir D] FILE...
+  convert SRC DST --format F [--filter N] [--read-only] [--password P]
+          [--filter-data JSON] [--load-options JSON]
+  batch --format F [--outdir D] [--filter-data JSON] [--load-options JSON] FILE...
   filters
   health
   version`)
@@ -129,9 +131,8 @@ func failUsage(format string, args ...any) int {
 
 // errorCode extracts the stable Code from a converter error.
 func errorCode(err error) string {
-	var cerr *converter.Error
-	if errorsAs(err, &cerr) {
+	if cerr, ok := errors.AsType[*engine.Error](err); ok {
 		return string(cerr.Code)
 	}
-	return string(converter.CodeInternal)
+	return string(engine.CodeInternal)
 }

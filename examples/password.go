@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/chaunsin/go-libreoffice-convert/converter"
+	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 )
 
 // scenePasswords demonstrates a batch where every encrypted file has its own
@@ -37,10 +37,10 @@ func scenePasswords(ctx context.Context, args []string) error {
 	}
 	defer func() { _ = c.Close() }()
 
-	requests := make([]converter.Request, 0, len(args)/2)
+	requests := make([]engine.Request, 0, len(args)/2)
 	for i := 0; i < len(args); i += 2 {
 		src, password := args[i], args[i+1]
-		requests = append(requests, converter.Request{
+		requests = append(requests, engine.Request{
 			Source: src, Destination: filepath.Join(dir, fmt.Sprintf("password-%d.pdf", i/2)),
 			Format: "pdf", AutoDetectFilter: true, ReadOnly: true, Password: password,
 		})

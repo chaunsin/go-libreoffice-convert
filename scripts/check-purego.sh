@@ -1,6 +1,7 @@
 #!/bin/sh
-# AC-012 pure-Go gate: cgo-free builds, cross compilation, zero third-party
-# dependencies and no LibreOffice process spawning in production code.
+# AC-012 pure-Go gate: cgo-free builds, cross compilation, third-party deps
+# limited to golang.org/x/crypto (A5/D14), and no LibreOffice process spawning
+# in the conversion path (the Standalone runtime is the sole exception, §6).
 # Usage: sh scripts/check-purego.sh [--check-only]
 set -eu
 
@@ -62,30 +63,48 @@ if printf '%s\n' "$DEPS" | grep -qx 'runtime/cgo'; then
 fi
 printf '   ok (%s packages, no C / runtime/cgo)\n' "$(printf '%s\n' "$DEPS" | wc -l | tr -d ' ')"
 
-say "5. zero third-party dependencies"
-if grep -qE '^[[:space:]]*require' go.mod; then
-	fail "go.mod declares a require directive"
+say "5. third-party deps limited to golang.org/x/crypto (A5/D14)"
+# A5/D14 permits exactly one direct dependency, golang.org/x/crypto (SSH
+# transport, pure Go). Its indirect golang.org/x/sys is also allowed. x/crypto's
+# go.mod lists further transitive modules (x/net, x/term, x/text) that are NOT
+# compiled into the SDK, so the authoritative check is the built package graph,
+# not `go list -m all`. CGO freedom is still enforced by steps 3/4.
+MAIN=$("$GO" list -m)
+DIRECT=$(CGO_ENABLED=0 "$GO" list -m -f '{{if and (not .Indirect) (not .Main)}}{{.Path}}{{end}}' all)
+if [ "$DIRECT" != "golang.org/x/crypto" ]; then
+	fail "direct third-party modules must be exactly golang.org/x/crypto, got: ${DIRECT:-<none>}"
 fi
-if [ -s go.sum ]; then
-	fail "go.sum is not empty (third-party checksums present)"
+DEPS=$(CGO_ENABLED=0 "$GO" list -deps ./...)
+FOREIGN=$(printf '%s\n' "$DEPS" |
+	awk -F/ -v main="$MAIN" '$1 ~ /\./ && $0 != main && index($0, main "/") != 1 {print}' |
+	grep -vE '^golang\.org/x/(crypto|sys)(/|$)' || true)
+if [ -n "$FOREIGN" ]; then
+	fail "compiled packages outside golang.org/x/crypto|sys: $FOREIGN"
 fi
-MODULES=$("$GO" list -m all)
-COUNT=$(printf '%s\n' "$MODULES" | wc -l | tr -d ' ')
-if [ "$COUNT" -ne 1 ]; then
-	fail "go list -m all returned $COUNT modules, want 1"
-fi
-printf '   ok (%s)\n' "$MODULES"
+printf '   ok (direct=%s; only x/crypto/x/sys packages compiled)\n' "$DIRECT"
 
-say "6. production code never spawns LibreOffice"
-# Integration test fixtures (spawnLO in *_test.go) are test-only and excluded.
+say "6. conversion path never spawns LibreOffice (Standalone runtime excepted, D14)"
+# The Standalone runtime (internal/runtime/standalone) and executable discovery
+# / process signaling (internal/platform) legitimately manage LO processes per
+# design.md §6. Every other production package must not spawn processes or load
+# language bridges. Integration test fixtures (spawnLO in *_test.go) are excluded.
 HITS=$(find . -path ./references -prune -o -path ./.git -prune -o \
+	-path ./internal/runtime/standalone -prune -o -path ./internal/platform -prune -o \
 	-name '*.go' ! -name '*_test.go' -print |
 	xargs grep -nE '"os/exec"|exec\.Command|plugin\.Open|syscall\.LoadLibrary' || true)
 if [ -n "$HITS" ]; then
 	printf '%s\n' "$HITS" >&2
-	fail "production code contains process/dynamic-library spawning"
+	fail "conversion path contains process/dynamic-library spawning"
 fi
-printf '   ok (no os/exec, exec.Command, plugin.Open or syscall.LoadLibrary)\n'
+# No production code path may shell out to the forbidden command-line converter.
+CONVERT_TO=$(find . -path ./references -prune -o -path ./.git -prune -o \
+	-name '*.go' ! -name '*_test.go' -print |
+	xargs grep -nE '\-\-convert-to' || true)
+if [ -n "$CONVERT_TO" ]; then
+	printf '%s\n' "$CONVERT_TO" >&2
+	fail "production code uses soffice --convert-to (forbidden by design.md §1.4)"
+fi
+printf '   ok (only the Standalone runtime manages processes; no --convert-to anywhere)\n'
 
 say "7. URP over standard-library net (manual contract)"
 printf '   urp/conn.go uses net.Dial; no language bridge or local SDK library\n'
@@ -93,5 +112,5 @@ printf '   urp/conn.go uses net.Dial; no language bridge or local SDK library\n'
 if [ "$CHECK_ONLY" -eq 1 ]; then
 	say "PASS (static checks only; use without --check-only for cross builds)"
 else
-	say "PASS (AC-012: pure Go, cgo-free, cross-platform, no third-party deps)"
+	say "PASS (AC-012: pure Go, cgo-free, cross-platform, x/crypto-only deps)"
 fi

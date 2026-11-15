@@ -538,10 +538,11 @@ linters:
           skipBalanced: true
         hugeParam:
           # 触发警告的字节大小。
-          # 默认值：80。本仓库按值传递 Request(144B，含 per-request Password)/
-          # FilterView(96B) 是 API 契约（不可变值对象，FR-03/FR-10），阈值
-          # 放宽到 160 以避免给多处签名统一加 nolint 或把公开 API 改成指针。
-          sizeThreshold: 160
+          # 默认值：80。本仓库按值传递 Request(160B，含 per-request Password 与
+          # FilterData/LoadOptions)/FilterView(96B) 是 API 契约（不可变值对象，
+          # FR-03/FR-10），阈值放宽到 176 以避免给多处签名统一加 nolint 或把公开
+          # API 改成指针。
+          sizeThreshold: 176
         ifElseChain:
           # 触发警告的 if-else 块最小数量。
           # 默认值：2
@@ -560,7 +561,7 @@ linters:
         rangeValCopy:
           # 触发警告的字节大小。Request 按值传递是 API 契约，见 hugeParam 说明。
           # 默认值：128
-          sizeThreshold: 160
+          sizeThreshold: 176
           # 是否检查测试函数。
           # 默认值：true
           skipTestFuncs: true
@@ -1143,7 +1144,10 @@ linters:
     modernize:
       # 要禁用的分析器列表。
       # 默认情况下，所有分析器均已启用。
-      disable:     []
+      # newexpr 会把泛型指针助手 Ptr[T](v)（return &v）误判为 new() 包装并建议
+      # 把 Ptr("x") 改成 new(x)——二者语义不同（new 取零值地址），故关闭该分析器。
+      disable:
+        - newexpr
 
     # 检查结构体是否有tag标签值。
     musttag:
