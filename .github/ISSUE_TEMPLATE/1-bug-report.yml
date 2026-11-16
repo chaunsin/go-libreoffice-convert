@@ -1,0 +1,129 @@
+# Copyright (c) 2026 chaunsin
+# SPDX-License-Identifier: Apache-2.0
+
+name: "🐛 Bug Report / 错误报告"
+description: "Report a reproducible bug or unexpected behavior / 报告错误、异常崩溃或意外行为"
+title: "[Bug]: "
+labels: ["kind/bug"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### Thank you for reporting a problem! / 感谢您的反馈！
+
+        <details>
+        <summary><b>🌐 Multi-language Submission Guide / 多语言提交指南 (EN / ZH / JA / KO / DE / FR / RU)</b></summary>
+
+        - 🇬🇧 **English**: Please fill out this form clearly. You may submit in any language, though English helps the broader community collaborate faster.
+        - 🇨🇳 **简体中文**: 请尽可能详细完整地填写表单。您可以使用中文提交，维护者与社区会积极响应。
+        - 🇯🇵 **日本語**: フォームの内容をできるだけ詳細に入力してください。母国語での報告も歓迎します。
+        - 🇰🇷 **한국어**: 양식에 따라 명확하게 작성해 주세요. 모国어(한국어)로 작성하셔도 좋습니다.
+        - 🇩🇪 **Deutsch**: Bitte füllen Sie das Formular möglichst genau aus. Sie können das Problem gerne in Ihrer Muttersprache beschreiben.
+        - 🇫🇷 **Français**: Veuillez remplir ce formulaire avec précision. Vous pouvez rédiger votre demande dans votre langue maternelle.
+        - 🇷🇺 **Русский**: Пожалуйста, заполните форму максимально подробно. Вы можете писать на своём родном языке.
+
+        </details>
+
+  - type: dropdown
+    id: language
+    attributes:
+      label: "Language / 提交语言"
+      description: "Select the language you are using / 请选择您本次提交所使用的主要语言"
+      options:
+        - "English (en)"
+        - "简体中文 (zh-CN)"
+        - "日本語 (ja)"
+        - "한국어 (ko)"
+        - "Deutsch (de)"
+        - "Français (fr)"
+        - "Русский (ru)"
+        - "Other"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "Bug Description / 错误描述"
+      description: "A clear and concise description of what the bug is / 请清晰简要地描述遇到的问题与异常现象"
+      placeholder: "e.g., Conversion hangs when converting a 50MB XLSX file with remote SSH runtime..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: "Steps to Reproduce / 重现步骤"
+      description: "Step-by-step instructions to reproduce the issue / 详细复现步骤"
+      placeholder: |
+        1. Initialize standalone converter with config ...
+        2. Call Convert() with document 'test.docx'
+        3. See error ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-actual
+    attributes:
+      label: "Expected vs Actual Behavior / 预期与实际结果"
+      description: "What did you expect to happen, and what happened instead? / 预期结果是什么，实际发生了什么？"
+      placeholder: "Expected: output.pdf created successfully. Actual: context deadline exceeded after 30s."
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction-code
+    attributes:
+      label: "Minimal Reproduction / 最小复现代码或示例"
+      description: "Please provide a minimal reproducible code snippet or describe the input document / 提供最小可复现的代码片段或脱敏后的样例文档特征"
+      render: go
+      placeholder: |
+        package main
+
+        import (
+            "context"
+            "github.com/chaunsin/go-libreoffice-convert"
+        )
+
+        func main() {
+            // Your minimal reproduction code here
+        }
+    validations:
+      required: false
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: "Environment Information / 环境信息"
+      description: "Please provide detailed environment information / 请提供详细的运行环境信息"
+      value: |
+        - **OS & Arch** (e.g. Linux amd64, macOS arm64, Windows x64): 
+        - **Go Version** (e.g. `go version`): 
+        - **LibreOffice Version** (e.g. `soffice --version`): 
+        - **SDK Version / Commit** (e.g. `v1.0.0` or git commit hash): 
+        - **Runtime Mode**: [Standalone / Remote SSH]
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Logs or Stack Trace / 错误日志或堆栈追踪"
+      description: "Paste relevant log outputs or stack traces if available / 粘贴相关的运行日志或错误堆栈"
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "Checklist / 确认事项"
+      description: "Please check the following items before submitting / 提交前请确认以下各项"
+      options:
+        - label: "I have searched existing issues to ensure this is not a duplicate. / 我已搜索过现有的 Issue，确认没有重复报告。"
+          required: true
+        - label: "I have removed all sensitive information (passwords, tokens, private document content) from logs and snippets. / 我已从日志和代码中移除了所有敏感信息（密码、私钥、保密文档内容等）。"
+          required: true
+        - label: "This is NOT a security vulnerability (report security issues via Security Advisory instead). / 这不是安全漏洞（安全问题请通过 Security Advisory 私密上报）。"
+          required: true

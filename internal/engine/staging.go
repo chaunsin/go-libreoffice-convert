@@ -185,6 +185,10 @@ func (c *Converter) stage(ctx context.Context, r io.Reader) (*stagedFile, error)
 }
 
 func (c *Converter) stageCopy(ctx context.Context, r io.Reader) (*stagedFile, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	f, err := os.CreateTemp(c.temp.dir, "stage-*")
 	if err != nil {
 		return nil, fmt.Errorf("converter: create staging file: %w", err)

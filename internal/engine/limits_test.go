@@ -316,7 +316,8 @@ func TestStage(t *testing.T) {
 	})
 
 	t.Run("quota backpressure and cancel", func(t *testing.T) {
-		c := newConv(t.TempDir(), 4, 1<<20, 0)
+		dir := t.TempDir()
+		c := newConv(dir, 4, 1<<20, 0)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
@@ -330,6 +331,19 @@ func TestStage(t *testing.T) {
 
 		if err := <-done; err == nil {
 			t.Fatal("staging over quota did not block/cancel")
+		}
+
+		waitFor(t, 3*time.Second, "staging cleanup", func() bool {
+			return c.temp.liveFiles() == 0 && c.temp.liveBytes() == 0
+		})
+
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("read staging dir: %v", err)
+		}
+
+		if len(entries) != 0 {
+			t.Fatalf("staging files remain after cancel: %v", entries)
 		}
 	})
 

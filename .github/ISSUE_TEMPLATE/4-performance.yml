@@ -1,0 +1,115 @@
+# Copyright (c) 2026 chaunsin
+# SPDX-License-Identifier: Apache-2.0
+
+name: "⚡ Performance & Benchmark / 性能与基准测试"
+description: "Report a performance bottleneck, memory leak, or benchmark anomaly / 反馈性能瓶颈、内存泄漏、高延迟或压测异常"
+title: "[Perf]: "
+labels: ["kind/performance"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### Report a Performance Issue / 性能与资源消耗问题反馈
+
+        <details>
+        <summary><b>🌐 Multi-language Submission Guide / 多语言提交指南 (EN / ZH / JA / KO / DE / FR / RU)</b></summary>
+
+        - 🇬🇧 **English**: Please provide document characteristics, benchmark data, pprof profiles, and hardware specs.
+        - 🇨🇳 **简体中文**: 请尽可能提供测试文档特征、压测指标数据、pprof 采样分析以及硬件环境信息。
+        - 🇯🇵 **日本語**: パフォーマンスの問題について、測定データやプロファイル情報を添えて報告してください。
+        - 🇰🇷 **한국어**: 성능 병목 현상에 대해 벤치마크 결과 및 환경 정보를 포함하여 작성해 주세요.
+        - 🇩🇪 **Deutsch**: Bitte teilen Sie Benchmark-Daten, pprof-Profile und Hardware-Spezifikationen mit.
+        - 🇫🇷 **Français**: Veuillez fournir des données de benchmark, des profils pprof et les spécifications matérielles.
+        - 🇷🇺 **Русский**: Пожалуйста, укажите данные бенчмарков, профили pprof и характеристики оборудования.
+
+        </details>
+
+  - type: dropdown
+    id: language
+    attributes:
+      label: "Language / 提交语言"
+      description: "Select the language you are using / 请选择您本次提交所使用的主要语言"
+      options:
+        - "English (en)"
+        - "简体中文 (zh-CN)"
+        - "日本語 (ja)"
+        - "한국어 (ko)"
+        - "Deutsch (de)"
+        - "Français (fr)"
+        - "Русский (ru)"
+        - "Other"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: bottleneck-type
+    attributes:
+      label: "Bottleneck Category / 性能瓶颈类型"
+      description: "What primary resource or metric is impacted? / 主要受影响的指标或系统资源"
+      options:
+        - "High Latency / Slow Conversion (高延迟/转换慢)"
+        - "Memory Leak / Excessive RAM Usage (内存泄漏/内存持续增长)"
+        - "High CPU Utilization (高 CPU 占用)"
+        - "Goroutine Leak / Deadlock (协程泄漏/假死阻塞)"
+        - "Connection Pool Bottleneck (UNO/URP 连接池吞吐瓶颈)"
+        - "Throughput (QPS) Degradation (吞吐量衰减)"
+        - "Other (其他)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "Performance Issue Description / 性能现象详述"
+      description: "Describe the degradation, test scenario, and baseline comparison / 描述性能表现、测试场景以及对比基线"
+      placeholder: "e.g., Converting 100 concurrent 10-page DOCX files causes memory to spike from 200MB to 4GB..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: workload
+    attributes:
+      label: "Workload & Document Profile / 负载与文档特征"
+      description: "Details on concurrency, document formats, page count, and file sizes / 详细的测试负载参数及文档特征"
+      value: |
+        - **Document Format(s)** (DOCX, XLSX, PPTX, etc.): 
+        - **Average File Size & Page Count**: 
+        - **Concurrency (Goroutines / Workers)**: 
+        - **Runtime Mode**: [Standalone / Remote SSH]
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: "Hardware & Environment / 机器与环境规格"
+      description: "CPU cores, RAM, OS, Go version, LibreOffice version / CPU 核心数、内存大小、系统及软件版本"
+      value: |
+        - **CPU & Cores**: 
+        - **RAM (Total & Allocated)**: 
+        - **OS & Arch**: 
+        - **Go Version**: 
+        - **LibreOffice Version**: 
+    validations:
+      required: true
+
+  - type: textarea
+    id: profiles
+    attributes:
+      label: "Profiles & Benchmarks (pprof / benchstat) / 性能分析数据"
+      description: "Attach or paste pprof summaries (`go tool pprof`), flame graphs, or `benchstat` output / 粘贴 pprof 输出、火焰图说明或基准测试输出"
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "Checklist / 确认事项"
+      description: "Please check the following items before submitting / 提交前请确认以下各项"
+      options:
+        - label: "I have verified that the issue is reproducible with the specified workload. / 我已验证该性能问题在上述负载下稳定可复现。"
+          required: true
+        - label: "No proprietary or sensitive document content is leaked in profiles or logs. / 性能数据或日志中未包含任何专有或涉密文档内容。"
+          required: true

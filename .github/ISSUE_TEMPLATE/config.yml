@@ -1,0 +1,11 @@
+# Copyright (c) 2026 chaunsin
+# SPDX-License-Identifier: Apache-2.0
+
+blank_issues_enabled: false
+contact_links:
+  - name: "🔒 Security Vulnerability / 安全漏洞上报"
+    url: "https://github.com/chaunsin/go-libreoffice-convert/security/advisories/new"
+    about: "Report security vulnerabilities privately. Do NOT open public issues for security bugs. / 私密报告安全漏洞，请勿公开提交。"
+  - name: "💬 GitHub Discussions / 社区讨论"
+    url: "https://github.com/chaunsin/go-libreoffice-convert/discussions"
+    about: "Community chat, Q&A, and open discussions. / 社区交流、方案探讨与自由讨论。"
