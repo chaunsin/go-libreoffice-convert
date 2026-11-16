@@ -151,7 +151,7 @@ func (p *Pool) reconnect(w *Worker) {
 		case <-time.After(interval):
 		}
 
-		conn, err := p.dialOnce(w.endpoint)
+		conn, err := p.dialOnce(context.Background(), w.endpoint)
 		if err != nil {
 			lastErr = err
 			p.recordErr(err)
@@ -221,8 +221,11 @@ func (p *Pool) setWorkerState(w *Worker, s State) {
 	p.mu.Unlock()
 }
 
-func (p *Pool) dialOnce(endpoint string) (Session, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), p.cfg.DialTimeout)
+// dialOnce bounds one dial+handshake+discovery with DialTimeout. The caller's
+// ctx may be context.Background (engine.New passes it), so DialTimeout is the
+// hard stop that keeps a black-hole endpoint from hanging the caller forever.
+func (p *Pool) dialOnce(ctx context.Context, endpoint string) (Session, error) {
+	ctx, cancel := context.WithTimeout(ctx, p.cfg.DialTimeout)
 	defer cancel()
 
 	conn, err := p.cfg.Dial(ctx, endpoint, p.cfg.Logger)

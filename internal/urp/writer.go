@@ -21,7 +21,23 @@ type writer struct {
 
 func newWriter() *writer { return &writer{enc: newEncoder()} }
 
+// writeRequest encodes one request as a transaction: encoding advances the
+// writer caches, but a failed message must leave them untouched because the
+// peer never sees it and resolves cache indices positionally.
 func (w *writer) writeRequest(r *Request) error {
+	snap := w.enc.snapshot()
+	if err := w.encodeRequest(r); err != nil {
+		w.enc.restore(snap)
+		return err
+	}
+
+	w.lastType = r.Iface.Name
+	w.lastOID = r.OID
+	w.lastTID = r.TID
+	return nil
+}
+
+func (w *writer) encodeRequest(r *Request) error {
 	if r.Method == nil || r.Iface == nil {
 		return errors.New("urp: request without interface or method")
 	}
@@ -109,14 +125,23 @@ func (w *writer) writeRequest(r *Request) error {
 			return err
 		}
 	}
+	return nil
+}
 
-	w.lastType = r.Iface.Name
-	w.lastOID = r.OID
+// writeReply encodes one reply as a transaction, for the same reason as
+// writeRequest.
+func (w *writer) writeReply(r *Reply) error {
+	snap := w.enc.snapshot()
+	if err := w.encodeReply(r); err != nil {
+		w.enc.restore(snap)
+		return err
+	}
+
 	w.lastTID = r.TID
 	return nil
 }
 
-func (w *writer) writeReply(r *Reply) error {
+func (w *writer) encodeReply(r *Reply) error {
 	newTID := r.TID != w.lastTID
 
 	flags := flagLongHeader
@@ -159,8 +184,6 @@ func (w *writer) writeReply(r *Reply) error {
 			}
 		}
 	}
-
-	w.lastTID = r.TID
 	return nil
 }
 

@@ -2,8 +2,9 @@
 
 > 日期：2026-11-15　|　规格：`docs/spec/spec-003-m4-stability-matrix-bench.md` §5
 > 机器：macOS arm64，Go 1.27.4，LibreOffice 26.8.3.1（scratch 实例，端口 2008）
-> 生成命令：`LO_TEST_ENDPOINT=127.0.0.1:2008 LO_TEST_BENCH_N=50 go test ./converter -run TestBenchChannels -v -count=1`
-> 素材：`converter/testdata/sample.docx`（5062 B）；每形态 50 次，同一输出目录、同一目标格式 PDF。
+> 生成命令：`LO_TEST_ENDPOINT=127.0.0.1:2008 LO_TEST_BENCH_N=50 go test ./internal/engine -run TestBenchChannels -v -count=1`
+> 素材：`internal/engine/testdata/sample.docx`（5062 B）；每形态 50 次，同一输出目录、同一目标格式 PDF。
+> 路径注记：本报告原始运行于 D15 包迁移前的 `converter/` 目录；迁移后等价路径为 `internal/engine/`（测试与素材不变），下文统一按现路径书写。
 
 ## 1. 方法学
 
@@ -25,7 +26,7 @@
 | C 流式管道 | 1758 KB | 1 | 0 / 0 | 50 | 247 KB | 0 KB | 0 s | 1.287 s | 25.7 ms |
 | D 流式+配额压力 | 3227 KB | 1 | 0 / 0 | 50 | 247 KB | 0 KB | **1.006 s** | 2.440 s | 48.8 ms |
 
-（原始 `BENCH name=...` 日志由 `converter/bench_test.go` 每次运行输出；上表为 2026-11-15 代表性一轮，数字受机器负载影响，比较的是形态间关系与资源上界，不是绝对性能承诺。）
+（原始 `BENCH name=...` 日志由 `internal/engine/bench_test.go` 每次运行输出；上表为 2026-11-15 代表性一轮，数字受机器负载影响，比较的是形态间关系与资源上界，不是绝对性能承诺。）
 
 ## 3. 结论
 
@@ -37,4 +38,4 @@
 
 ## 4. 指标 API
 
-`Converter.Metrics() Metrics`（`converter/metrics.go`）为 M4 新增，字段：任务计数（started/succeeded/failed/LoadsFailed）、`StagedBytes`/`BufferedBytes`/`Spills`、`BackpressureNs`、当前 `TempFilesLive`/`TempBytesLive`。全部为原子计数器，读取不加全局锁；跨字段不构成一致快照。零第三方依赖。
+`Converter.Metrics() Metrics`（实现位于 `internal/engine/metrics.go`）为 M4 新增，字段：任务计数（started/succeeded/failed/LoadsFailed）、`StagedBytes`/`BufferedBytes`/`Spills`、`BackpressureNs`、当前 `TempFilesLive`/`TempBytesLive`。全部为原子计数器，读取不加全局锁；跨字段不构成一致快照。**现已作为根包公共 API 暴露**：`loconvert.Converter.Metrics()` 返回纯值别名 `loconvert.Metrics`（无 UNO 类型），`Close` 后仍可读以便报告最终资源占用。第三方依赖仅 `golang.org/x/crypto`（SSH，D14 修订 A5）。

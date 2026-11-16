@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 	"github.com/chaunsin/go-libreoffice-convert/transport"
 )
 
@@ -21,15 +22,24 @@ const (
 )
 
 // Config is the full Converter configuration (design.md §8.3). Build it with
-// WithConfig or set fields directly; New validates the result.
+// WithConfig or set fields directly; New validates the result. Zero values in
+// Limits, Stream, Health and Reconnect keep the engine defaults.
 type Config struct {
 	Mode       Mode
 	Standalone StandaloneConfig
 	Remote     RemoteConfig
 	Pool       PoolConfig
 	Timeout    TimeoutConfig
+	Limits     Limits
+	Stream     StreamConfig
+	Health     HealthConfig
+	Reconnect  ReconnectPolicy
 
 	logger *slog.Logger
+	// limitsSet records an explicit WithLimits call so MaxOutputSize=0 can
+	// mean "disable the cap" there while a zero-value Config keeps the safe
+	// engine default.
+	limitsSet bool
 }
 
 // StandaloneConfig configures the local-process runtime (design.md §8.4).
@@ -50,20 +60,19 @@ type StandaloneConfig struct {
 
 // RemoteConfig configures the tunneled runtime (design.md §8.5). SSH and a
 // custom Transport are mutually exclusive; without a secure transport New
-// refuses to fall back to plaintext TCP.
+// refuses to fall back to plaintext TCP. Connection timeouts are bounded by
+// the worker pool's dial timeout, not configured here.
 type RemoteConfig struct {
-	Endpoints      []Endpoint
-	SSH            transport.SSHConfig
-	Transport      transport.Transport
-	ConnectTimeout time.Duration
+	Endpoints []Endpoint
+	SSH       transport.SSHConfig
+	Transport transport.Transport
 }
 
 // Endpoint is one remote UNO target reachable from the SSH server
 // (design.md §7.2). Address is what the SSH server can reach, not a public
-// address of the Go client.
+// address of the Go client. Connections always use TCP.
 type Endpoint struct {
 	ID      string
-	Network string
 	Address string
 }
 
@@ -80,9 +89,51 @@ type PoolConfig struct {
 
 // TimeoutConfig holds the conversion deadline (design.md §8.3). TaskTimeout is
 // the per-task ceiling combined with the caller's context; zero leaves the
-// engine default. Connection timeouts live in RemoteConfig and SSHConfig.
+// engine default. SSH connection timeouts live in SSHConfig.
 type TimeoutConfig struct {
 	TaskTimeout time.Duration
+}
+
+// Limits are the security caps (FR-12 / AC-018), a pure-value view of the
+// engine limits. MaxInputSize treats 0 as unlimited. MaxOutputSize keeps the
+// engine's conservative 512MiB default when the Config is built without
+// WithLimits; WithLimits(..., 0, ...) disables the cap explicitly. AllowedDirs
+// is an optional path whitelist applied to path-based inputs and destinations.
+type Limits = engine.Limits
+
+// StreamConfig tunes byte-stream staging and backpressure (FR-19 / FR-20).
+// Every zero field keeps the engine default: BufferSize 64KiB, SpillThreshold
+// 8MiB, MaxTempFileSize 256MiB, TempFileQuota 1GiB, Prefetch min(MaxWorkers,2).
+// TempDir selects a private staging directory (must exist, be writable and
+// have 0700 permissions); empty creates and owns one.
+type StreamConfig struct {
+	BufferSize      int
+	SpillThreshold  int64
+	MaxTempFileSize int64
+	TempFileQuota   int64
+	Prefetch        int
+	TempDir         string
+}
+
+// HealthConfig tunes the FR-08 worker health arbitration. Zero fields keep
+// the engine defaults (10s period, 5s probe timeout, 3 consecutive failures).
+type HealthConfig struct {
+	Interval time.Duration
+	Timeout  time.Duration
+	Failures int
+}
+
+// ReconnectPolicy configures FR-09 reconnection after a connection failure.
+// The zero value keeps the engine default (3 attempts, 200ms initial interval,
+// factor 2, 5s max interval, 30s total window). When set, MaxAttempts must be
+// >= 1, intervals positive, BackoffFactor >= 1 and MaxInterval >=
+// InitialInterval.
+type ReconnectPolicy struct {
+	MaxAttempts     int
+	InitialInterval time.Duration
+	BackoffFactor   float64
+	MaxInterval     time.Duration
+	TotalWindow     time.Duration
 }
 
 // Option mutates Config.
@@ -101,4 +152,65 @@ func WithConfig(cfg Config) Option { //nolint:gocritic // hugeParam: Config is a
 // WithLogger injects the structured logger. Defaults to slog.Default().
 func WithLogger(log *slog.Logger) Option {
 	return func(c *Config) { c.logger = log }
+}
+
+// WithLimits sets the security caps (FR-12 / AC-018). maxInput 0 means
+// unlimited; maxOutput 0 disables the export cap explicitly (a Config built
+// without WithLimits keeps the 512MiB default instead). AllowedDirs entries
+// must be non-empty.
+func WithLimits(maxInput, maxOutput int64, allowedDirs ...string) Option {
+	return func(c *Config) {
+		c.Limits = Limits{MaxInputSize: maxInput, MaxOutputSize: maxOutput, AllowedDirs: allowedDirs}
+		c.limitsSet = true
+	}
+}
+
+// WithStreamBufferSize sets the staging/copy chunk size in bytes (FR-20).
+func WithStreamBufferSize(n int) Option {
+	return func(c *Config) { c.Stream.BufferSize = n }
+}
+
+// WithSpillThreshold sets the byte count above which staged input counts as
+// an L3 spill. Must be >= the effective buffer size.
+func WithSpillThreshold(n int64) Option {
+	return func(c *Config) { c.Stream.SpillThreshold = n }
+}
+
+// WithMaxTempFileSize caps a single staging file.
+func WithMaxTempFileSize(n int64) Option {
+	return func(c *Config) { c.Stream.MaxTempFileSize = n }
+}
+
+// WithTempFileQuota caps the total staging bytes held across tasks at once.
+func WithTempFileQuota(n int64) Option {
+	return func(c *Config) { c.Stream.TempFileQuota = n }
+}
+
+// WithStreamPrefetch sets the stream result buffering depth (FR-19), between
+// 1 and the effective MaxWorkers.
+func WithStreamPrefetch(n int) Option {
+	return func(c *Config) { c.Stream.Prefetch = n }
+}
+
+// WithTempDir selects the private staging directory (0700 required).
+func WithTempDir(path string) Option {
+	return func(c *Config) { c.Stream.TempDir = path }
+}
+
+// WithHealthCheck tunes the FR-08 worker health arbitration (A9).
+func WithHealthCheck(interval, timeout time.Duration, failures int) Option {
+	return func(c *Config) {
+		c.Health = HealthConfig{Interval: interval, Timeout: timeout, Failures: failures}
+	}
+}
+
+// WithReconnectPolicy configures FR-09 reconnection (A7).
+func WithReconnectPolicy(p ReconnectPolicy) Option {
+	return func(c *Config) { c.Reconnect = p }
+}
+
+// WithTaskTimeout sets the per-task deadline (FR-12 / A9), combined with the
+// caller's context and any per-request timeout.
+func WithTaskTimeout(d time.Duration) Option {
+	return func(c *Config) { c.Timeout.TaskTimeout = d }
 }

@@ -4,7 +4,7 @@
 
 ## 1. 连接与握手
 
-- UNO URL：`uno:socket,host=127.0.0.1,port=2002;urp;StarOffice.ComponentContext`。SDK 只做 TCP 连接，不启动进程；URL 解析口径与官方 `unourl.cxx` / `connector.cxx` 逐行核对（M0 结论）。
+- UNO URL：`uno:socket,host=127.0.0.1,port=2002;urp;StarOffice.ComponentContext`。URP 层只做 TCP 连接、不启动进程（进程管理属 Standalone 运行时层，D14）；URL 解析口径与官方 `unourl.cxx` / `connector.cxx` 逐行核对（M0 结论）。初始 TCP 拨号默认 **10s 超时**（`urp/conn.go` `dialTimeout`）；worker 池另以 `DialTimeout`（默认 15s）约束「拨号 + 握手 + 能力发现」整体，后台 `context.Background` 也不会无界挂起。
 - `urp/handshake.go` 完成协议握手并解析 `StarOffice.ComponentContext` 初始对象引用；`urp/conn.go` 维护长连接、请求/回复匹配与关闭语义，**TCP_NODELAY 已确认非问题**。
 - M0 门槛（AC-001）：完整会话初始化 + 一次无参 UNO 调用，返回值与官方 SDK 客户端一致；golden 向量取自官方实现真实字节流，保存在 `uno/wirecapture_test.go` / `urp/realwire_test.go`，非手写猜测。
 - 连接断开由 `internal/urp.ErrClosed` / `*net.OpError` / `io.EOF` 上抛，`internal/engine` 映射为 `CONNECTION`，`internal/worker` 触发重连。
@@ -20,6 +20,19 @@
 | `conn.go` / `handshake.go` | 连接生命周期、握手、请求分发 |
 
 编解码规则：复合类型的字段按 **基类成员在前、自身成员按 IDL 声明顺序**（`marshal.cxx:272-296`、`unmarshal.cxx:463-484`）排列；未知类型名**报错而非猜测**（PRD H8）。协议层不打印日志、不理解业务语义。
+
+### 2.1 wire 驱动的资源加固（代码审查修复落地）
+
+对端可控的输入一律有界，防止恶意/异常 Runtime 撑爆 SDK 内存：
+
+| 加固点 | 边界 | 位置 |
+| --- | --- | --- |
+| 类型注册表派生 | wire 名 Lookup：序列深度 ≤ **8**（`maxSequenceDepth`）、名长 ≤ **4096**（`maxTypeNameLen`）、注册表条目 ≤ **4096**（`maxRegistryEntries`）；`Register` 只接受可信本地类型、不设上限 | `type.go` |
+| sequence 预分配 | 声称长度 n 不直接 `cap=n` 预分配，按 `min(n, 1024)` 起步、随已校验元素增长 | `decode.go` |
+| 写侧缓存事务化 | 一条消息编码失败时缓存不留副作用（对端按位置解析缓存索引，半更新会错位） | `writer.go` |
+| pending 表 TTL | 超时调用保留 pending 表项供迟到回复解码，**30s TTL**（`pendingReplyTTL`）清扫，表不会无限增长 | `conn.go` |
+| 写队列上限 | 出站队列 ≤ **1024**（`maxQueueLen`），对端不读时返回 `ErrQueueFull` 而非无界堆积 | `conn.go` |
+| 拨号超时 | 初始 TCP dial 默认 **10s**（`dialTimeout`） | `conn.go` |
 
 ## 3. 类型系统
 
@@ -81,7 +94,7 @@ TypeDetection.getByName(Type) → Extensions 关联 → 规范化后并入 Filte
 | --- | --- |
 | 无 `InteractionHandler` 的 headless 加载加密文档 / 损坏文件 | `loadComponentFromURL` 都返回**空引用**，不抛密码异常族；`internal/engine/sniff.go` 用 CFB 头 / ODF manifest `encryption-data` 嗅探区分 `ENCRYPTED_DOCUMENT` 与 `IO` |
 | 垃圾字节/空 `.docx` | LO 文本回退会**成功导入**，不能作为失败素材；确定性失败素材 = 合法 zip 含非文档条目 |
-| `BuildID` | 无稳定远程 UNO 来源，`RuntimeInfo.BuildID` 恒空，不用本地 `version.ini` 冒充 |
+| `BuildID` / `Platform` | 无稳定远程 UNO 来源（references 裁剪树不含 officecfg/Setup.xcs），`RuntimeInfo.BuildID` 与 `RuntimeInfo.Platform` 恒空，不用本地 `version.ini` / 客户端 OS 冒充（PRD H8） |
 | 「可接受新加载」探针 | 必须通过 `XDesktop.getComponents()` 枚举计数为 0；早期用 `createEnumeration` 直接探测曾误伤 bridge，已修复（决策文档 §6） |
 | 26.2.x | 本机未实测，CI 矩阵 job 已就位；结果未回填前不宣称兼容（[兼容性记录](compatibility.md)） |
 

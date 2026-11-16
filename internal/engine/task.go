@@ -78,7 +78,15 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	}()
 
 	tempFiles := make([]string, 0, 1)
-	defer func() { cleanupTemp(tempFiles, c.log) }()
+	// exportHeld is the staging quota charged to the export temp file by the
+	// export watchdog; it returns to the quota when the temp file is removed
+	// or renamed away below.
+	var exportHeld int64
+
+	defer func() {
+		cleanupTemp(tempFiles, c.log)
+		c.temp.release(exportHeld)
+	}()
 
 	srcPath, err := c.sourcePath(req, staged)
 	if err != nil {
@@ -194,9 +202,26 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 		return fail(OpExport, err)
 	}
 
+	// LibreOffice writes the export remotely; the watchdog polls the temp file
+	// and cancels exportCtx when it breaches MaxOutputSize or the staging quota,
+	// so an amplified export aborts before filling the disk.
+	exportCtx, cancelExport := context.WithCancel(ctx)
+	watch := c.watchExport(exportCtx, cancelExport, tmpOut)
+
 	exportStart := time.Now()
-	err = storeToURL(ctx, doc, dstURL, sprops)
+	err = storeToURL(exportCtx, doc, dstURL, sprops)
 	res.ExportDuration = time.Since(exportStart)
+
+	cancelExport()
+
+	watched := <-watch
+	exportHeld = watched.held
+
+	if watched.err != nil {
+		// The watchdog's breach is the real cause, not the ctx cancellation
+		// storeToURL observed.
+		err = watched.err
+	}
 
 	if err != nil {
 		return fail(OpExport, err)
@@ -219,7 +244,7 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	res.OutputValidated = validated
 
 	// 11. Finalize: atomic replace or stream out.
-	if err := c.finalizeOutput(tmpOut, req.Destination, req.DestinationWriter); err != nil {
+	if err := c.finalizeOutput(ctx, tmpOut, req.Destination, req.DestinationWriter); err != nil {
 		return fail(OpFinalize, err)
 	}
 

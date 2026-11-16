@@ -4,31 +4,36 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"strings"
 
-	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
+	loconvert "github.com/chaunsin/go-libreoffice-convert"
 )
 
 // cmdFilters implements `filters` (alias `capabilities`): Runtime information
 // plus the Filter table (FR-11 / AC-005, AC-011).
-func cmdFilters(args []string, cfg func() []engine.Option) int {
+func cmdFilters(args []string, cfg func() []loconvert.Option, parent context.Context) int {
 	fs := flag.NewFlagSet("filters", flag.ContinueOnError)
-	fs.Usage = func() {}
+	fs.Usage = func() { fs.PrintDefaults() }
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
 		return exitUsage
 	}
 
-	c, err := engine.New(cfg()...)
+	c, err := loconvert.New(cfg()...)
 	if err != nil {
 		return failUsage("configuration error: %v", err)
 	}
 	defer func() { _ = c.Close() }()
 
-	ctx, cancel := defaultCtx()
+	ctx, cancel := defaultCtx(parent)
 	defer cancel()
 
 	caps, err := c.Capabilities(ctx)
@@ -50,7 +55,7 @@ func cmdFilters(args []string, cfg func() []engine.Option) int {
 }
 
 // filterFlags renders the capability bits as their official names.
-func filterFlags(f engine.FilterView) string {
+func filterFlags(f loconvert.FilterView) string {
 	flags := ""
 	if f.Import {
 		flags += "IMPORT,"
@@ -68,22 +73,25 @@ func filterFlags(f engine.FilterView) string {
 
 // cmdHealth implements `health`: probe the Runtime and require a non-empty
 // capability table (FR-11). Exit 0 healthy, 1 not.
-func cmdHealth(args []string, cfg func() []engine.Option) int {
+func cmdHealth(args []string, cfg func() []loconvert.Option, parent context.Context) int {
 	fs := flag.NewFlagSet("health", flag.ContinueOnError)
-	fs.Usage = func() {}
+	fs.Usage = func() { fs.PrintDefaults() }
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
 		return exitUsage
 	}
 
-	c, err := engine.New(cfg()...)
+	c, err := loconvert.New(cfg()...)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: health: %v\n", err)
 		return exitUnhealth
 	}
 	defer func() { _ = c.Close() }()
 
-	ctx, cancel := defaultCtx()
+	ctx, cancel := defaultCtx(parent)
 	defer cancel()
 
 	caps, err := c.Capabilities(ctx)
@@ -100,23 +108,26 @@ func cmdHealth(args []string, cfg func() []engine.Option) int {
 // cmdVersion implements `version`: build identity (version / build time /
 // commit hash) plus the connected Runtime version when an endpoint is
 // available (FR-11).
-func cmdVersion(args []string, endpoint string) int {
+func cmdVersion(args []string, endpoint string, parent context.Context) int {
 	fs := flag.NewFlagSet("version", flag.ContinueOnError)
-	fs.Usage = func() {}
+	fs.Usage = func() { fs.PrintDefaults() }
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
 		return exitUsage
 	}
 
 	_, _ = fmt.Fprintln(os.Stdout, buildInfo())
 
-	c, err := engine.New(engine.WithEndpoint(endpoint))
+	c, err := loconvert.New(loconvert.WithConfig(cliConfig(endpoint, 0)))
 	if err != nil {
 		return exitOK // Runtime probe is optional here
 	}
 	defer func() { _ = c.Close() }()
 
-	ctx, cancel := defaultCtx()
+	ctx, cancel := defaultCtx(parent)
 	defer cancel()
 
 	rt, err := c.Runtime(ctx)

@@ -6,20 +6,23 @@ package loconvert
 import (
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 )
 
-// Request is one conversion task (docs/design.md §8.6). v1.0 converts between
-// local file paths; the engine detects the input type, so InputFormat is
-// informational only.
+// Request is one conversion task (docs/design.md §8.6). The input is either a
+// local path (InputPath) or a byte stream (SourceReader); the output is either
+// a local path (OutputPath) or a byte stream (DestinationWriter). The engine
+// detects the input type, so InputFormat is informational only.
 //
 // Options carries optional per-task settings. Supported keys:
 //
 //	"password"  string        password for an encrypted input
 //	"filter"    string        exact internal FilterName (overrides format matching)
-//	"readOnly"  bool          load the source read-only
+//	"readOnly"  bool          load the source read-only (zero value false; the
+//	                          lo-convert CLI defaults it to true)
 //	"overwrite" bool          accepted for spec compatibility; currently no
 //	                          effect (the destination is always replaced)
 //	"timeout"   time.Duration per-task deadline
@@ -31,6 +34,15 @@ type Request struct {
 	InputFormat  string
 	OutputFormat string
 	Options      map[string]any
+
+	// SourceReader feeds the input as a byte stream (FR-20), mutually
+	// exclusive with InputPath. The bytes are staged into a private 0700 temp
+	// file before LibreOffice loads them (LO only accepts file:// URLs).
+	SourceReader io.Reader
+	// DestinationWriter receives the validated export as a byte stream,
+	// mutually exclusive with OutputPath. The export lands in the staging
+	// directory first and is copied through after validation.
+	DestinationWriter io.Writer
 
 	// FilterData carries per-filter export options as name→value pairs (e.g.
 	// PDF "PageRange" string, "Quality" int32). PDFExportOptions is a typed
@@ -45,12 +57,22 @@ type Request struct {
 
 // Result is the per-task outcome (design.md §8.7).
 type Result struct {
-	InputPath          string
-	OutputPath         string
-	InputFormat        string
-	OutputFormat       string
-	Size               int64
-	Duration           time.Duration
+	InputPath    string
+	OutputPath   string
+	InputFormat  string
+	OutputFormat string
+	// FilterName is the exact internal filter the engine resolved and used.
+	FilterName string
+	Size       int64
+	// Duration is the end-to-end wall time; LoadDuration / ExportDuration
+	// record the load and export stages for benchmarking (FR-06).
+	Duration       time.Duration
+	LoadDuration   time.Duration
+	ExportDuration time.Duration
+	// OutputValidated reports whether the static signature table checked the
+	// output. Unregistered formats degrade to exists+non-empty and are
+	// reported as false (A10).
+	OutputValidated    bool
 	WorkerID           string
 	LibreOfficeVersion VersionInfo
 
@@ -66,21 +88,23 @@ func toConverterRequest(req *Request) (engine.Request, error) {
 		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("nil request"))
 	}
 
-	if req.InputPath == "" {
-		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("InputPath is required"))
+	if (req.InputPath == "") == (req.SourceReader == nil) {
+		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("exactly one of InputPath or SourceReader is required"))
 	}
 
-	if req.OutputPath == "" {
-		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("OutputPath is required"))
+	if (req.OutputPath == "") == (req.DestinationWriter == nil) {
+		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("exactly one of OutputPath or DestinationWriter is required"))
 	}
 
 	out := engine.Request{
-		Source:           req.InputPath,
-		Destination:      req.OutputPath,
-		Format:           req.OutputFormat,
-		AutoDetectFilter: true,
-		FilterData:       req.FilterData,
-		LoadOptions:      req.LoadOptions,
+		Source:            req.InputPath,
+		SourceReader:      req.SourceReader,
+		Destination:       req.OutputPath,
+		DestinationWriter: req.DestinationWriter,
+		Format:            req.OutputFormat,
+		AutoDetectFilter:  true,
+		FilterData:        req.FilterData,
+		LoadOptions:       req.LoadOptions,
 	}
 
 	for key, value := range req.Options {

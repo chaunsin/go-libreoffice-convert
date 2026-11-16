@@ -10,14 +10,15 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
+	loconvert "github.com/chaunsin/go-libreoffice-convert"
 )
 
 // scenePasswords demonstrates a batch where every encrypted file has its own
 // password. Arguments are pairs: FILE PASSWORD [FILE PASSWORD ...]; use ""
-// as the password for an unencrypted file. LibreOffice decrypts each document
-// from that request's MediaDescriptor.Password property — the SDK never sees
-// plaintext documents or key material.
+// as the password for an unencrypted file. Each Request carries the secret in
+// Options["password"]; LibreOffice decrypts the document from its
+// MediaDescriptor.Password property — the SDK never sees plaintext documents
+// or key material, and passwords never appear in logs or error messages.
 func scenePasswords(ctx context.Context, args []string) error {
 	if len(args) < 2 || len(args)%2 != 0 {
 		guide := []string{
@@ -40,12 +41,13 @@ func scenePasswords(ctx context.Context, args []string) error {
 	}
 	defer func() { _ = c.Close() }()
 
-	requests := make([]engine.Request, 0, len(args)/2)
+	requests := make([]*loconvert.Request, 0, len(args)/2)
 	for i := 0; i < len(args); i += 2 {
 		src, password := args[i], args[i+1]
-		requests = append(requests, engine.Request{
-			Source: src, Destination: filepath.Join(dir, fmt.Sprintf("password-%d.pdf", i/2)),
-			Format: "pdf", AutoDetectFilter: true, ReadOnly: true, Password: password,
+		requests = append(requests, &loconvert.Request{
+			InputPath: src, OutputPath: filepath.Join(dir, fmt.Sprintf("password-%d.pdf", i/2)),
+			OutputFormat: "pdf",
+			Options:      map[string]any{"readOnly": true, "password": password},
 		})
 	}
 

@@ -5,9 +5,12 @@ package standalone
 
 import (
 	"context"
+	"log/slog"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -67,6 +70,7 @@ func TestSuperviseRestartsExitedProcess(t *testing.T) {
 
 func TestSuperviseHonorsRestartLimit(t *testing.T) {
 	exe := buildFakeLO(t)
+	records := make(chan slog.Record, 16)
 
 	r, err := New(Config{
 		Executable:      exe,
@@ -76,6 +80,7 @@ func TestSuperviseHonorsRestartLimit(t *testing.T) {
 		ShutdownTimeout: 2 * time.Second,
 		RestartLimit:    1,
 		RestartBackoff:  20 * time.Millisecond,
+		Logger:          slog.New(recordHandler{records: records}),
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -121,6 +126,145 @@ func TestSuperviseHonorsRestartLimit(t *testing.T) {
 
 	if restarts != 1 {
 		t.Errorf("restarts = %d, want exactly 1 (the limit)", restarts)
+	}
+
+	rec := waitErrorLog(t, records, "restart limit")
+	assertAttr(t, &rec, "restarts")
+}
+
+func TestSuperviseLogsRestartStartFailure(t *testing.T) {
+	exe := buildFakeLO(t)
+	records := make(chan slog.Record, 16)
+
+	r, err := New(Config{
+		Executable:      exe,
+		RuntimeDir:      t.TempDir(),
+		WorkerCount:     1,
+		StartupTimeout:  5 * time.Second,
+		ShutdownTimeout: 2 * time.Second,
+		RestartLimit:    2,
+		RestartBackoff:  20 * time.Millisecond,
+		Logger:          slog.New(recordHandler{records: records}),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if startErr := r.Start(context.Background()); startErr != nil {
+		t.Fatalf("Start: %v", startErr)
+	}
+
+	defer func() { _ = r.Close() }()
+
+	first := currentProc(r, r.workers[0])
+
+	// Removing the executable makes the restart's startProcess fail; the
+	// running process keeps its inode, so only the restart is affected.
+	if err := os.Remove(exe); err != nil {
+		t.Fatalf("remove executable: %v", err)
+	}
+
+	killProc(t, first)
+
+	rec := waitErrorLog(t, records, "restart failed")
+	assertAttr(t, &rec, "error")
+	assertAttr(t, &rec, "worker")
+}
+
+func TestSuperviseLogsRestartNotReady(t *testing.T) {
+	exe := buildFakeLO(t)
+	records := make(chan slog.Record, 16)
+
+	r, err := New(Config{
+		Executable:      exe,
+		RuntimeDir:      t.TempDir(),
+		WorkerCount:     1,
+		StartupTimeout:  5 * time.Second,
+		ShutdownTimeout: 2 * time.Second,
+		RestartLimit:    2,
+		RestartBackoff:  20 * time.Millisecond,
+		Logger:          slog.New(recordHandler{records: records}),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if startErr := r.Start(context.Background()); startErr != nil {
+		t.Fatalf("Start: %v", startErr)
+	}
+
+	defer func() { _ = r.Close() }()
+
+	first := currentProc(r, r.workers[0])
+
+	// Replace the executable with a script that exits before listening, so the
+	// restarted process starts but never becomes ready.
+	if err := os.Remove(exe); err != nil {
+		t.Fatalf("remove executable: %v", err)
+	}
+
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil { //nolint:gosec // G306: the stand-in needs the execute bit to be launched.
+		t.Fatalf("write replacement executable: %v", err)
+	}
+
+	killProc(t, first)
+
+	rec := waitErrorLog(t, records, "not ready")
+	assertAttr(t, &rec, "error")
+}
+
+// recordHandler forwards log records to a channel so tests can assert on
+// supervision logging without parsing text output.
+type recordHandler struct {
+	records chan slog.Record
+}
+
+func (h recordHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h recordHandler) Handle(_ context.Context, r slog.Record) error { //nolint:gocritic // hugeParam: the slog.Handler interface mandates slog.Record by value.
+	select {
+	case h.records <- r.Clone():
+	default:
+	}
+	return nil
+}
+
+func (h recordHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h recordHandler) WithGroup(string) slog.Handler { return h }
+
+func waitErrorLog(t *testing.T, records <-chan slog.Record, msg string) slog.Record {
+	t.Helper()
+
+	deadline := time.After(5 * time.Second)
+
+	for {
+		select {
+		case r := <-records:
+			if r.Level == slog.LevelError && strings.Contains(r.Message, msg) {
+				return r
+			}
+		case <-deadline:
+			t.Fatalf("no error log containing %q before deadline", msg)
+		}
+	}
+}
+
+func assertAttr(t *testing.T, r *slog.Record, key string) {
+	t.Helper()
+
+	found := false
+
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == key {
+			found = true
+			return false
+		}
+		return true
+	})
+
+	if !found {
+		t.Errorf("log %q missing attribute %q", r.Message, key)
 	}
 }
 

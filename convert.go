@@ -17,8 +17,10 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 	"github.com/chaunsin/go-libreoffice-convert/internal/runtime"
@@ -33,6 +35,15 @@ type Capabilities = engine.Capabilities
 
 // FilterView is one capability-table record.
 type FilterView = engine.FilterView
+
+// RuntimeInfo describes the connected LibreOffice runtime (FR-14). BuildID
+// and Platform stay empty until a stable remote source is confirmed (M2):
+// client-local installation facts must not be presented as remote truth.
+type RuntimeInfo = engine.RuntimeInfo
+
+// Metrics is the cumulative counter snapshot (AC-030): task counts, staging
+// accounting and live temp-file state. Pure values, no UNO types.
+type Metrics = engine.Metrics
 
 // Converter owns a runtime and the shared conversion engine. Build it with New
 // and release it with Close.
@@ -161,39 +172,57 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []*Request) ([]*R
 
 // ConvertStream consumes requests from in and emits one Result per request in
 // input order, applying backpressure. A failing item carries its error in
-// Result.Err and never interrupts the stream. Canceling ctx stops production;
-// closing in ends the stream. The result channel is closed when production ends.
+// Result.Err and never interrupts the stream; a request rejected by root
+// validation keeps that original error. Canceling ctx stops production and
+// releases the input pump; closing in ends the stream. The result channel is
+// closed when production ends. A closed Converter yields exactly one Result
+// carrying SDK_CLOSED, then closes the channel.
 func (c *Converter) ConvertStream(ctx context.Context, in <-chan *Request) <-chan *Result {
-	out := make(chan *Result)
 	if c.closed.Load() {
+		out := make(chan *Result, 1)
+		out <- &Result{Err: newError(ErrClosed, "stream", "", engine.ErrClosed)}
+
 		close(out)
 
 		return out
 	}
 
+	out := make(chan *Result)
 	creqs := make(chan engine.Request)
+	slots := &streamSlots{}
 
 	go func() {
 		defer close(creqs)
 
-		for req := range in {
-			creq, err := toConverterRequest(req)
-			if err != nil {
-				// An invalid request still occupies its slot so output order
-				// matches input order. Preserve the paths so the failed item's
-				// Result identifies the input; the engine rejects the missing
-				// format/filter and surfaces a per-item Result.Err.
-				creq = engine.Request{}
-				if req != nil {
-					creq.Source = req.InputPath
-					creq.Destination = req.OutputPath
-				}
-			}
-
+		for {
 			select {
-			case creqs <- creq:
 			case <-ctx.Done():
 				return
+			case req, ok := <-in:
+				if !ok {
+					return
+				}
+
+				creq, err := toConverterRequest(req)
+				// Every input slot occupies one engine result so output order
+				// matches input order. Invalid requests still go through the
+				// engine (which rejects the empty format/filter); the slot
+				// queue restores the original validation error below.
+				slots.push(streamSlot{req: req, err: err})
+
+				if err != nil {
+					creq = engine.Request{}
+					if req != nil {
+						creq.Source = req.InputPath
+						creq.Destination = req.OutputPath
+					}
+				}
+
+				select {
+				case creqs <- creq:
+				case <-ctx.Done():
+					return
+				}
 			}
 		}
 	}()
@@ -202,8 +231,15 @@ func (c *Converter) ConvertStream(ctx context.Context, in <-chan *Request) <-cha
 		defer close(out)
 
 		for cres := range c.engine.ConvertStream(ctx, creqs) {
+			slot := slots.pop()
+
+			res := c.mapResult(slot.req, cres)
+			if slot.err != nil {
+				res.Err = slot.err
+			}
+
 			select {
-			case out <- c.mapResult(nil, cres):
+			case out <- res:
 			case <-ctx.Done():
 				return
 			}
@@ -211,6 +247,41 @@ func (c *Converter) ConvertStream(ctx context.Context, in <-chan *Request) <-cha
 	}()
 
 	return out
+}
+
+// streamSlot records one input request and its root validation error so the
+// stream consumer can restore the original error on the matching result.
+type streamSlot struct {
+	req *Request
+	err error
+}
+
+// streamSlots is the FIFO of input slots. The producer pushes before
+// forwarding the request, so the consumer's pop (after the engine result
+// arrives) always sees the matching slot.
+type streamSlots struct {
+	mu    sync.Mutex
+	slots []streamSlot
+}
+
+func (q *streamSlots) push(s streamSlot) {
+	q.mu.Lock()
+	q.slots = append(q.slots, s)
+	q.mu.Unlock()
+}
+
+func (q *streamSlots) pop() streamSlot {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if len(q.slots) == 0 {
+		return streamSlot{}
+	}
+
+	s := q.slots[0]
+	q.slots = q.slots[1:]
+
+	return s
 }
 
 // ConvertIter is the iter.Seq2 form of ConvertStream: it yields (Result, error)
@@ -273,6 +344,36 @@ func (c *Converter) Capabilities(ctx context.Context) (*Capabilities, error) {
 	return caps, nil
 }
 
+// Runtime returns the identity of the connected LibreOffice runtime (FR-14).
+func (c *Converter) Runtime(ctx context.Context) (*RuntimeInfo, error) {
+	if c.closed.Load() {
+		return nil, newError(ErrClosed, "runtime", "", engine.ErrClosed)
+	}
+
+	info, err := c.engine.Runtime(ctx)
+	if err != nil {
+		return nil, mapConverterError(err, "")
+	}
+	return info, nil
+}
+
+// RefreshCapabilities rebuilds every non-removed Worker's capability snapshot
+// from the live runtime (FR-04 explicit trigger; reconnection also refreshes).
+func (c *Converter) RefreshCapabilities(ctx context.Context) error {
+	if c.closed.Load() {
+		return newError(ErrClosed, "capabilities", "", engine.ErrClosed)
+	}
+
+	if err := c.engine.RefreshCapabilities(ctx); err != nil {
+		return mapConverterError(err, "")
+	}
+	return nil
+}
+
+// Metrics returns the cumulative counter snapshot (AC-030). It remains
+// readable after Close so callers can report final resource usage.
+func (c *Converter) Metrics() Metrics { return c.engine.Metrics() }
+
 // Close releases the engine and the runtime. It is idempotent. Standalone
 // stops only the processes it started; Remote closes connections only.
 func (c *Converter) Close() error {
@@ -295,8 +396,12 @@ func (c *Converter) mapResult(req *Request, cres engine.Result) *Result {
 		InputPath:          cres.Source,
 		OutputPath:         cres.Destination,
 		OutputFormat:       cres.Format,
+		FilterName:         cres.FilterName,
 		Size:               cres.Size,
 		Duration:           cres.Duration,
+		LoadDuration:       cres.LoadDuration,
+		ExportDuration:     cres.ExportDuration,
+		OutputValidated:    cres.OutputValidated,
 		WorkerID:           cres.Worker,
 		LibreOfficeVersion: c.version,
 	}
@@ -334,7 +439,102 @@ func (c *Config) validate() error {
 		c.Pool.MaxTasksPerWorker < 0 || c.Pool.MaxWorkerLifetime < 0 || c.Timeout.TaskTimeout < 0 {
 		return newError(ErrInvalidConfig, "config", "", errors.New("worker counts, queue size, recycling thresholds and timeouts must be >= 0"))
 	}
+
+	if err := c.validateTuning(); err != nil {
+		return newError(ErrInvalidConfig, "config", "", err)
+	}
 	return nil
+}
+
+// Engine defaults mirrored for root-side fail-fast validation and limit
+// resolution (internal/engine defaultOptions).
+const (
+	defaultMaxOutputSize    int64         = 512 << 20
+	defaultStreamBufferSize               = 64 << 10
+	defaultMaxBufferSize                  = 8 << 20
+	defaultHealthInterval   time.Duration = 10 * time.Second
+	defaultHealthTimeout    time.Duration = 5 * time.Second
+	defaultHealthFailures                 = 3
+)
+
+// validateTuning checks the limits, streaming, health and reconnect fields
+// with the same rules the engine applies, so illegal values fail New with
+// INVALID_CONFIG instead of a misclassified connect error.
+func (c *Config) validateTuning() error {
+	if c.Limits.MaxInputSize < 0 || c.Limits.MaxOutputSize < 0 {
+		return errors.New("size limits must be >= 0")
+	}
+
+	for _, dir := range c.Limits.AllowedDirs {
+		if strings.TrimSpace(dir) == "" {
+			return errors.New("allowed directories must not be empty")
+		}
+	}
+
+	s := c.Stream
+	if s.BufferSize < 0 || s.SpillThreshold < 0 || s.MaxTempFileSize < 0 || s.TempFileQuota < 0 || s.Prefetch < 0 {
+		return errors.New("stream settings must be >= 0")
+	}
+
+	buffer := s.BufferSize
+	if buffer == 0 {
+		buffer = defaultStreamBufferSize
+	}
+
+	if buffer > defaultMaxBufferSize {
+		return fmt.Errorf("stream buffer size must be <= %d bytes", defaultMaxBufferSize)
+	}
+
+	if s.SpillThreshold > 0 && s.SpillThreshold < int64(buffer) {
+		return errors.New("spill threshold must be >= stream buffer size")
+	}
+
+	if s.Prefetch > c.maxWorkers() {
+		return fmt.Errorf("stream prefetch must be between 1 and %d", c.maxWorkers())
+	}
+
+	if c.Health.Interval < 0 || c.Health.Timeout < 0 || c.Health.Failures < 0 {
+		return errors.New("health check tuning must be >= 0")
+	}
+
+	p := c.Reconnect
+	if p != (ReconnectPolicy{}) {
+		if p.MaxAttempts < 1 {
+			return errors.New("reconnect attempts must be >= 1")
+		}
+
+		if p.InitialInterval <= 0 {
+			return errors.New("reconnect initial interval must be positive")
+		}
+
+		if p.BackoffFactor < 1 {
+			return errors.New("reconnect backoff factor must be >= 1")
+		}
+
+		if p.MaxInterval < p.InitialInterval {
+			return errors.New("reconnect max interval must be >= initial interval")
+		}
+
+		if p.TotalWindow <= 0 {
+			return errors.New("reconnect total window must be positive")
+		}
+	}
+
+	return nil
+}
+
+// maxWorkers resolves the effective concurrency cap the same way the engine
+// does: MaxWorkers when set, otherwise one worker per endpoint.
+func (c *Config) maxWorkers() int {
+	if c.Pool.MaxWorkers > 0 {
+		return c.Pool.MaxWorkers
+	}
+
+	n := c.Standalone.WorkerCount
+	if c.Mode == ModeRemote {
+		n = len(c.Remote.Endpoints)
+	}
+	return max(n, 1)
 }
 
 func buildRuntime(cfg *Config) (runtime.Runtime, error) {
@@ -350,19 +550,19 @@ func buildRuntime(cfg *Config) (runtime.Runtime, error) {
 			ShutdownTimeout: s.ShutdownTimeout,
 			RestartLimit:    s.RestartLimit,
 			RestartBackoff:  s.RestartBackoff,
+			Logger:          cfg.logger,
 		})
 	case ModeRemote:
 		r := cfg.Remote
 
 		endpoints := make([]remote.Endpoint, 0, len(r.Endpoints))
 		for _, ep := range r.Endpoints {
-			endpoints = append(endpoints, remote.Endpoint{ID: ep.ID, Network: ep.Network, Address: ep.Address})
+			endpoints = append(endpoints, remote.Endpoint{ID: ep.ID, Address: ep.Address})
 		}
 		return remote.New(remote.Config{
-			Endpoints:      endpoints,
-			SSH:            r.SSH,
-			Transport:      r.Transport,
-			ConnectTimeout: r.ConnectTimeout,
+			Endpoints: endpoints,
+			SSH:       r.SSH,
+			Transport: r.Transport,
 		})
 	default:
 		return nil, fmt.Errorf("loconvert: unknown mode %d", cfg.Mode)
@@ -398,6 +598,65 @@ func buildEngine(cfg *Config, rt runtime.Runtime) (*engine.Converter, error) {
 
 	if cfg.Timeout.TaskTimeout > 0 {
 		opts = append(opts, engine.WithWorkerTimeout(cfg.Timeout.TaskTimeout))
+	}
+
+	limits := cfg.Limits
+	if !cfg.limitsSet && limits.MaxOutputSize == 0 {
+		limits.MaxOutputSize = defaultMaxOutputSize
+	}
+
+	opts = append(opts, engine.WithLimits(limits.MaxInputSize, limits.MaxOutputSize, limits.AllowedDirs...))
+
+	s := cfg.Stream
+	if s.BufferSize > 0 {
+		opts = append(opts, engine.WithStreamBufferSize(s.BufferSize))
+	}
+
+	if s.SpillThreshold > 0 {
+		opts = append(opts, engine.WithSpillThreshold(s.SpillThreshold))
+	}
+
+	if s.MaxTempFileSize > 0 {
+		opts = append(opts, engine.WithMaxTempFileSize(s.MaxTempFileSize))
+	}
+
+	if s.TempFileQuota > 0 {
+		opts = append(opts, engine.WithTempFileQuota(s.TempFileQuota))
+	}
+
+	if s.Prefetch > 0 {
+		opts = append(opts, engine.WithStreamPrefetch(s.Prefetch))
+	}
+
+	if s.TempDir != "" {
+		opts = append(opts, engine.WithTempDir(s.TempDir))
+	}
+
+	if h := cfg.Health; h != (HealthConfig{}) {
+		interval, timeout, failures := h.Interval, h.Timeout, h.Failures
+		if interval == 0 {
+			interval = defaultHealthInterval
+		}
+
+		if timeout == 0 {
+			timeout = defaultHealthTimeout
+		}
+
+		if failures == 0 {
+			failures = defaultHealthFailures
+		}
+
+		opts = append(opts, engine.WithHealthCheck(interval, timeout, failures))
+	}
+
+	if p := cfg.Reconnect; p != (ReconnectPolicy{}) {
+		opts = append(opts, engine.WithReconnectPolicy(worker.ReconnectPolicy{
+			MaxAttempts:     p.MaxAttempts,
+			InitialInterval: p.InitialInterval,
+			BackoffFactor:   p.BackoffFactor,
+			MaxInterval:     p.MaxInterval,
+			TotalWindow:     p.TotalWindow,
+		}))
 	}
 
 	return engine.New(opts...)

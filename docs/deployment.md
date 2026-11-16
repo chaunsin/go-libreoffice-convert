@@ -1,10 +1,20 @@
 # 部署契约
 
-> 对应 PRD §5.2/§5.5、D2/D3、FR-12、AGENTS.md H3。本文是运营侧的必读约束，不是可选建议。
+> 对应 PRD §5.2/§5.5、FR-12、AGENTS.md H3；进程管理口径按 D14 修订（design.md §6/§7，见 [决策记录](decisions-and-open-questions.md) D14）。本文是运营侧的必读约束，不是可选建议。
 
-## 1. Runtime 由部署侧启动（H3 / D2）
+## 1. Runtime 启动责任（D14 修订 H3 / D2）
 
-SDK 与 CLI **从不启动 `soffice`**（`scripts/check-purego.sh` 会检查非测试生产代码无 `os/exec`）。LibreOffice 必须是同主机上已运行的 headless 实例，并监听 loopback URP 端口：
+按运行模式划分，**不再是「SDK 从不启动 soffice」的一刀切口径**：
+
+| 模式 | 谁启动 LO | 说明 |
+| --- | --- | --- |
+| SDK `ModeStandalone` | **SDK 自行发现/启动/管理** | 仅 loopback endpoint、仅自有进程：独立 Profile、进程组隔离，优雅关闭 SIGTERM→超时升级 SIGKILL 按进程组回收（`kill(-pgid)`），意外退出按 `RestartLimit`/`RestartBackoff` 重启 |
+| SDK `ModeRemote` | **部署侧** | SDK 经 SSH 隧道（或显式自定义 Transport）连接单独部署的 LO，只重连、不启动/不杀远程进程 |
+| CLI `lo-convert` | **部署侧** | CLI 当前为 remote-TCP-only（FR-11）：只连接已运行的 headless 实例，从不启动 LO |
+
+`scripts/check-purego.sh` 检查**转换路径**无 `os/exec`/语言桥（Standalone 运行时 `internal/runtime/standalone` 与进程发现/信号 `internal/platform` 是唯一例外），并禁止任何生产代码 shell out 到 `soffice --convert-to`。
+
+部署侧启动（Remote 模式 / CLI / 手动管理）时，LibreOffice 必须是已运行的 headless 实例并监听 loopback URP 端口：
 
 ```sh
 soffice --headless --norestore --nodefault --nofirststartwizard \
@@ -18,13 +28,13 @@ soffice --headless --norestore --nodefault --nofirststartwizard \
 | `-env:UserInstallation=file://...` | **独立 Profile**：避免与用户桌面实例抢同一个锁、避免组件枚举探针看到无关文档 |
 | `--accept=socket,host=127.0.0.1,port=...;urp;StarOffice.ComponentContext` | URP 只绑 loopback；对外暴露等同于开放远程对象调用，必须配防火墙/网络策略 |
 
-多 Worker：`WithEndpoints([]string{...})` 每 endpoint 一个 Worker；多实例请使用**不同端口 + 不同 Profile**（例如 2002/2003），不要复用同一 Profile。
+多 Worker：Standalone 用 `Config.Standalone.WorkerCount`（每 worker 一个自有进程 + 独立 Profile + loopback 端口）；Remote 用 `Config.Remote.Endpoints` 每 endpoint 一个 Worker。多实例请使用**不同端口 + 不同 Profile**（例如 2002/2003），不要复用同一 Profile。
 
 ## 2. 共享文件系统（D3）
 
-LO 通过 `file://` URL 读写，因此 SDK 进程与 LO 进程必须：
+LO 通过 `file://` URL 读写，因此路径必须对 **LO 进程**可见且一致：
 
-- 位于**同一主机**（或等价的共享文件系统语义），路径双方可见且一致；
+- Standalone：SDK 与 LO 天然同主机；Remote：SDK 经隧道连接远端 LO，源/目标路径与 staging 目录按 **LO 主机**的文件系统解释，跨主机须具备等价的共享文件系统语义；
 - 对源目录有读权限、对目标目录有写权限，导出临时文件与目标**同目录同 FS**（原子替换要求）；
 - 源/目标路径经目录白名单解析后传入（开启白名单时，`..` 穿越与符号链接目录按解析后的绝对路径判定）。
 
@@ -35,39 +45,39 @@ LO 通过 `file://` URL 读写，因此 SDK 进程与 LO 进程必须：
 | 项 | 建议 |
 | --- | --- |
 | `TempDir` | 独占、可写、`0700`；SDK 自建时 `Close` 自动删除。容器场景挂 tmpfs/emptyDir 并保证 SDK 与 LO 都能读 |
-| `TempFileQuota` | **≥ `MaxWorkers × 典型输入大小` 并留余量**；过小会造成 hold-and-wait 背压（可 `ctx` 取消但不自愈） |
-| `MaxTempFileSize` / `MaxInputSize` / `MaxOutputSize` | 按业务上限设置，防止超大输入撑爆磁盘 |
+| `TempFileQuota` | **≥ `MaxWorkers × 典型输入大小` 并留余量**；过小会造成 hold-and-wait 背压（可 `ctx` 取消但不自愈）。**导出临时文件也计入 staging 配额**（导出看门狗按观测增长计费），估算须包含导出增量 |
+| `MaxTempFileSize` / `MaxInputSize` / `MaxOutputSize` | 按业务上限设置，防止超大输入撑爆磁盘。`MaxOutputSize` 默认 **512MiB**（`WithLimits(..., 0, ...)` 显式关闭）；导出看门狗在 LO 写入过程中超限即提前中止导出 |
 | 清理 | 所有任务路径结束即清理；部署侧仍应监控目录残留作为兜底告警 |
 
 ## 4. 健康检查、摘除与恢复（FR-08/FR-09/D2）
 
 - 默认 10s 周期探活、5s 超时、连续 3 次失败触发重连；重连全量重建会话对象链与能力表，并通过「可接受新加载」探针（Desktop 组件计数为 0）才回池。
-- 探针发现**未重启的同一 LO 仍有残留文档**时，Worker 保持摘除、不放行新任务，需**部署系统 kill-restart Runtime**；SDK 不会自行杀进程。
-- 重连次数或总窗口任一耗尽 → `ErrWorkerUnavailable`，等待外部编排恢复；不会无限挂起、不会静默丢弃任务。
-- 超时任务一律摘除、不默认重试（v1.0 无任务级重试）。
+- 探针发现**未重启的同一 LO 仍有残留文档**时，Worker 保持摘除、不放行新任务：**Remote 模式**需部署系统 kill-restart Runtime（SDK 只关连接、不杀远程进程）；**Standalone 模式**由 SDK 管理自有进程（按 `RestartLimit` 重启、进程组回收），重启次数耗尽后该 worker 保持下线并记录结构化日志。
+- 重连次数或总窗口任一耗尽 → 公共错误码 `WORKER_UNHEALTHY`（引擎内部 `WORKER_UNAVAILABLE`），等待外部编排恢复；不会无限挂起、不会静默丢弃任务。
+- 超时任务一律摘除、不默认重试（v1.0 无任务级重试；引擎 `RetryPolicy` 非零值在 `New` 即报 "task retry not implemented in v1.0"，FR-13 延期 v1.1）。
 
 ## 4.1 加密文档与密码（部署侧注意）
 
-- 密码由调用方按请求提供（`Request.Password` / CLI `--password`、`--passwords`、`--password-file`），SDK 只把它作为 UNO `MediaDescriptor.Password` 传给同主机 LO，**解密发生在 LO 进程内**：SDK 不保存、不缓存、不写日志、不生成临时明文文件。
-- 命令行 `--passwords` 会进入 shell history 与进程参数列表（同主机用户可见）；生产环境优先用 `--password-file`（权限 `0600`、用后清理）或由应用从密钥管理系统注入。URP 只绑 loopback，避免密码随网络外泄。
-- 密码错误/缺失返回 `ENCRYPTED_DOCUMENT`，Worker 按 FR-08 保持可复用；若批量中大量任务密码错误，应检查上游密码映射而不是等待健康检查。
+- 密码由调用方按请求提供（SDK `Request.Options["password"]`；CLI `convert --password` / `--password-file`（`-` 读 stdin）/ `LO_PASSWORD` 环境变量，优先级依次递减；`batch --passwords` / `--password-file` 按 FILE 顺序一一对应），SDK 只把它作为 UNO `MediaDescriptor.Password` 传给 LO，**解密发生在 LO 进程内**：SDK 不保存、不缓存、不写日志、不回显到错误消息、不生成临时明文文件。
+- 命令行 `--password` / `--passwords` 会进入 shell history 与进程参数列表（同主机用户可见）；生产环境优先用 `--password-file`（权限 `0600`、用后清理）、`LO_PASSWORD` 或由应用从密钥管理系统注入。URP 只绑 loopback，避免密码随网络外泄。
+- 密码错误/缺失返回公共码 `DOCUMENT_LOAD_FAILED`（引擎内部 `ENCRYPTED_DOCUMENT`），Worker 按 FR-08 保持可复用；若批量中大量任务密码错误，应检查上游密码映射而不是等待健康检查。
 - 无 `InteractionHandler`：不提供交互式密码输入，也不支持运行时回调询问密码；需要动态交互的场景不在 v1.0 范围。
 
 ## 5. 责任划分（PRD §5.2）
 
 | 层 | 负责 |
 | --- | --- |
-| SDK | 目录白名单、输入/输出大小上限、临时目录权限、配额背压、超时与错误分类、`Metrics()` 与结构化日志 |
-| 部署侧 | 启动/重启 Runtime、端口与网络隔离、容器/OS 级内存与 CPU 限制、磁盘容量、字体集、日志采集与告警、外部编排的 kill-restart |
+| SDK | 目录白名单、输入/输出大小上限（含导出看门狗）、临时目录权限、配额背压、超时与错误分类、`Metrics()` 与结构化日志；Standalone 模式另负责自有 LO 进程的启动/重启/回收 |
+| 部署侧 | Remote Runtime 启动/重启、端口与网络隔离、容器/OS 级内存与 CPU 限制、磁盘容量、字体集、日志采集与告警、外部编排的 kill-restart |
 
 LibreOffice 是复杂解析引擎；处理外部上传文档时**必须**配合容器/OS 级资源隔离。流式与 spill 路径同样受白名单、大小上限与配额约束，不得被当作绕过限制的旁路。
 
 ## 6. 可观测性与日志
 
-`WithLogger(*slog.Logger)` 注入，关键字段含 `op` / `source` / `destination` / `filter` / `duration` / `error_code`；记录加载/导出/关闭阶段耗时（也可从 `Result` 的 `LoadDuration`/`ExportDuration` 取）。底层 URP 包不直接打印日志。建议对以下事件设告警：
+`WithLogger(*slog.Logger)` 注入，关键字段含 `op` / `source` / `destination` / `filter` / `duration` / `error_code`；记录加载/导出/关闭阶段耗时（也可从 `Result` 的 `LoadDuration`/`ExportDuration` 取）。Standalone 的进程监管事件（重启失败/次数耗尽）同样走注入的 logger；底层 URP 包不直接打印日志。建议对以下事件设告警（按根包 20 个公共错误码匹配）：
 
-- `WORKER_UNAVAILABLE`、`CONNECTION`、`CLEANUP_FAILED` 持续出现；
-- `Metrics().TempFilesLive` 长期非零、`BackpressureNs` 快速增长；
+- `WORKER_UNHEALTHY`（无可用 Worker / 重连耗尽 / 清理失败）、`UNO_CONNECT_FAILED` / `TRANSPORT_DIAL_FAILED` / `UNO_PROTOCOL_ERROR` 持续出现；
+- `Metrics().TempFilesLive` 长期非零、`BackpressureNs` 快速增长（`Metrics()` 在 `Close` 后仍可读，便于报告最终资源占用）；
 - `Capabilities()` 报错（能力探测失败不降级）或 Runtime 版本偏离矩阵。
 
 ## 7. 升级与兼容
@@ -81,9 +91,9 @@ LibreOffice 是复杂解析引擎；处理外部上传文档时**必须**配合�
 
 | 现象 | 排查 |
 | --- | --- |
-| `New()` 报连接错误 | Runtime 未启动 / 端口不符 / Profile 被占用；检查 `--accept` 与 `WithEndpoint` |
-| 首轮正常、随后 `WORKER_UNAVAILABLE` | LO 崩溃或残留文档；查看探针结论，必要时 kill-restart |
-| `ENCRYPTED_DOCUMENT` | 加密文档且无 `InteractionHandler`，SDK 不提供交互式密码输入 |
-| `IO` 但文件看起来正常 | headless 空引用（损坏/格式不识别）；M4 实测垃圾字节反会被文本回退成功导入 |
-| 任务长期挂起 | 检查 `TempFileQuota` 是否小于工作集、三层超时设置、`ctx` 是否被取消 |
-| `TIMEOUT` 后 Worker 不再接单 | 设计使然：一律摘除，由健康检查仲裁；重连探针要求干净 Runtime |
+| `New()` 报连接错误 | Runtime 未启动 / 端口不符 / Profile 被占用；检查 `--accept` 与 `Config.Remote.Endpoints`（CLI `--endpoint` / `LO_ENDPOINT`） |
+| 首轮正常、随后 `WORKER_UNHEALTHY` | LO 崩溃或残留文档；查看探针结论，Remote 必要时 kill-restart，Standalone 检查重启次数是否耗尽 |
+| `DOCUMENT_LOAD_FAILED`（加密证据） | 加密文档缺/错密码；无 `InteractionHandler`，SDK 不提供交互式密码输入 |
+| `DOCUMENT_LOAD_FAILED` / `DOCUMENT_EXPORT_FAILED` 但文件看起来正常 | headless 空引用（损坏/格式不识别）；M4 实测垃圾字节反会被文本回退成功导入 |
+| 任务长期挂起 | 检查 `TempFileQuota` 是否小于工作集（含导出增量）、三层超时设置、`ctx` 是否被取消 |
+| `CONVERSION_TIMEOUT` 后 Worker 不再接单 | 设计使然：一律摘除，由健康检查仲裁；重连探针要求干净 Runtime |

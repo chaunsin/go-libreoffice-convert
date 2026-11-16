@@ -70,18 +70,33 @@ func (c *Converter) checkWhitelist(path string) error {
 		return nil
 	}
 
-	resolvedPath, err := realPath(path)
+	_, err := c.resolveWhitelisted(path)
+	return err
+}
+
+// resolveWhitelisted resolves path to its canonical form and enforces the
+// whitelist on the resolved path, returning it for the caller to operate on.
+// Filesystem operations use this resolved path rather than the original so a
+// symlink swapped between request validation and the operation cannot redirect
+// the write outside the whitelist (C-L5). With the whitelist off it still
+// resolves, so operations always target a canonical path.
+func (c *Converter) resolveWhitelisted(path string) (string, error) {
+	resolved, err := realPath(path)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidRequest, err)
+		return "", fmt.Errorf("%w: %v", ErrInvalidRequest, err)
+	}
+
+	if len(c.opts.Limits.AllowedDirs) == 0 {
+		return resolved, nil
 	}
 
 	for _, base := range c.allowedDirs {
-		if resolvedPath == base || strings.HasPrefix(resolvedPath, base+string(os.PathSeparator)) {
-			return nil
+		if resolved == base || strings.HasPrefix(resolved, base+string(os.PathSeparator)) {
+			return resolved, nil
 		}
 	}
 
-	return fmt.Errorf("%w: path %q is outside the allowed directories", ErrInvalidRequest, resolvedPath)
+	return "", fmt.Errorf("%w: path %q is outside the allowed directories", ErrInvalidRequest, resolved)
 }
 
 // checkSourcePath validates a path-mode input before any URP call (FR-03 /

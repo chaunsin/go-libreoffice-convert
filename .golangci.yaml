@@ -29,7 +29,7 @@ linters:
     - gocyclo # 圈复杂度
     - godox # 代码TODO、FIXME等注释，有些情况下需要滞后处理，为了保证issues问题为0开启后AI会绕过把关键字修改成别的比如pending等，因此需要关闭
     - gochecknoglobals # 禁止定义全局变量（global variables）。
-    - goheader # 限制文件头Lisense目前存在覆盖其它协议问题暂时注释，可配置忽略指定文件
+    - goheader # 模板已修正为 Apache-2.0 且自身 0 告警；内置 {{ YEAR }} 只返回当年，无法匹配 AGENTS.md 规定的未来年份区间头（如 2026-2027），保留禁用避免次年误报
     - gomodguard # 弃用使用gomodguard_v2版本
     - gosmopolitan
     - lll # 限制单行代码长度
@@ -710,7 +710,7 @@ linters:
       # 默认值：""
       template: |-
         {{ COMPANY }} {{ YEAR }} {{ AUTHOR }}
-        SPDX-License-Identifier: MIT
+        SPDX-License-Identifier: Apache-2.0
         
       # 作为 'template' 指令的替代方案，可以指定包含模板源的文件路径。
       # 如果需要从特定文件加载模板则很有用。

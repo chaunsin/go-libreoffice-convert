@@ -6,6 +6,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -174,6 +175,30 @@ func TestTempSpaceQuota(t *testing.T) {
 		s := newTempSpace("dir", 10)
 		if err := s.reserve(context.Background(), 11); err == nil {
 			t.Fatal("oversized reserve accepted")
+		}
+	})
+
+	t.Run("reserveNow never waits", func(t *testing.T) {
+		s := newTempSpace("dir", 100)
+
+		if !s.reserveNow(60) {
+			t.Fatal("reserveNow rejected a fitting charge")
+		}
+
+		// A charge that does not fit returns false immediately instead of
+		// blocking the export watchdog.
+		if s.reserveNow(50) {
+			t.Fatal("reserveNow accepted an over-quota charge")
+		}
+
+		if got := s.liveBytes(); got != 60 {
+			t.Fatalf("liveBytes = %d, want 60 (failed charge must not stick)", got)
+		}
+
+		s.release(60)
+
+		if !s.reserveNow(50) {
+			t.Fatal("reserveNow rejected after release")
 		}
 	})
 
@@ -354,4 +379,159 @@ func (r *stageFailReader) Read(p []byte) (int, error) {
 	n := copy(p, r.remaining)
 	r.remaining = r.remaining[n:]
 	return n, nil
+}
+
+// blockReader blocks Read until release is closed, then reports EOF, to
+// simulate a hung input stream.
+type blockReader struct{ release chan struct{} }
+
+func (r *blockReader) Read([]byte) (int, error) {
+	<-r.release
+	return 0, io.EOF
+}
+
+// TestStageHungReaderReleasesOnCancel verifies C-L3: a hung SourceReader cannot
+// hold the task past its deadline. stage returns promptly on cancellation and
+// the abandoned copy still releases the staging file and quota once the reader
+// unblocks.
+func TestStageHungReaderReleasesOnCancel(t *testing.T) {
+	dir := t.TempDir()
+	c := &Converter{opts: defaultOptions(), temp: newTempSpace(dir, 1<<20)}
+
+	r := &blockReader{release: make(chan struct{})}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := c.stage(ctx, r)
+		done <- err
+	}()
+
+	waitFor(t, 3*time.Second, "staging started", func() bool {
+		return c.temp.liveFiles() == 1
+	})
+
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("stage did not return promptly on cancel with a hung reader")
+	}
+
+	// Unblock the reader; the abandoned copy must clean up after itself.
+	close(r.release)
+
+	waitFor(t, 3*time.Second, "staging cleanup", func() bool {
+		return c.temp.liveFiles() == 0 && c.temp.liveBytes() == 0
+	})
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read staging dir: %v", err)
+	}
+
+	if len(entries) != 0 {
+		t.Fatalf("staging file survived cancellation: %v", entries)
+	}
+}
+
+// TestExportDestinationTOCTOU verifies C-L5: the export temp is created in the
+// resolved destination directory, and finalize re-resolves and re-checks the
+// whitelist, so swapping a destination symlink after validation cannot land
+// the export outside the allowed directories.
+func TestExportDestinationTOCTOU(t *testing.T) {
+	base := t.TempDir()
+
+	allowed := filepath.Join(base, "allowed")
+	realDir := filepath.Join(allowed, "real")
+	outside := filepath.Join(base, "outside")
+
+	for _, d := range []string{realDir, outside} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	link := filepath.Join(allowed, "link")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	c := &Converter{opts: defaultOptions(), temp: newTempSpace(t.TempDir(), 1<<20)}
+	c.opts.Limits.AllowedDirs = []string{allowed}
+	c.allowedDirs = resolveAllowedDirs(c.opts.Limits.AllowedDirs)
+
+	dest := filepath.Join(link, "out.pdf")
+
+	// At validation time the link resolves inside the whitelist.
+	if err := c.checkWhitelist(dest); err != nil {
+		t.Fatalf("initial whitelist check: %v", err)
+	}
+
+	tmp, err := c.exportTemp(Request{Destination: dest})
+	if err != nil {
+		t.Fatalf("exportTemp: %v", err)
+	}
+
+	// The temp file must live in the resolved directory, not via the symlink.
+	resolvedRealDir, err := filepath.EvalSymlinks(realDir)
+	if err != nil {
+		t.Fatalf("eval real dir: %v", err)
+	}
+
+	if !strings.HasPrefix(tmp, resolvedRealDir+string(os.PathSeparator)) {
+		t.Fatalf("export temp %q is not in the resolved directory %q", tmp, resolvedRealDir)
+	}
+
+	// Swap the symlink to point outside the whitelist after validation.
+	if err = os.Remove(link); err != nil {
+		t.Fatalf("remove link: %v", err)
+	}
+
+	if err = os.Symlink(outside, link); err != nil {
+		t.Fatalf("re-symlink: %v", err)
+	}
+
+	err = c.finalizeOutput(context.Background(), tmp, dest, nil)
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("swapped destination err = %v, want ErrInvalidRequest", err)
+	}
+
+	entries, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatalf("read outside: %v", err)
+	}
+
+	if len(entries) != 0 {
+		t.Fatalf("export landed outside the whitelist: %v", entries)
+	}
+}
+
+// TestResolveWhitelistedOffStillResolves verifies that with the whitelist off
+// the helper still returns a canonical absolute path for operations.
+func TestResolveWhitelistedOffStillResolves(t *testing.T) {
+	c := &Converter{opts: defaultOptions()}
+
+	dir := t.TempDir()
+
+	resolvedDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatalf("eval symlinks: %v", err)
+	}
+
+	got, err := c.resolveWhitelisted(filepath.Join(dir, "out.pdf"))
+	if err != nil {
+		t.Fatalf("resolveWhitelisted: %v", err)
+	}
+
+	if got != filepath.Join(resolvedDir, "out.pdf") {
+		t.Fatalf("resolved = %q, want %q", got, filepath.Join(resolvedDir, "out.pdf"))
+	}
 }

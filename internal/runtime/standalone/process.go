@@ -45,6 +45,8 @@ func startProcess(exe string, port int, dirs workerDirs) (*process, error) {
 	cmd := exec.Command(exe, args...) //nolint:gosec // G204: launching the discovered LibreOffice executable is the Standalone runtime's purpose (design.md §6.4).
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
+	// Own process group so stop can reap the soffice→oosplash→soffice.bin chain.
+	platform.SetProcessGroup(cmd)
 
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
@@ -97,8 +99,10 @@ func waitReady(ctx context.Context, p *process, port int, timeout time.Duration)
 	}
 }
 
-// stop terminates a process the SDK started: graceful signal, wait, then kill
-// (design.md §6.7). It never signals a process it did not start.
+// stop terminates a process the SDK started: graceful signal to the whole
+// process group, wait, then group kill (design.md §6.7). Group-wide signaling
+// reaps grandchildren that would otherwise be orphaned. It never signals a
+// process it did not start.
 func (p *process) stop(timeout time.Duration) {
 	_ = platform.GracefulSignal(p.cmd.Process)
 	select {
@@ -107,6 +111,6 @@ func (p *process) stop(timeout time.Duration) {
 	case <-time.After(timeout):
 	}
 
-	_ = p.cmd.Process.Kill()
+	_ = platform.KillGroup(p.cmd.Process)
 	<-p.done
 }

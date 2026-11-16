@@ -22,7 +22,7 @@ func TestNewRemoteDialFailure(t *testing.T) {
 	cfg := Config{
 		Mode: ModeRemote,
 		Remote: RemoteConfig{
-			Endpoints: []Endpoint{{ID: "w1", Network: "tcp", Address: "127.0.0.1:1"}},
+			Endpoints: []Endpoint{{ID: "w1", Address: "127.0.0.1:1"}},
 			Transport: failingTransport{err: errors.New("tunnel down")},
 		},
 	}

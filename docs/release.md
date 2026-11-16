@@ -5,7 +5,7 @@
 ## 1. 版本策略
 
 - 遵循**语义化版本**（SemVer）；Go Module 路径 `github.com/chaunsin/go-libreoffice-convert`（A1），与仓库名一致。
-- **Go Module 不需要单独发布动作**：推送 `vX.Y.Z` tag 后，Go 工具链/模块代理直接按 tag 解析；`go.sum` 为空（零第三方依赖）。
+- **Go Module 不需要单独发布动作**：推送 `vX.Y.Z` tag 后，Go 工具链/模块代理直接按 tag 解析。唯一直接第三方依赖为 `golang.org/x/crypto`（SSH transport，D14 修订 A5；纯 Go、无 cgo），间接依赖 `golang.org/x/sys`；`go.sum` 非空，`scripts/check-purego.sh` 按构建包图校验依赖白名单。
 - **CLI 与 SDK 同仓库同 tag 发布**（A15）：`release.yml` 在 tag 推送时构建多平台 CLI 二进制并创建 GitHub Release。
 - CLI 源码内 `version` / `buildTime` / `commitHash` 均为 `var`（默认 `0.1.0` / `unknown` / `unknown`），release 构建用 `-ldflags "-X main.version=$TAG -X main.buildTime=<UTC RFC3339> -X main.commitHash=<git rev-parse HEAD>"` 注入，避免手工同步。本地等价入口：`make build-cli`（`VERSION=... make build-cli` 可指定版本）。`lo-convert --version` 或 `version` 子命令可查看三项构建信息。
 

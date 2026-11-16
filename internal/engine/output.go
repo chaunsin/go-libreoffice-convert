@@ -4,11 +4,13 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"runtime"
+	"time"
 )
 
 // zipMagic is the leading signature of OOXML and ODF containers.
@@ -77,17 +79,100 @@ func (c *Converter) validateOutput(path, format string) (int64, bool, error) {
 	return info.Size(), true, nil
 }
 
+// exportWatchInterval bounds how far a remote export may overshoot the cap
+// between two Stat polls. storeToURL writes through LibreOffice, so the SDK
+// cannot intercept the byte stream and must poll the file and cancel instead.
+const exportWatchInterval = 100 * time.Millisecond
+
+// exportWatchResult is the watchdog outcome. err is non-nil when the watchdog
+// aborted the export; held is the byte count charged to the staging quota that
+// the caller must release when the export temp file's lifecycle ends.
+type exportWatchResult struct {
+	err  error
+	held int64
+}
+
+// watchExport polls the export temp file while LibreOffice writes it remotely.
+// It enforces MaxOutputSize and charges observed growth against the staging
+// quota; either violation cancels the export context so storeToURL aborts
+// early instead of filling the disk. The returned channel receives exactly one
+// result once ctx is done or a violation fired.
+func (c *Converter) watchExport(ctx context.Context, cancel context.CancelFunc, path string) <-chan exportWatchResult {
+	done := make(chan exportWatchResult, 1)
+
+	go func() {
+		var held int64
+
+		limit := c.opts.Limits.MaxOutputSize
+		ticker := time.NewTicker(exportWatchInterval)
+
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				done <- exportWatchResult{held: held}
+				return
+			case <-ticker.C:
+			}
+
+			info, err := os.Stat(path)
+			if err != nil {
+				// LibreOffice may not have created the file yet.
+				continue
+			}
+
+			size := info.Size()
+			if limit > 0 && size > limit {
+				cancel()
+
+				done <- exportWatchResult{
+					err:  fmt.Errorf("%w: output exceeds %d bytes", ErrOutputInvalid, limit),
+					held: held,
+				}
+
+				return
+			}
+
+			// Overwrite=true lets LibreOffice truncate and rewrite the file;
+			// held only grows so a shrink never undercharges the quota.
+			if size > held {
+				if !c.temp.reserveNow(size - held) {
+					cancel()
+
+					done <- exportWatchResult{
+						err:  fmt.Errorf("%w: export temp needs %d bytes, staging quota is %d", ErrIO, size, c.temp.quota),
+						held: held,
+					}
+
+					return
+				}
+
+				held = size
+			}
+		}
+	}()
+
+	return done
+}
+
 // finalizeOutput moves the validated export to its final place: an atomic
 // rename onto the destination path, or a streamed copy into
-// DestinationWriter.
-func (c *Converter) finalizeOutput(tmp, destination string, writer io.Writer) error {
+// DestinationWriter. The destination is re-resolved and re-checked here so a
+// symlink swapped after validation cannot redirect the rename (C-L5).
+func (c *Converter) finalizeOutput(ctx context.Context, tmp, destination string, writer io.Writer) error {
 	if writer != nil {
-		_, err := copyFile(writer, tmp, c.opts.StreamBufferSize)
+		_, err := copyFile(ctx, writer, tmp, c.opts.StreamBufferSize)
 		return err
 	}
 
-	if err := replaceFile(tmp, destination); err != nil {
-		return fmt.Errorf("converter: replace %q: %w", destination, err)
+	dest, err := c.resolveWhitelisted(destination)
+	if err != nil {
+		return err
+	}
+
+	if err := replaceFile(tmp, dest); err != nil {
+		return fmt.Errorf("converter: replace %q: %w", dest, err)
 	}
 	return nil
 }
@@ -107,17 +192,35 @@ func replaceFile(tmp, dst string) error {
 	return err
 }
 
-// copyFile streams a file into w in StreamBufferSize chunks.
-func copyFile(w io.Writer, path string, bufSize int) (int64, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0, fmt.Errorf("converter: open %q: %w", path, err)
-	}
-	defer func() { _ = f.Close() }()
+// copyFile streams a file into w in StreamBufferSize chunks. A hung writer
+// cannot hold the task past its deadline (runIO); ctxWriter also stops the
+// copy at the next chunk boundary once ctx is done.
+func copyFile(ctx context.Context, w io.Writer, path string, bufSize int) (int64, error) {
+	return runIO(ctx, func() (int64, error) {
+		f, err := os.Open(path) //nolint:gosec // path is the converter-owned export temp file.
+		if err != nil {
+			return 0, fmt.Errorf("converter: open %q: %w", path, err)
+		}
+		defer func() { _ = f.Close() }()
 
-	n, err := io.CopyBuffer(w, f, make([]byte, bufSize))
-	if err != nil {
-		return n, fmt.Errorf("converter: copy export to writer: %w", err)
+		n, err := io.CopyBuffer(ctxWriter{ctx: ctx, w: w}, f, make([]byte, bufSize))
+		if err != nil {
+			return n, fmt.Errorf("converter: copy export to writer: %w", err)
+		}
+		return n, nil
+	})
+}
+
+// ctxWriter rejects writes once ctx is done, so an abandoned copy stops at the
+// next chunk instead of writing the whole export after the deadline.
+type ctxWriter struct {
+	ctx context.Context //nolint:containedctx // short-lived per-copy wrapper carrying the deadline, not a stored dependency.
+	w   io.Writer
+}
+
+func (cw ctxWriter) Write(p []byte) (int, error) {
+	if err := cw.ctx.Err(); err != nil {
+		return 0, err
 	}
-	return n, nil
+	return cw.w.Write(p)
 }

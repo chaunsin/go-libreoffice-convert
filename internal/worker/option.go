@@ -13,11 +13,13 @@ import (
 	"time"
 )
 
-// ReconnectPolicy configures FR-09 reconnection. Zero values are replaced by
-// DefaultReconnectPolicy.
+// ReconnectPolicy configures FR-09 reconnection. Defaults come from
+// DefaultReconnectPolicy; WithReconnectPolicy replaces the whole policy, so
+// every field must be set explicitly.
 type ReconnectPolicy struct {
 	// MaxAttempts is the number of dial attempts after the initial failure;
-	// the first connection is not a retry (A7).
+	// the first connection is not a retry (A7). Must be >= 1: zero would remove
+	// the worker on its first failure without any retry.
 	MaxAttempts int
 	// InitialInterval is the wait before the first retry.
 	InitialInterval time.Duration
@@ -94,8 +96,8 @@ func (c *Config) validate() error {
 	}
 
 	p := c.ReconnectPolicy
-	if p.MaxAttempts < 0 {
-		return errors.New("pool: reconnect attempts must be >= 0")
+	if p.MaxAttempts < 1 {
+		return errors.New("pool: reconnect attempts must be >= 1")
 	}
 
 	if p.InitialInterval <= 0 {

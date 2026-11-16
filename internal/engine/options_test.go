@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,7 +86,7 @@ func TestOptionsValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("retry policy shape", func(t *testing.T) {
+	t.Run("retry policy fail-fast", func(t *testing.T) {
 		o := optsFor(1)
 
 		o.Retry.MaxAttempts = -1
@@ -93,11 +94,25 @@ func TestOptionsValidation(t *testing.T) {
 			t.Fatal("negative retry attempts accepted")
 		}
 
-		o = optsFor(1)
+		// Any non-zero policy is rejected: v1.0 does not implement task retries.
+		for _, p := range []RetryPolicy{
+			{MaxAttempts: 2},
+			{RetryableCodes: []Code{CodeIO}},
+			{MaxAttempts: 1, RetryableCodes: []Code{CodeTimeout}},
+		} {
+			o = optsFor(1)
+			o.Retry = p
 
-		o.Retry = RetryPolicy{MaxAttempts: 2, RetryableCodes: []Code{"BOGUS"}}
-		if err := o.validate(1); err == nil {
-			t.Fatal("unknown retry code accepted")
+			err := o.validate(1)
+			if err == nil || !strings.Contains(err.Error(), "task retry not implemented in v1.0") {
+				t.Fatalf("non-zero Retry %+v err = %v, want not-implemented", p, err)
+			}
+		}
+
+		// The zero value stays accepted (a no-op).
+		o = optsFor(1)
+		if err := o.validate(1); err != nil {
+			t.Fatalf("zero Retry rejected: %v", err)
 		}
 	})
 
@@ -274,12 +289,12 @@ func TestDefaultOptionsAreDocumentedValues(t *testing.T) {
 		t.Errorf("temp quota = %d", o.TempFileQuota)
 	}
 
-	if o.Logger != slog.Default() {
-		t.Error("default logger must be slog.Default()")
+	if o.Limits.MaxOutputSize != defaultMaxOutputSize {
+		t.Errorf("default max output size = %d, want %d", o.Limits.MaxOutputSize, defaultMaxOutputSize)
 	}
 
-	if !knownCode(CodeInternal) || knownCode("NOPE") {
-		t.Error("knownCode misbehaves")
+	if o.Logger != slog.Default() {
+		t.Error("default logger must be slog.Default()")
 	}
 }
 

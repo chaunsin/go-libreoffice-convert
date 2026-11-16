@@ -30,9 +30,11 @@ type Endpoint struct {
 
 // Config mirrors the public loconvert.RemoteConfig (design.md §8.5).
 type Config struct {
-	Endpoints      []Endpoint
-	SSH            transport.SSHConfig
-	Transport      transport.Transport
+	Endpoints []Endpoint
+	SSH       transport.SSHConfig
+	Transport transport.Transport
+	// ConnectTimeout is kept for config symmetry but not consulted: the worker
+	// pool bounds every dial (initial and reconnect) with its DialTimeout.
 	ConnectTimeout time.Duration
 }
 

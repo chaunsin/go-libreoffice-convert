@@ -534,3 +534,16 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 | FR-20 | P0 | AC-028、AC-029、AC-030。 | US-007 | M3 / M4 |
 
 > 追踪矩阵用于评审与变更影响分析；AC 编号的完整语义见 §B 表，里程碑门槛见主文档 §6。
+
+### C.1 实现状态补记（2026-11-16，代码审查修复轮）
+
+> PRD 正文保留为决策时基线（D15）；本补记只登记根公共 API 的实现状态，不改写需求语义。决策依据见 `docs/decisions-and-open-questions.md` D16~D18 与 §6.11。
+
+| 项 | 状态 |
+| --- | --- |
+| FR-12 / AC-018（安全基线） | **根公共 API 已满足**：`WithLimits`（目录白名单 + 输入/输出大小上限，`MaxOutputSize` 默认 512MiB、0 显式关闭）、`WithTaskTimeout` 三层超时、staging 0700/配额背压均可从根包配置并由引擎执行；白名单在文件操作前再解析规范路径（防 TOCTOU），导出看门狗超限提前中止 |
+| FR-14（Runtime/Capabilities 对外） | **根公共 API 已满足**：`Runtime(ctx)` / `Capabilities(ctx)` / `RefreshCapabilities(ctx)`；`BuildID`/`Platform` 恒空（D18，无稳定远端来源，PRD H8） |
+| FR-20（数据通道与配置） | **根公共 API 已满足**：`WithStreamBufferSize`/`WithSpillThreshold`/`WithMaxTempFileSize`/`WithTempFileQuota`/`WithStreamPrefetch`/`WithTempDir`；`Request.SourceReader`/`DestinationWriter` 字节流 IO（与路径互斥） |
+| AC-030（Metrics 可观测） | **根公共 API 已满足**：`Converter.Metrics()` 返回纯值 `loconvert.Metrics`，`Close` 后仍可读 |
+| FR-13（任务级重试） | **保持 v1.1 延期**：引擎 `RetryPolicy` fail-fast——非零值在 `New` 报 "task retry not implemented in v1.0"，不静默忽略；根 Config 不暴露重试字段。AC-026「未启用任务级重试」由该行为满足 |
+| design §19 RSS/`MaxMemoryBytes` | **延期未实现**（D16）：回收仅次数/生命周期两阈值（`PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime`） |

@@ -9,6 +9,7 @@ package standalone
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -31,6 +32,9 @@ type Config struct {
 	ShutdownTimeout time.Duration
 	RestartLimit    int
 	RestartBackoff  time.Duration
+	// Logger receives supervision events (restart failures, limit exhaustion);
+	// nil means slog.Default().
+	Logger *slog.Logger
 }
 
 // Runtime starts and owns one LibreOffice process per worker.
@@ -78,6 +82,10 @@ func New(cfg Config) (*Runtime, error) {
 		cfg.RestartBackoff = time.Second
 	}
 
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+
 	exe, err := platform.DiscoverExecutable(cfg.Executable)
 	if err != nil {
 		return nil, err
@@ -94,6 +102,10 @@ func New(cfg Config) (*Runtime, error) {
 
 	if mkErr := os.MkdirAll(base, 0o700); mkErr != nil {
 		return nil, fmt.Errorf("standalone: runtime dir: %w", mkErr)
+	}
+
+	if secErr := secureBaseDir(base); secErr != nil {
+		return nil, fmt.Errorf("standalone: runtime dir: %w", secErr)
 	}
 
 	sessionDir, err := os.MkdirTemp(base, "session-")
@@ -197,4 +209,21 @@ func (r *Runtime) Close() error {
 	}
 
 	return nil
+}
+
+// secureBaseDir forces 0700 on the base dir. MkdirAll leaves pre-existing
+// permissions untouched, so a world-readable base left on a shared /tmp would
+// expose profiles and logs to other users; a base owned by someone else fails
+// the chmod and aborts New instead of running in an unsafe directory.
+func secureBaseDir(base string) error {
+	info, err := os.Stat(base)
+	if err != nil {
+		return err
+	}
+
+	if info.Mode().Perm() == 0o700 {
+		return nil
+	}
+
+	return os.Chmod(base, 0o700) //nolint:gosec // G302: directories need the execute bit; 0700 is the private-dir contract (design.md §6.3).
 }

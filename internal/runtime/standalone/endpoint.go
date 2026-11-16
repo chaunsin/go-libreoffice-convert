@@ -8,8 +8,11 @@ import (
 	"net"
 )
 
-// allocPort reserves a free loopback port. A port race is recovered by the
-// engine's UNO-handshake verification, not by port probing alone
+// allocPort reserves a free loopback port. The listener must be closed before
+// soffice can bind the port, leaving a TOCTOU window in which a local process
+// could seize the port and impersonate LibreOffice. Handing the live listener
+// to soffice is impossible (it binds its own socket), so this is an accepted
+// risk on shared hosts; the UNO handshake only filters non-URP impostors
 // (design.md §6.6).
 func allocPort() (int, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")

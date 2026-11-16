@@ -82,6 +82,23 @@ func SequenceOf(elem *Type) *Type {
 	return &Type{Class: ClassSequence, Name: "[]" + elem.Name, Elem: elem}
 }
 
+// Bounds for wire-driven type resolution. The peer controls the names passed
+// to Lookup, so derivation must stay bounded in depth, input size and registry
+// growth; Register is only called with trusted local types and stays uncapped.
+const (
+	// maxSequenceDepth bounds derivation because conversion-path UNO types nest
+	// at most two or three levels (e.g. sequence<sequence<PropertyValue>>);
+	// 8 leaves ample headroom while one hostile name derives only a handful of
+	// entries.
+	maxSequenceDepth = 8
+	// maxTypeNameLen rejects hostile padding: canonical UNO names are
+	// dot-separated identifiers a few hundred bytes long at most.
+	maxTypeNameLen = 4096
+	// maxRegistryEntries caps wire-driven growth; the SDK itself registers well
+	// under 100 types.
+	maxRegistryEntries = 4096
+)
+
 // Registry resolves UNO type names to descriptions. Decoding a compound type
 // requires its description; unknown names are an error rather than a guess
 // (PRD H8: never invent fields the runtime has not confirmed).
@@ -123,25 +140,59 @@ func (r *Registry) Register(t *Type) {
 // Lookup resolves a canonical UNO type name. Sequence names are derived from
 // their component type; every other name must have been registered.
 func (r *Registry) Lookup(name string) (*Type, error) {
+	if len(name) > maxTypeNameLen {
+		return nil, fmt.Errorf("urp: type name of %d bytes exceeds limit %d", len(name), maxTypeNameLen)
+	}
+
 	if t, ok := r.types[name]; ok {
 		return t, nil
 	}
 
-	if strings.HasPrefix(name, "[]") {
-		elem, err := r.Lookup(name[2:])
-		if err != nil {
-			return nil, err
-		}
-		// unmarshal.cxx:170-191 rejects sequences of void or exception.
-		if elem.Class == ClassVoid || elem.Class == ClassException {
-			return nil, fmt.Errorf("urp: sequence of %s is not allowed", elem.Name)
+	if !strings.HasPrefix(name, "[]") {
+		return nil, fmt.Errorf("urp: unknown type %q", name)
+	}
+
+	// Strip "[]" prefixes iteratively: recursion would let a hostile name
+	// overflow the stack, and deriving each level on the way back up copies
+	// the growing name quadratically.
+	elemName := name
+	depth := 0
+
+	var elem *Type
+
+	for {
+		elemName = elemName[2:]
+		depth++
+
+		if depth > maxSequenceDepth {
+			return nil, fmt.Errorf("urp: sequence nesting in %q exceeds %d levels", name, maxSequenceDepth)
 		}
 
-		t := SequenceOf(elem)
-		r.types[name] = t
-		return t, nil
+		if t, ok := r.types[elemName]; ok {
+			elem = t
+			break
+		}
+
+		if !strings.HasPrefix(elemName, "[]") {
+			return nil, fmt.Errorf("urp: unknown type %q", elemName)
+		}
 	}
-	return nil, fmt.Errorf("urp: unknown type %q", name)
+
+	if len(r.types)+depth > maxRegistryEntries {
+		return nil, fmt.Errorf("urp: type registry is full (%d entries)", maxRegistryEntries)
+	}
+
+	t := elem
+	for range depth {
+		// unmarshal.cxx:170-191 rejects sequences of void or exception.
+		if t.Class == ClassVoid || t.Class == ClassException {
+			return nil, fmt.Errorf("urp: sequence of %s is not allowed", t.Name)
+		}
+
+		t = SequenceOf(t)
+		r.types[t.Name] = t
+	}
+	return t, nil
 }
 
 // Types used by the URP protocol property negotiation itself, so a bridge can

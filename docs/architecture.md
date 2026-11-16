@@ -9,7 +9,9 @@ cmd/lo-convert/        CLI：组装根包 loconvert 配置，不含协议逻辑
       │
 loconvert（根包）      公共 SDK：Mode/Config/Request/Result/Error、
       │                Convert/ConvertBatch/ConvertStream/ConvertIter、
-      │                HealthCheck/Version/Capabilities/Close、PDFExportOptions
+      │                HealthCheck/Version/Capabilities/Runtime/
+      │                RefreshCapabilities/Metrics/Close、PDFExportOptions、
+      │                Limits/Stream/Health/Reconnect 调优（With* 选项）
       ├── internal/runtime/{standalone,remote}   进程管理 / 隧道编排
       │         │
       │         └── transport/   TCP / SSH / 自定义，输出 net.Conn（公共包）
@@ -84,19 +86,29 @@ loconvert（根包）      公共 SDK：Mode/Config/Request/Result/Error、
 - 探测失败或返回空集 → 明确报错，不进入降级态（AC-023）。
 - 刷新只在显式 `RefreshCapabilities()` 或重连成功后发生；任务绑定发起时的快照。
 - `Format` 匹配走规范化精确匹配（大小写/前导点/空白），歧义返回 `ErrAmbiguousFilter` 并列出候选；显式 `FilterName` 优先。
-- `RuntimeInfo` 读 `/org.openoffice.Setup/Product` 的 `ooName` / `ooSetupVersionAboutBox`；**BuildID 恒空**（无稳定远程 UNO 来源）。
+- `RuntimeInfo` 读 `/org.openoffice.Setup/Product` 的 `ooName` / `ooSetupVersionAboutBox`；**BuildID 与 Platform 恒空**（无稳定远程 UNO 来源；references 裁剪树不含 officecfg/Setup.xcs，不用客户端本地事实冒充远端真相，PRD H8）。根包 `Runtime(ctx)` 对外暴露该视图（FR-14）。
 
 ## 5. 错误分类（FR-07 / A13）
 
-`engine.Error{Op, Code, Source, Err}` 与 13 个哨兵 1:1（`CodeInternal` 无业务哨兵）；底层 `internal/uno` 哨兵、`internal/urp` 异常、`*net.OpError` / `*os.PathError`、`ctx` 超时按固定优先级映射。用 `errors.Is` 判断，`Error()` 保留完整 cause 链。根包 `loconvert` 将其映射为 20 个字符串 `ErrorCode`（design.md §13）。完整映射表见 [SDK 开发指南](sdk-guide.md#错误码)。
+`engine.Error{Op, Code, Source, Err}` 与 15 个 `Code` / 14 个哨兵 1:1（`CodeInternal` 为仅日志兜底、无业务哨兵）；底层 `internal/uno` 哨兵、`internal/urp` 异常、`*net.OpError` / `*os.PathError`、`ctx` 超时按固定优先级映射。用 `errors.Is` 判断，`Error()` 保留完整 cause 链。根包 `loconvert` 将其映射为 20 个字符串 `ErrorCode`（design.md §13），CLI 也只输出这 20 个公共码。完整映射表见 [SDK 开发指南](sdk-guide.md#错误码)。
 
 ## 6. 关键设计约束
 
 - **H2/H3（D14 修订）**：纯 Go、cgo-free；转换路径从不启动 `soffice`，Standalone Runtime 可管理自有 LO 进程（仅 loopback）；`scripts/check-purego.sh` 检查转换路径无 `os/exec`。
 - **D3/D5**：LO 只接受 `file://` URL，字节流输入必须先 staging；「流式」指调用方数据与结果逐项产出，**不等于 LO 内部零落地**。
 - **A5（D14 修订）**：第三方依赖仅限 `golang.org/x/crypto`（SSH transport），测试只用标准库 `testing`。
-- **FR-15**：`log/slog` 由 `WithLogger` 注入，关键字段含 `op/source/destination/filter/duration/error_code`；底层协议包不直接打印日志。
-- **FR-12**：SDK 提供限制开关，部署侧负责容器/OS 级资源隔离（见 [部署契约](deployment.md)）。
+- **FR-15**：`log/slog` 由 `WithLogger` 注入，关键字段含 `op/source/destination/filter/duration/error_code`；底层协议包不直接打印日志。Standalone 进程监管事件（重启失败/次数耗尽）同样走注入的 logger。
+- **FR-12**：SDK 提供限制开关（根包 `WithLimits`/`StreamConfig` 等），部署侧负责容器/OS 级资源隔离（见 [部署契约](deployment.md)）。
+
+### 6.1 安全加固（代码审查修复落地）
+
+| 层 | 加固点 |
+| --- | --- |
+| `internal/urp` | wire 驱动的类型解析有界（深度 ≤8 / 名长 ≤4096 / 注册表条目 ≤4096）；sequence 解码预分配收紧为 `min(n, 1024)` 随校验增长；写侧缓存事务化（失败消息不留缓存副作用）；pending 表项 TTL 30s；写队列上限 1024（`ErrQueueFull`）；TCP dial 默认 10s。详见 [URP 协议](protocol.md) |
+| `internal/uno` | 远程引用全部 `defer Release`（会话/配置/能力/桌面/加载路径），错误路径不泄漏对象引用 |
+| `internal/worker` | 初始 dial 由 `DialTimeout`（默认 15s）兜底，`context.Background` 也不会无界挂起 |
+| `internal/engine` | staging 拷贝 ctx 感知（每块检查 + `runIO` 期限兜底）；白名单在文件操作前**再解析**规范路径（防 TOCTOU 符号链接替换）；`LoadOptions` 拒绝重复 `Password`/`ReadOnly` 键；导出看门狗超限提前中止并把导出 temp 计入配额；zip 嗅探条目 ≤10000、中央目录 ≤16MiB |
+| `internal/runtime/standalone` | 子进程独立进程组（`Setpgid`），SIGTERM→超时升级 SIGKILL 均按 `kill(-pgid)` 回收整组；RuntimeDir/ProfileDir 基目录强制 `0700`；监管日志走注入 `slog` |
 
 ## 7. 决策索引
 

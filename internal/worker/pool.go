@@ -152,12 +152,12 @@ func New(ctx context.Context, endpoints []string, opts ...Option) (*Pool, error)
 	}
 
 	for _, endpoint := range endpoints {
-		conn, err := cfg.Dial(ctx, endpoint, cfg.Logger)
+		conn, err := p.dialOnce(ctx, endpoint)
 		if err != nil {
 			for _, w := range p.workers {
 				_ = w.Conn().Close()
 			}
-			return nil, fmt.Errorf("pool: dial %s: %w", endpoint, err)
+			return nil, err
 		}
 
 		w := &Worker{endpoint: endpoint, pool: p}
@@ -345,7 +345,8 @@ func (p *Pool) Stats() Stats {
 }
 
 // Close stops the health checker and closes every session. It is idempotent;
-// blocked acquirers wake with ErrClosed.
+// blocked acquirers wake with ErrClosed. Sessions are closed outside p.mu so a
+// slow Close never stalls Acquire/Release/Stats behind the pool lock.
 func (p *Pool) Close() error {
 	var err error
 
@@ -355,17 +356,21 @@ func (p *Pool) Close() error {
 		p.mu.Lock()
 
 		p.closed = true
-		for _, w := range p.workers {
-			w.state.Store(int32(StateRemoved))
 
-			if e := w.Conn().Close(); e != nil {
-				err = e
-			}
+		workers := p.workers
+		for _, w := range workers {
+			w.state.Store(int32(StateRemoved))
 		}
 
 		p.idle = nil
 		p.signalChange()
 		p.mu.Unlock()
+
+		for _, w := range workers {
+			if e := w.Conn().Close(); e != nil {
+				err = e
+			}
+		}
 
 		<-p.healthDone
 	})

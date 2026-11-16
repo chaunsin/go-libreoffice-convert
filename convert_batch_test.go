@@ -6,6 +6,7 @@ package loconvert
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 )
@@ -24,8 +25,18 @@ func TestConvertStreamClosed(t *testing.T) {
 	c.closed.Store(true)
 
 	out := c.ConvertStream(context.Background(), make(chan *Request))
+
+	res, ok := <-out
+	if !ok {
+		t.Fatal("ConvertStream after Close yielded no result, want one SDK_CLOSED result")
+	}
+
+	if !isCode(res.Err, ErrClosed) {
+		t.Fatalf("ConvertStream after Close Err = %v, want SDK_CLOSED", res.Err)
+	}
+
 	if _, ok := <-out; ok {
-		t.Fatal("ConvertStream after Close yielded a result, want a closed channel")
+		t.Fatal("ConvertStream after Close yielded a second result, want a closed channel")
 	}
 }
 
@@ -37,13 +48,13 @@ func TestConvertIterClosed(t *testing.T) {
 	for _, err := range c.ConvertIter(context.Background(), func(yield func(*Request) bool) {}) {
 		count++
 
-		if err != nil {
-			t.Errorf("ConvertIter after Close yielded error %v", err)
+		if !isCode(err, ErrClosed) {
+			t.Errorf("ConvertIter after Close yielded %v, want SDK_CLOSED", err)
 		}
 	}
 
-	if count != 0 {
-		t.Fatalf("ConvertIter after Close yielded %d results, want 0", count)
+	if count != 1 {
+		t.Fatalf("ConvertIter after Close yielded %d results, want 1", count)
 	}
 }
 
@@ -119,5 +130,37 @@ func TestMapResultClassifiesErr(t *testing.T) {
 	})
 	if res.InputPath != "in" || !isCode(res.Err, ErrClosed) {
 		t.Fatalf("mapResult = %+v", res)
+	}
+}
+
+// TestMapResultProjection checks the full engine→public Result projection,
+// including the A10 OutputValidated degradation flag and the FR-06 stage
+// durations.
+func TestMapResultProjection(t *testing.T) {
+	c := &Converter{version: VersionInfo{Major: 26, Minor: 2, Patch: 1}}
+
+	res := c.mapResult(&Request{InputFormat: "docx"}, engine.Result{
+		Source:          "in.docx",
+		Destination:     "out.pdf",
+		Format:          "pdf",
+		FilterName:      "writer_pdf_Export",
+		Size:            42,
+		Duration:        3 * time.Second,
+		LoadDuration:    time.Second,
+		ExportDuration:  2 * time.Second,
+		OutputValidated: true,
+		Worker:          "127.0.0.1:2002",
+	})
+
+	if res.FilterName != "writer_pdf_Export" || !res.OutputValidated {
+		t.Fatalf("filter/validated = %q/%t", res.FilterName, res.OutputValidated)
+	}
+
+	if res.LoadDuration != time.Second || res.ExportDuration != 2*time.Second || res.Duration != 3*time.Second {
+		t.Fatalf("durations = %s/%s/%s", res.LoadDuration, res.ExportDuration, res.Duration)
+	}
+
+	if res.InputFormat != "docx" || res.WorkerID != "127.0.0.1:2002" || res.LibreOfficeVersion.Major != 26 {
+		t.Fatalf("projection = %+v", res)
 	}
 }

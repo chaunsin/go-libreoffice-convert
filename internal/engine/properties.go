@@ -21,6 +21,15 @@ var protectedLoadOptions = map[string]bool{
 	"UpdateDocMode":      true,
 }
 
+// requestLoadOptions are MediaDescriptor keys loadProps already emits from
+// Request fields. Accepting them in LoadOptions would append a second,
+// conflicting PropertyValue for the same key on the wire, so they are rejected
+// and callers directed to the owning Request field (C-L6).
+var requestLoadOptions = map[string]string{
+	"Password": "Request.Password",
+	"ReadOnly": "Request.ReadOnly",
+}
+
 // unoAny maps a Go scalar to the UNO any a filter expects. The Go type selects
 // the UNO type, so callers must match the filter's declaration (e.g. PDF
 // Quality and MaxImageResolution are long; filter/source/pdf/pdfexport.hxx:48-49,
@@ -105,9 +114,10 @@ func filterDataValue(m map[string]any) (urp.Any, error) {
 	return urp.Any{Type: urp.SequenceOf(uno.PropertyValue), Value: items}, nil
 }
 
-// validatePropertyMaps fails fast on unsupported value types and on LoadOptions
-// that would override the engine's security-fixed load properties. It runs before
-// any URP traffic (AC-018).
+// validatePropertyMaps fails fast on unsupported value types, on LoadOptions
+// that would override the engine's security-fixed load properties, and on
+// LoadOptions keys owned by Request fields (Password/ReadOnly) that would
+// duplicate a PropertyValue on the wire. It runs before any URP traffic (AC-018).
 func validatePropertyMaps(req Request) error {
 	for _, m := range []map[string]any{req.FilterData, req.LoadOptions} {
 		for k, v := range m {
@@ -120,6 +130,10 @@ func validatePropertyMaps(req Request) error {
 	for k := range req.LoadOptions {
 		if protectedLoadOptions[k] {
 			return fmt.Errorf("%w: LoadOptions[%q] is fixed by the engine for security", ErrInvalidRequest, k)
+		}
+
+		if field, ok := requestLoadOptions[k]; ok {
+			return fmt.Errorf("%w: LoadOptions[%q] is not allowed; set %s instead", ErrInvalidRequest, k, field)
 		}
 	}
 

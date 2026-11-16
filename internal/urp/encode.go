@@ -45,6 +45,22 @@ func newEncoder() *encoder {
 	}
 }
 
+// encoderSnapshot captures the writer caches at a message boundary so a
+// failed encoding can be rolled back (see writer.writeRequest).
+type encoderSnapshot struct {
+	types *lruCache[string]
+	oids  *lruCache[string]
+	tids  *lruCache[string]
+}
+
+func (e *encoder) snapshot() encoderSnapshot {
+	return encoderSnapshot{types: e.types.clone(), oids: e.oids.clone(), tids: e.tids.clone()}
+}
+
+func (e *encoder) restore(s encoderSnapshot) {
+	e.types, e.oids, e.tids = s.types, s.oids, s.tids
+}
+
 func (e *encoder) write8(v uint8) { e.buf = append(e.buf, v) }
 
 func (e *encoder) write16(v uint16) { e.buf = binary.BigEndian.AppendUint16(e.buf, v) }

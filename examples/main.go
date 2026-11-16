@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command examples demonstrates the go-libreoffice-convert SDK across common
-// scenarios. Except for "standalone", it never starts LibreOffice: point
-// LO_ENDPOINT (or EXAMPLE_ENDPOINT) at an already-running headless URP
-// instance. The "standalone" scene shows the root loconvert API starting and
-// managing its own LibreOffice process.
+// scenarios, using only the public root loconvert API. Except for
+// "standalone", it never starts LibreOffice: point LO_ENDPOINT (or
+// EXAMPLE_ENDPOINT) at an already-running headless URP instance. The
+// "standalone" scene shows the root loconvert API starting and managing its
+// own LibreOffice process.
 //
 //	go run ./examples basic
 //	go run ./examples stream-io
@@ -24,7 +25,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
+	loconvert "github.com/chaunsin/go-libreoffice-convert"
+	"github.com/chaunsin/go-libreoffice-convert/transport"
 )
 
 const defaultEndpoint = "127.0.0.1:2002"
@@ -170,13 +172,23 @@ func taskCtx() (context.Context, context.CancelFunc) {
 }
 
 // newConverter builds a Converter with the shared endpoint; extra options
-// (limits, buffering, health checks) can be layered on top.
-func newConverter(opts ...engine.Option) (*engine.Converter, error) {
-	all := append([]engine.Option{engine.WithEndpoint(endpoint())}, opts...)
+// (limits, buffering, health checks) can be layered on top. Remote mode with
+// an explicit TCPTransport connects to the already-running instance without
+// starting anything; a real deployment would use Remote.SSH instead.
+func newConverter(opts ...loconvert.Option) (*loconvert.Converter, error) {
+	cfg := loconvert.Config{
+		Mode: loconvert.ModeRemote,
+		Remote: loconvert.RemoteConfig{
+			Endpoints: []loconvert.Endpoint{{ID: "example", Address: endpoint()}},
+			Transport: transport.NewTCP(),
+		},
+	}
 
-	c, err := engine.New(all...)
+	all := append([]loconvert.Option{loconvert.WithConfig(cfg)}, opts...)
+
+	c, err := loconvert.New(all...)
 	if err != nil {
-		return nil, fmt.Errorf("engine.New: %w", err)
+		return nil, fmt.Errorf("loconvert.New: %w", err)
 	}
 	return c, nil
 }
@@ -191,13 +203,12 @@ func outputDir() (string, error) {
 	return dir, nil
 }
 
-func baseRequest(src, dst string) engine.Request {
-	return engine.Request{
-		Source:           src,
-		Destination:      dst,
-		Format:           "pdf",
-		AutoDetectFilter: true,
-		ReadOnly:         true,
+func baseRequest(src, dst string) *loconvert.Request {
+	return &loconvert.Request{
+		InputPath:    src,
+		OutputPath:   dst,
+		OutputFormat: "pdf",
+		Options:      map[string]any{"readOnly": true},
 	}
 }
 
@@ -210,7 +221,7 @@ func firstSource(args []string) (string, error) {
 }
 
 // printResult renders the parts of Result most useful when learning the API.
-func printResult(label string, res engine.Result) {
+func printResult(label string, res *loconvert.Result) {
 	_, _ = fmt.Fprintf(os.Stdout, "%s: filter=%s size=%dB validated=%t load=%s export=%s total=%s\n",
 		label, res.FilterName, res.Size, res.OutputValidated,
 		res.LoadDuration.Round(time.Millisecond), res.ExportDuration.Round(time.Millisecond),

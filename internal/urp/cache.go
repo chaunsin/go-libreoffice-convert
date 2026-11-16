@@ -53,6 +53,18 @@ func (c *lruCache[K]) add(key K) (uint16, bool) {
 	return idx, false
 }
 
+// clone copies the cache so a message whose encoding fails can roll back to
+// the exact pre-message state: the peer resolves indices positionally, so
+// state advanced by a message that was never sent would desynchronize it.
+func (c *lruCache[K]) clone() *lruCache[K] {
+	n := newLRUCache[K](c.size)
+	for e := c.order.Front(); e != nil; e = e.Next() {
+		ent := e.Value.(*lruEntry[K]) //nolint:errcheck,forcetypeassert // the list only ever holds *lruEntry[K]
+		n.entries[ent.key] = n.order.PushBack(&lruEntry[K]{key: ent.key, idx: ent.idx})
+	}
+	return n
+}
+
 // indexCache is the reader-side cache: a fixed array addressed by the index the
 // peer sent (binaryurp/source/readerstate.hxx:38-40). The reader never evicts.
 type indexCache[V any] struct {

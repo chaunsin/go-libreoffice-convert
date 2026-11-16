@@ -15,26 +15,30 @@ import (
 	"github.com/chaunsin/go-libreoffice-convert/internal/worker"
 )
 
-// RetryPolicy is the placeholder configuration slot for FR-13 task-level
-// retries. v1.0 does not implement task retries (A8): New validates the
-// policy's shape and then ignores it (AC-026 only verifies that retries stay
-// disabled). The field exists so callers can pass configuration today without
-// changing call signatures when retries land.
+// RetryPolicy is the configuration slot for FR-13 task-level retries. v1.0
+// does not implement task retries (A8): New rejects any non-zero policy with
+// "task retry not implemented in v1.0" (fail-fast) and accepts only the zero
+// value (a no-op). The type exists so call signatures stay stable when retries
+// land in a later version.
 type RetryPolicy struct {
-	// MaxAttempts is the number of task retries per conversion. Must be >= 0.
+	// MaxAttempts is the number of task retries per conversion. Must be >= 0;
+	// any positive value is rejected in v1.0.
 	MaxAttempts int
-	// RetryableCodes lists the error codes a retry may be attempted on. Every
-	// entry must be a known Code.
+	// RetryableCodes lists the error codes a retry may be attempted on. A
+	// non-empty list is rejected in v1.0.
 	RetryableCodes []Code
 }
 
-// Limits are the optional security caps (FR-12 / A11). All size limits treat
-// 0 as unlimited; the directory whitelist is off by default and only applies
-// to path-based Request.Source / Request.Destination.
+// Limits are the optional security caps (FR-12 / A11). MaxInputSize treats 0
+// as unlimited; MaxOutputSize defaults to a conservative cap and 0 disables it
+// explicitly. The directory whitelist is off by default and only applies to
+// path-based Request.Source / Request.Destination.
 type Limits struct {
 	// MaxInputSize caps the input file size in bytes before any URP call.
 	MaxInputSize int64
-	// MaxOutputSize caps the validated export size in bytes.
+	// MaxOutputSize caps the export size in bytes, enforced while LibreOffice
+	// writes the export and again at validation. Defaults to 512MiB; set 0 to
+	// disable the cap explicitly.
 	MaxOutputSize int64
 	// AllowedDirs is the optional path whitelist. Paths are compared after
 	// normalization and symlink resolution.
@@ -68,7 +72,8 @@ type Options struct {
 	// ReconnectPolicy configures FR-09 reconnection. Zero values are replaced
 	// by worker.DefaultReconnectPolicy.
 	ReconnectPolicy worker.ReconnectPolicy
-	// Retry is the FR-13 placeholder; validated but not applied in v1.0.
+	// Retry is the FR-13 slot; v1.0 accepts only the zero value and rejects any
+	// non-zero policy because task retries are not implemented.
 	Retry RetryPolicy
 	// Logger receives structured logs (FR-15). Defaults to slog.Default().
 	Logger *slog.Logger
@@ -168,8 +173,8 @@ func WithReconnectPolicy(p worker.ReconnectPolicy) Option {
 	return func(o *Options) { o.ReconnectPolicy = p }
 }
 
-// WithRetryPolicy sets the FR-13 placeholder slot; v1.0 validates it and
-// never applies task retries (A8).
+// WithRetryPolicy sets the FR-13 slot. v1.0 does not implement task retries
+// (A8): New rejects any non-zero policy, so only the zero value is accepted.
 func WithRetryPolicy(p RetryPolicy) Option {
 	return func(o *Options) { o.Retry = p }
 }
@@ -179,8 +184,9 @@ func WithLogger(log *slog.Logger) Option {
 	return func(o *Options) { o.Logger = log }
 }
 
-// WithLimits sets the security caps (FR-12 / A11). Sizes of 0 mean
-// unlimited; AllowedDirs entries must be non-empty.
+// WithLimits sets the security caps (FR-12 / A11), overriding the defaults.
+// Sizes of 0 mean unlimited — including MaxOutputSize, which otherwise
+// defaults to 512MiB. AllowedDirs entries must be non-empty.
 func WithLimits(maxInput, maxOutput int64, allowedDirs ...string) Option {
 	return func(o *Options) {
 		o.Limits.MaxInputSize = maxInput
@@ -241,6 +247,12 @@ func WithPoolDial(dial func(ctx context.Context, endpoint string, log *slog.Logg
 	return func(o *Options) { o.PoolDial = dial }
 }
 
+// defaultMaxOutputSize bounds a single export so a malicious input amplified
+// by LibreOffice (e.g. a zip bomb) cannot fill the disk. It is deliberately
+// generous (2x the default staging file cap) because exports can legitimately
+// exceed their input; callers needing more raise it via WithLimits.
+const defaultMaxOutputSize int64 = 512 << 20
+
 // defaultOptions returns the documented defaults (A5 / A9 / FR-12).
 func defaultOptions() Options {
 	return Options{
@@ -248,6 +260,7 @@ func defaultOptions() Options {
 		QueueSize:           1024,
 		ReconnectPolicy:     worker.DefaultReconnectPolicy,
 		Logger:              slog.Default(),
+		Limits:              Limits{MaxOutputSize: defaultMaxOutputSize},
 		StreamBufferSize:    64 << 10,
 		MaxBufferSize:       8 << 20,
 		SpillThreshold:      8 << 20,
@@ -319,10 +332,8 @@ func (o *Options) validate(workerCount int) error {
 		return errors.New("converter: retry attempts must be >= 0")
 	}
 
-	for _, code := range o.Retry.RetryableCodes {
-		if !knownCode(code) {
-			return fmt.Errorf("converter: unknown retry code %q", code)
-		}
+	if o.Retry.MaxAttempts > 0 || len(o.Retry.RetryableCodes) > 0 {
+		return errors.New("converter: task retry not implemented in v1.0; leave Retry zero")
 	}
 
 	if o.Limits.MaxInputSize < 0 || o.Limits.MaxOutputSize < 0 {
@@ -373,16 +384,6 @@ func (o *Options) maxWorkers(workerCount int) int {
 		return o.MaxWorkers
 	}
 	return workerCount
-}
-
-func knownCode(c Code) bool {
-	switch c {
-	case CodeClosed, CodeWorkerUnavailable, CodeQueueFull, CodeUnsupportedFormat, CodeFilterNotFound,
-		CodeInvalidRequest, CodeAmbiguousFilter, CodeTimeout, CodeProtocol, CodeConnection,
-		CodeOutputInvalid, CodeIO, CodeEncryptedDocument, CodeCleanupFailed, CodeInternal:
-		return true
-	}
-	return false
 }
 
 // setupTempDir resolves or creates the private staging directory and reports

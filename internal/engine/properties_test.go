@@ -6,6 +6,7 @@ package engine
 import (
 	"errors"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
@@ -152,5 +153,58 @@ func TestValidatePropertyMaps(t *testing.T) {
 
 	if err := validatePropertyMaps(Request{FilterData: map[string]any{"PageRange": "1"}}); err != nil {
 		t.Errorf("valid FilterData err = %v, want nil", err)
+	}
+}
+
+// TestValidatePropertyMapsRequestOwnedKeys covers C-L6: Password/ReadOnly in
+// LoadOptions would duplicate the PropertyValue loadProps emits from the
+// Request fields, so they are rejected with a message naming the owning field.
+func TestValidatePropertyMapsRequestOwnedKeys(t *testing.T) {
+	cases := []struct {
+		key   string
+		value any
+		field string
+	}{
+		{"Password", "secret", "Request.Password"},
+		{"ReadOnly", true, "Request.ReadOnly"},
+	}
+
+	for _, c := range cases {
+		err := validatePropertyMaps(Request{LoadOptions: map[string]any{c.key: c.value}})
+		if !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("LoadOptions[%q] err = %v, want INVALID_REQUEST", c.key, err)
+		}
+
+		if err != nil && !strings.Contains(err.Error(), c.field) {
+			t.Errorf("LoadOptions[%q] err = %v, want it to name %s", c.key, err, c.field)
+		}
+	}
+
+	// A benign key is still accepted; only the request-owned keys are rejected.
+	if err := validatePropertyMaps(Request{LoadOptions: map[string]any{"Zoom": int16(100)}}); err != nil {
+		t.Errorf("benign LoadOptions err = %v, want nil", err)
+	}
+}
+
+// TestLoadPropsRequestFieldsNotDuplicated verifies the Request fields produce
+// exactly one Password and one ReadOnly PropertyValue, so the wire never carries
+// conflicting duplicates once LoadOptions rejects those keys (C-L6).
+func TestLoadPropsRequestFieldsNotDuplicated(t *testing.T) {
+	props, err := loadProps(Request{Password: "secret", ReadOnly: true})
+	if err != nil {
+		t.Fatalf("loadProps: %v", err)
+	}
+
+	counts := map[string]int{}
+	for _, p := range props {
+		counts[propName(t, p)]++
+	}
+
+	if counts["Password"] != 1 {
+		t.Errorf("Password appears %d times, want 1", counts["Password"])
+	}
+
+	if counts["ReadOnly"] != 1 {
+		t.Errorf("ReadOnly appears %d times, want 1", counts["ReadOnly"])
 	}
 }

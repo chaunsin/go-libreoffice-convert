@@ -22,7 +22,8 @@ const (
 // ConfigNode opens a read-only view of a LibreOffice configuration node.
 // It follows the official ConfigurationProvider -> ConfigurationAccess route
 // used by filter/source/pdf/pdfexport.cxx. The caller can use XNameAccess
-// methods on the returned object to inspect individual values.
+// methods on the returned object to inspect individual values and must
+// Release it when done.
 func ConfigNode(ctx context.Context, s *Session, path string) (*Object, error) {
 	if path == "" {
 		return nil, errors.New("uno: empty configuration node path")
@@ -32,6 +33,8 @@ func ConfigNode(ctx context.Context, s *Session, path string) (*Object, error) {
 	if err != nil {
 		return nil, fmt.Errorf("uno: create configuration provider: %w", err)
 	}
+
+	defer func() { _ = provider.Release() }()
 
 	ret, _, err := provider.Call(
 		ctx,
@@ -49,6 +52,9 @@ func ConfigNode(ctx context.Context, s *Session, path string) (*Object, error) {
 	}
 
 	node := s.track(&Object{session: s, oid: ref.OID, iface: XInterface})
+	// The XInterface reference is single-use: the returned XNameAccess owns
+	// its own acquire, so this one must not stay tracked (M1).
+	defer func() { _ = node.Release() }()
 
 	access, err := node.QueryInterface(ctx, XNameAccess)
 	if err != nil {
@@ -62,6 +68,8 @@ func readRuntimeInfo(ctx context.Context, s *Session) (RuntimeInfo, error) {
 	if err != nil {
 		return RuntimeInfo{}, err
 	}
+
+	defer func() { _ = node.Release() }()
 
 	product, err := readConfigString(ctx, node, "ooName")
 	if err != nil {
@@ -80,6 +88,9 @@ func readRuntimeInfo(ctx context.Context, s *Session) (RuntimeInfo, error) {
 	// The official BuildID comes from the Runtime installation's version.ini /
 	// versionrc, not from a stable remote UNO property. Leave it unknown rather
 	// than reading a potentially different client-local LibreOffice install.
+	// Platform follows the same M2 decision: the officecfg Setup schema
+	// (/org.openoffice.Setup/Product) declares no stable platform/OS property,
+	// so it stays empty instead of guessing from the client's own OS (PRD H8).
 	return RuntimeInfo{ProductName: product, Version: version}, nil
 }
 

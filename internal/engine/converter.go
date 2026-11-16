@@ -146,7 +146,7 @@ func (c *Converter) Runtime(ctx context.Context) (*RuntimeInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &RuntimeInfo{ProductName: caps.ProductName, Version: caps.Version, BuildID: caps.BuildID}, nil
+	return &RuntimeInfo{ProductName: caps.ProductName, Version: caps.Version, BuildID: caps.BuildID, Platform: caps.Platform}, nil
 }
 
 // RefreshCapabilities rebuilds every non-removed worker's snapshot (FR-04

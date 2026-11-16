@@ -5,8 +5,11 @@ package engine
 
 import (
 	"archive/zip"
+	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"strings"
 )
@@ -60,12 +63,25 @@ func sniffEncryptedEvidence(path string) bool {
 	return zipManifestEncrypted(f)
 }
 
+// Sniffing bounds: MaxInputSize may be 0 (unlimited), so the encryption sniffer
+// must not parse an arbitrarily large central directory. A zip exceeding either
+// bound is skipped (reported as not-encrypted) rather than risking OOM on a
+// hostile archive; the load failure then classifies as IO instead of encrypted.
+const (
+	sniffMaxZipEntries     = 10000
+	sniffMaxCentralDirSize = 16 << 20
+)
+
 // zipManifestEncrypted reports whether the zip stream of f contains a
 // META-INF/manifest.xml with an ODF encryption declaration. os.File.ReadAt
 // ignores the current offset, so the ReadFull above does not disturb it.
 func zipManifestEncrypted(f *os.File) bool {
 	stat, err := f.Stat()
 	if err != nil {
+		return false
+	}
+
+	if !zipWithinSniffLimit(f, stat.Size()) {
 		return false
 	}
 
@@ -83,6 +99,43 @@ func zipManifestEncrypted(f *os.File) bool {
 	}
 
 	return false
+}
+
+// zipWithinSniffLimit reads the End Of Central Directory record and reports
+// whether the central directory is small enough to parse safely, capping both
+// the entry count and the directory byte size.
+func zipWithinSniffLimit(f *os.File, size int64) bool {
+	const eocdLen = 22
+
+	if size < eocdLen {
+		return false
+	}
+
+	// The EOCD sits at the end, possibly followed by a comment of up to
+	// math.MaxUint16 bytes; only that tail needs scanning.
+	tail := min(size, eocdLen+math.MaxUint16)
+
+	buf := make([]byte, tail)
+	if _, err := f.ReadAt(buf, size-tail); err != nil {
+		return false
+	}
+
+	idx := bytes.LastIndex(buf, []byte("PK\x05\x06"))
+	if idx < 0 || len(buf)-idx < eocdLen {
+		return false
+	}
+
+	rec := buf[idx:]
+	entries := binary.LittleEndian.Uint16(rec[10:])
+	cdSize := binary.LittleEndian.Uint32(rec[12:])
+
+	// 0xFFFF means the real count lives in a zip64 record: treat it as too
+	// large rather than parsing the zip64 locator.
+	if entries == math.MaxUint16 {
+		return false
+	}
+
+	return int(entries) <= sniffMaxZipEntries && int64(cdSize) <= sniffMaxCentralDirSize
 }
 
 // manifestEncrypted reads the zip entry's content and reports whether the

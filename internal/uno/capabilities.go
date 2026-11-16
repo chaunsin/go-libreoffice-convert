@@ -25,13 +25,15 @@ const (
 	FilterDefault int32 = 0x00000100
 )
 
-// RuntimeInfo describes the connected LibreOffice Runtime. BuildID is empty
-// until a stable remote UNO source is confirmed; a client-local installation
-// file must not be presented as the remote Runtime's identity.
+// RuntimeInfo describes the connected LibreOffice Runtime. BuildID and
+// Platform are empty until a stable remote UNO source is confirmed; a
+// client-local installation file must not be presented as the remote
+// Runtime's identity.
 type RuntimeInfo struct {
 	ProductName string
 	Version     string
 	BuildID     string
+	Platform    string
 }
 
 // Filter is one FilterFactory record joined with TypeDetection extension hints.
@@ -72,11 +74,16 @@ func (s *Session) DiscoverCapabilities(ctx context.Context) (*Capabilities, erro
 	if err != nil {
 		return nil, fmt.Errorf("uno: discover %s: %w", filterFactoryService, err)
 	}
+	// Discovery runs on every session build and RefreshCapabilities; without
+	// these releases a long-lived session accumulates remote objects (M1).
+	defer func() { _ = factory.Release() }()
 
 	detection, err := s.Service(ctx, typeDetectionService, XNameAccess)
 	if err != nil {
 		return nil, fmt.Errorf("uno: discover %s: %w", typeDetectionService, err)
 	}
+
+	defer func() { _ = detection.Release() }()
 
 	namesValue, _, err := factory.Call(ctx, GetElementNames)
 	if err != nil {

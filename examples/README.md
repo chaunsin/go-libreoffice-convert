@@ -1,6 +1,6 @@
 # examples — 各种场景的 SDK 使用示例
 
-一个可直接运行的示例程序，按子命令切换场景。除 `standalone` 外，**示例不会启动 LibreOffice**，只连接已经运行的 headless URP 实例；`standalone` 演示根包 `loconvert` 的 Standalone 模式，会自行发现并启动本机 LibreOffice。
+一个可直接运行的示例程序，按子命令切换场景，**只使用根包 `loconvert` 与 `transport` 的公共 API**（不 import 任何 `internal/` 包）。除 `standalone` 外，**示例不会启动 LibreOffice**，只连接已经运行的 headless URP 实例；`standalone` 演示根包 `loconvert` 的 Standalone 模式，会自行发现并启动本机 LibreOffice。不带参数运行 `go run ./examples` 会打印场景表。
 
 ## 前置条件
 
@@ -10,7 +10,7 @@ soffice --headless --norestore --nodefault --nofirststartwizard \
   '-env:UserInstallation=file:///tmp/lo-convert-profile' \
   '--accept=socket,host=127.0.0.1,port=2002;urp;StarOffice.ComponentContext'
 
-# 2. 在仓库根目录运行（默认从 converter/testdata 读取 sample.docx/xlsx/pptx）
+# 2. 在仓库根目录运行（默认从 internal/engine/testdata 读取 sample.docx/xlsx/pptx）
 go run ./examples basic
 go run ./examples scenes      # 列出全部场景
 ```
@@ -27,12 +27,12 @@ go run ./examples scenes      # 列出全部场景
 | `batch` | `ConvertBatch` 等长同序、单项失败落在 `Result.Err`（其中一个请求故意指向不存在的文件） |
 | `pipeline` | `ConvertStream` 提交 20 个请求 + 慢消费，演示逐项产出与背压；注释说明 `ctx` 取消行为 |
 | `iter` | `ConvertIter`（`iter.Seq2`），消费 3 个后 `break` 取消剩余生产（取消后在途任务按各自期限收敛，出现 `CONNECTION` 日志属预期） |
-| `capabilities` | `Runtime` / `Capabilities` / Filter 表 / `RefreshCapabilities`，BuildID 恒空的原因 |
-| `options` | 生产级配置：logger、超时、健康检查、重连策略、目录白名单、大小上限、缓冲/spill/配额、`TempDir` |
-| `errors` | 错误分类：`*engine.Error` 的 `Code`/`Op` 与 `errors.Is` 哨兵（不存在的源、未知格式、已取消的 ctx） |
+| `capabilities` | `Runtime` / `Capabilities` / Filter 表 / `RefreshCapabilities`，BuildID/Platform 恒空的原因（无稳定远端 UNO 来源，PRD H8） |
+| `options` | 生产级配置（根包 `With*` 选项）：`WithLogger`、`WithTaskTimeout`、`WithHealthCheck`、`WithReconnectPolicy`、`WithLimits` 目录白名单与大小上限、缓冲/spill/配额、`WithTempDir`；非法值在 `New` 即拒绝 |
+| `errors` | 错误分类：`*loconvert.Error` 的公共 `Code`/`Op` 与 `errors.Is(err, &loconvert.Error{Code: ...})`（不存在的源→`INVALID_CONFIG`、未知格式→`UNSUPPORTED_FORMAT`、已取消的 ctx→`CONVERSION_CANCELED`） |
 | `metrics` | `Converter.Metrics()`：任务计数、spill、staged/buffered、背压等待、在册临时文件 |
-| `passwords` | 多文件不同密码：`ConvertBatch` 每个 Request 独立 `Password`，参数成对传入（普通文件用 `""` 占位） |
-| `multiworker` | `WithEndpoints` 每 endpoint 一个 Worker；设置 `EXAMPLE_ENDPOINTS` 可跑真实并发 |
+| `passwords` | 多文件不同密码：`ConvertBatch` 每个 Request 独立 `Options["password"]`，参数成对传入（普通文件用 `""` 占位）；密码不进日志/错误消息 |
+| `multiworker` | `Config.Remote.Endpoints` 每 endpoint 一个 Worker（`Pool.MaxWorkers`）；设置 `EXAMPLE_ENDPOINTS` 可跑真实并发 |
 | `standalone` | 根包 `loconvert` Standalone 模式：`New` 自行启动/管理 LibreOffice，`Version`/`Convert`/`Close`（需本机安装 LO 或 `LO_EXECUTABLE`） |
 | `remote` | 根包 `loconvert` Remote 模式：通过显式 `Transport`（演示用 TCP）连接已有实例，`HealthCheck`/`Convert`；真实部署改用 `Remote.SSH` |
 

@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
+	loconvert "github.com/chaunsin/go-libreoffice-convert"
 )
 
 // sceneBatch converts a slice of requests: equal length, same order, and a
@@ -32,7 +32,7 @@ func sceneBatch(ctx context.Context, args []string) error {
 	}
 	defer func() { _ = c.Close() }()
 
-	requests := make([]engine.Request, 0, len(srcs)+1)
+	requests := make([]*loconvert.Request, 0, len(srcs)+1)
 	for i, src := range srcs {
 		requests = append(requests, baseRequest(src, filepath.Join(dir, fmt.Sprintf("batch-%d.pdf", i))))
 	}
@@ -51,7 +51,7 @@ func sceneBatch(ctx context.Context, args []string) error {
 
 	for i, res := range results {
 		if res.Err != nil {
-			_, _ = fmt.Fprintf(os.Stdout, "batch[%d]: %s -> FAILED: %v\n", i, res.Source, res.Err)
+			_, _ = fmt.Fprintf(os.Stdout, "batch[%d]: %s -> FAILED: %v\n", i, res.InputPath, res.Err)
 			continue
 		}
 
@@ -83,7 +83,7 @@ func scenePipeline(ctx context.Context, args []string) error {
 
 	const total = 20
 
-	requests := make(chan engine.Request)
+	requests := make(chan *loconvert.Request)
 
 	go func() {
 		defer close(requests)
@@ -103,7 +103,7 @@ func scenePipeline(ctx context.Context, args []string) error {
 
 	for res := range c.ConvertStream(ctx, requests) {
 		if res.Err != nil {
-			_, _ = fmt.Fprintf(os.Stdout, "pipeline item failed: %s: %v\n", res.Source, res.Err)
+			_, _ = fmt.Fprintf(os.Stdout, "pipeline item failed: %s: %v\n", res.InputPath, res.Err)
 			failed++
 		} else {
 			ok++
@@ -141,7 +141,7 @@ func sceneIter(ctx context.Context, args []string) error {
 		consumed  = 3
 	)
 
-	seq := c.ConvertIter(ctx, func(yield func(engine.Request) bool) {
+	seq := c.ConvertIter(ctx, func(yield func(*loconvert.Request) bool) {
 		for i := range submitted {
 			if !yield(baseRequest(srcs[i%len(srcs)], filepath.Join(dir, fmt.Sprintf("iter-%02d.pdf", i)))) {
 				return

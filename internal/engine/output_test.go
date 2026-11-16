@@ -4,10 +4,14 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestValidateOutput(t *testing.T) {
@@ -133,15 +137,201 @@ func TestCopyFile(t *testing.T) {
 
 	var out []byte
 
-	n, err := copyFile(sliceWriter{&out}, src, 7)
+	n, err := copyFile(context.Background(), sliceWriter{&out}, src, 7)
 	if err != nil || n != 100 || len(out) != 100 {
 		t.Fatalf("n=%d len=%d err=%v", n, len(out), err)
 	}
+}
+
+func TestWatchExportAbortsOversized(t *testing.T) {
+	dir := t.TempDir()
+	c := watchConv(dir, 1<<20, 10)
+
+	path := filepath.Join(dir, "export.pdf")
+	if err := os.WriteFile(path, []byte("%PDF-"), 0o600); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	watch := c.watchExport(ctx, cancel, path)
+
+	// Grow the file past the cap as LibreOffice would during storeToURL.
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", 100)), 0o600); err != nil {
+		t.Fatalf("grow: %v", err)
+	}
+
+	select {
+	case res := <-watch:
+		if !errors.Is(res.err, ErrOutputInvalid) {
+			t.Fatalf("err = %v, want ErrOutputInvalid", res.err)
+		}
+
+		if ctx.Err() == nil {
+			t.Fatal("oversized export did not cancel the export context")
+		}
+
+		c.temp.release(res.held)
+	case <-time.After(3 * time.Second):
+		t.Fatal("watchdog did not abort the oversized export")
+	}
+}
+
+func TestWatchExportAbortsOverQuota(t *testing.T) {
+	dir := t.TempDir()
+	c := watchConv(dir, 50, 0) // no size cap; the staging quota is the bound
+
+	// Another task already holds most of the quota.
+	if err := c.temp.reserve(context.Background(), 40); err != nil {
+		t.Fatalf("pre-reserve: %v", err)
+	}
+
+	path := filepath.Join(dir, "export.pdf")
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", 100)), 0o600); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	watch := c.watchExport(ctx, cancel, path)
+
+	select {
+	case res := <-watch:
+		if !errors.Is(res.err, ErrIO) {
+			t.Fatalf("err = %v, want ErrIO (quota)", res.err)
+		}
+
+		if ctx.Err() == nil {
+			t.Fatal("over-quota export did not cancel the export context")
+		}
+
+		c.temp.release(res.held)
+	case <-time.After(3 * time.Second):
+		t.Fatal("watchdog did not abort the over-quota export")
+	}
+
+	c.temp.release(40)
+
+	if got := c.temp.liveBytes(); got != 0 {
+		t.Fatalf("liveBytes = %d after release, want 0", got)
+	}
+}
+
+func TestWatchExportChargesQuota(t *testing.T) {
+	dir := t.TempDir()
+	c := watchConv(dir, 1<<20, 0)
+
+	path := filepath.Join(dir, "export.pdf")
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", 100)), 0o600); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	watch := c.watchExport(ctx, cancel, path)
+
+	// The export temp must be charged against the staging quota while it grows.
+	waitFor(t, 3*time.Second, "export quota charge", func() bool {
+		return c.temp.liveBytes() == 100
+	})
+
+	cancel()
+
+	res := <-watch
+	if res.err != nil {
+		t.Fatalf("watchdog aborted a within-quota export: %v", res.err)
+	}
+
+	if res.held != 100 {
+		t.Fatalf("held = %d, want 100", res.held)
+	}
+
+	c.temp.release(res.held)
+
+	if got := c.temp.liveBytes(); got != 0 {
+		t.Fatalf("liveBytes = %d after release, want 0", got)
+	}
+}
+
+// TestCopyFileHungWriterReleasesOnCancel verifies C-L3: a hung
+// DestinationWriter cannot hold the task past its deadline.
+func TestCopyFileHungWriterReleasesOnCancel(t *testing.T) {
+	dir := t.TempDir()
+
+	src := filepath.Join(dir, "in")
+	if err := os.WriteFile(src, []byte(strings.Repeat("x", 100)), 0o600); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	w := newBlockWriter()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := copyFile(ctx, w, src, 7)
+		done <- err
+	}()
+
+	waitFor(t, 3*time.Second, "copy entered writer", func() bool {
+		select {
+		case <-w.started:
+			return true
+		default:
+			return false
+		}
+	})
+
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("copyFile did not return promptly on cancel with a hung writer")
+	}
+
+	// Unblock the writer so the abandoned copy goroutine can finish.
+	close(w.release)
 }
 
 type sliceWriter struct{ b *[]byte }
 
 func (w sliceWriter) Write(p []byte) (int, error) {
 	*w.b = append(*w.b, p...)
+	return len(p), nil
+}
+
+// watchConv builds a Converter wired only for the export watchdog: a staging
+// quota and an output cap, no pool or LibreOffice.
+func watchConv(dir string, quota, maxOutput int64) *Converter {
+	c := &Converter{opts: defaultOptions(), temp: newTempSpace(dir, quota)}
+	c.opts.Limits.MaxOutputSize = maxOutput
+	return c
+}
+
+// blockWriter blocks Write until release is closed, to simulate a hung
+// destination stream. started is closed on the first Write so tests can wait
+// for the copy to enter the writer.
+type blockWriter struct {
+	release chan struct{}
+	started chan struct{}
+	once    sync.Once
+}
+
+func newBlockWriter() *blockWriter {
+	return &blockWriter{release: make(chan struct{}), started: make(chan struct{})}
+}
+
+func (w *blockWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.started) })
+	<-w.release
 	return len(p), nil
 }

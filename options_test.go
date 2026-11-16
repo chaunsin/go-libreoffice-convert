@@ -29,11 +29,99 @@ func TestConfigValidate(t *testing.T) {
 		{Mode: ModeStandalone, Pool: PoolConfig{MaxTasksPerWorker: -1}},
 		{Mode: ModeStandalone, Pool: PoolConfig{MaxWorkerLifetime: -time.Second}},
 		{Mode: ModeStandalone, Timeout: TimeoutConfig{TaskTimeout: -time.Second}},
+		{Mode: ModeStandalone, Limits: Limits{MaxInputSize: -1}},
+		{Mode: ModeStandalone, Limits: Limits{MaxOutputSize: -1}},
+		{Mode: ModeStandalone, Limits: Limits{AllowedDirs: []string{" "}}},
+		{Mode: ModeStandalone, Stream: StreamConfig{BufferSize: -1}},
+		{Mode: ModeStandalone, Stream: StreamConfig{SpillThreshold: -1}},
+		{Mode: ModeStandalone, Stream: StreamConfig{MaxTempFileSize: -1}},
+		{Mode: ModeStandalone, Stream: StreamConfig{TempFileQuota: -1}},
+		{Mode: ModeStandalone, Stream: StreamConfig{Prefetch: -1}},
+		{Mode: ModeStandalone, Stream: StreamConfig{BufferSize: 16 << 20}},
+		{Mode: ModeStandalone, Stream: StreamConfig{SpillThreshold: 1024}},
+		{Mode: ModeStandalone, Stream: StreamConfig{Prefetch: 2}},
+		{Mode: ModeStandalone, Health: HealthConfig{Interval: -time.Second}},
+		{Mode: ModeStandalone, Health: HealthConfig{Timeout: -time.Second}},
+		{Mode: ModeStandalone, Health: HealthConfig{Failures: -1}},
+		{Mode: ModeStandalone, Reconnect: ReconnectPolicy{MaxAttempts: 0, InitialInterval: time.Second}},
+		{Mode: ModeStandalone, Reconnect: ReconnectPolicy{MaxAttempts: 3, InitialInterval: 0}},
+		{Mode: ModeStandalone, Reconnect: ReconnectPolicy{MaxAttempts: 3, InitialInterval: time.Second, BackoffFactor: 0.5}},
+		{Mode: ModeStandalone, Reconnect: ReconnectPolicy{MaxAttempts: 3, InitialInterval: time.Second, BackoffFactor: 2, MaxInterval: time.Millisecond}},
+		{Mode: ModeStandalone, Reconnect: ReconnectPolicy{MaxAttempts: 3, InitialInterval: time.Second, BackoffFactor: 2, MaxInterval: time.Second}},
 	}
 	for i, cfg := range invalid {
 		if err := cfg.validate(); err == nil {
 			t.Errorf("invalid case %d accepted", i)
+		} else if !isCode(err, ErrInvalidConfig) {
+			t.Errorf("invalid case %d code = %v, want INVALID_CONFIG", i, err)
 		}
+	}
+}
+
+// TestConfigValidateTuningAccepts checks legal tuning combinations, including
+// a prefetch raised by extra endpoints and a fully specified reconnect policy.
+func TestConfigValidateTuningAccepts(t *testing.T) {
+	valid := []Config{
+		{Mode: ModeStandalone, Limits: Limits{MaxInputSize: 1 << 20, MaxOutputSize: 1 << 20, AllowedDirs: []string{"/tmp"}}},
+		{Mode: ModeStandalone, Stream: StreamConfig{BufferSize: 1 << 20, SpillThreshold: 1 << 20, MaxTempFileSize: 1 << 20, TempFileQuota: 1 << 20, Prefetch: 1}},
+		{Mode: ModeRemote, Remote: RemoteConfig{Endpoints: []Endpoint{{Address: "a:1"}, {Address: "b:2"}}}, Stream: StreamConfig{Prefetch: 2}},
+		{Mode: ModeStandalone, Health: HealthConfig{Interval: 5 * time.Second, Timeout: 2 * time.Second, Failures: 3}},
+		{Mode: ModeStandalone, Reconnect: ReconnectPolicy{MaxAttempts: 5, InitialInterval: 200 * time.Millisecond, BackoffFactor: 2, MaxInterval: 5 * time.Second, TotalWindow: 30 * time.Second}},
+	}
+	for i, cfg := range valid {
+		if err := cfg.validate(); err != nil {
+			t.Errorf("valid case %d rejected: %v", i, err)
+		}
+	}
+}
+
+// TestWithLimitsExplicitZero checks the MaxOutputSize semantics: a zero-value
+// Config keeps the 512MiB engine default, while WithLimits(..., 0, ...)
+// disables the cap explicitly.
+func TestWithLimitsExplicitZero(t *testing.T) {
+	var cfg Config
+	if cfg.limitsSet {
+		t.Fatal("zero Config must not mark limits as explicitly set")
+	}
+
+	WithLimits(0, 0)(&cfg)
+
+	if !cfg.limitsSet || cfg.Limits.MaxOutputSize != 0 {
+		t.Fatalf("WithLimits(0,0) = %+v, limitsSet=%t", cfg.Limits, cfg.limitsSet)
+	}
+
+	WithLimits(1<<20, 2<<20, "/tmp")(&cfg)
+
+	if cfg.Limits.MaxInputSize != 1<<20 || cfg.Limits.MaxOutputSize != 2<<20 || len(cfg.Limits.AllowedDirs) != 1 {
+		t.Fatalf("WithLimits = %+v", cfg.Limits)
+	}
+}
+
+// TestWithTuningOptions checks the remaining tuning options mutate Config.
+func TestWithTuningOptions(t *testing.T) {
+	var cfg Config
+	WithStreamBufferSize(1024)(&cfg)
+	WithSpillThreshold(2048)(&cfg)
+	WithMaxTempFileSize(4096)(&cfg)
+	WithTempFileQuota(8192)(&cfg)
+	WithStreamPrefetch(1)(&cfg)
+	WithTempDir("/tmp/staging")(&cfg)
+	WithHealthCheck(time.Second, time.Second, 2)(&cfg)
+	WithReconnectPolicy(ReconnectPolicy{MaxAttempts: 3})(&cfg)
+	WithTaskTimeout(time.Minute)(&cfg)
+
+	if cfg.Stream.BufferSize != 1024 || cfg.Stream.SpillThreshold != 2048 ||
+		cfg.Stream.MaxTempFileSize != 4096 || cfg.Stream.TempFileQuota != 8192 ||
+		cfg.Stream.Prefetch != 1 || cfg.Stream.TempDir != "/tmp/staging" {
+		t.Fatalf("Stream = %+v", cfg.Stream)
+	}
+
+	if cfg.Health.Interval != time.Second || cfg.Health.Failures != 2 {
+		t.Fatalf("Health = %+v", cfg.Health)
+	}
+
+	if cfg.Reconnect.MaxAttempts != 3 || cfg.Timeout.TaskTimeout != time.Minute {
+		t.Fatalf("Reconnect/Timeout = %+v / %+v", cfg.Reconnect, cfg.Timeout)
 	}
 }
 

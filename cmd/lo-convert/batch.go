@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -13,14 +14,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
+	loconvert "github.com/chaunsin/go-libreoffice-convert"
 )
 
 // defaultCtx bounds the CLI process with a generous cancelable context so a
 // stuck task cannot hang the shell forever; the per-task timeouts still apply.
-// Callers must defer the returned cancel.
-func defaultCtx() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), time.Hour)
+// The parent carries SIGINT/SIGTERM cancellation. Callers must defer cancel.
+func defaultCtx(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, time.Hour)
 }
 
 // cmdBatch implements `batch --format F [--outdir D] [--passwords ... | --password-file F] FILE...`
@@ -29,19 +30,22 @@ func defaultCtx() (context.Context, context.CancelFunc) {
 // batch of differently encrypted documents works in one invocation. Output is
 // one line per file; exit 0 when all succeeded, 3 on any failure, 2 when the
 // whole pipeline is unavailable.
-func cmdBatch(args []string, cfg func() []engine.Option) int {
+func cmdBatch(args []string, cfg func() []loconvert.Option, parent context.Context) int {
 	fs := flag.NewFlagSet("batch", flag.ContinueOnError)
-	fs.Usage = func() {}
+	fs.Usage = func() { fs.PrintDefaults() }
 	format := fs.String("format", "", "target format (e.g. pdf)")
 	filterName := fs.String("filter", "", "explicit internal Filter name")
 	outdir := fs.String("outdir", "", "output directory (default: each file's own directory)")
-	readOnly := fs.Bool("read-only", true, "load the source read-only")
+	readOnly := fs.Bool("read-only", true, "load the source read-only (CLI default true; the SDK Request zero value is false)")
 	passwords := fs.String("passwords", "", "comma-separated passwords, one per FILE (empty entry = no password)")
 	passwordFile := fs.String("password-file", "", "file with one password per line, in FILE order (empty line = no password)")
 	filterData := fs.String("filter-data", "", "JSON object of per-filter export options applied to every FILE")
 	loadOptions := fs.String("load-options", "", "JSON object of MediaDescriptor load properties applied to every FILE")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
 		return exitUsage
 	}
 
@@ -79,30 +83,31 @@ func cmdBatch(args []string, cfg func() []engine.Option) int {
 		return failUsage("--load-options: %v", err)
 	}
 
-	c, err := engine.New(cfg()...)
+	c, err := loconvert.New(cfg()...)
 	if err != nil {
 		return failUsage("configuration error: %v", err)
 	}
 	defer func() { _ = c.Close() }()
 
-	ctx, cancel := defaultCtx()
+	ctx, cancel := defaultCtx(parent)
 	defer cancel()
 
-	requests := make(chan engine.Request)
+	requests := make(chan *loconvert.Request)
 	go func() {
 		defer close(requests)
 
 		for i, file := range files {
-			req := engine.Request{
-				Source:           file,
-				Destination:      batchDestination(file, *outdir, *format),
-				Format:           *format,
-				FilterName:       *filterName,
-				ReadOnly:         *readOnly,
-				Password:         resolved[i],
-				AutoDetectFilter: true,
-				FilterData:       fdata,
-				LoadOptions:      lopts,
+			req := &loconvert.Request{
+				InputPath:    file,
+				OutputPath:   batchDestination(file, *outdir, *format),
+				OutputFormat: *format,
+				Options: map[string]any{
+					"filter":   *filterName,
+					"readOnly": *readOnly,
+					"password": resolved[i],
+				},
+				FilterData:  fdata,
+				LoadOptions: lopts,
 			}
 
 			select {
@@ -119,11 +124,11 @@ func cmdBatch(args []string, cfg func() []engine.Option) int {
 		if res.Err != nil {
 			failed++
 
-			_, _ = fmt.Fprintf(os.Stdout, "FAIL %s -> %s (%s: %v)\n", res.Source, res.Destination, errorCode(res.Err), res.Err)
+			_, _ = fmt.Fprintf(os.Stdout, "FAIL %s -> %s (%s: %v)\n", res.InputPath, res.OutputPath, errorCode(res.Err), res.Err)
 			continue
 		}
 
-		_, _ = fmt.Fprintf(os.Stdout, "OK %s -> %s (%s, %d bytes)\n", res.Source, res.Destination, res.FilterName, res.Size)
+		_, _ = fmt.Fprintf(os.Stdout, "OK %s -> %s (%s, %d bytes)\n", res.InputPath, res.OutputPath, res.FilterName, res.Size)
 	}
 
 	switch {

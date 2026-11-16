@@ -43,8 +43,17 @@ func (r *Runtime) supervise(w *worker) {
 		}
 
 		r.mu.Lock()
-		if r.closing || w.restarts >= r.cfg.RestartLimit {
+		if r.closing {
 			r.mu.Unlock()
+			return
+		}
+
+		if w.restarts >= r.cfg.RestartLimit {
+			restarts := w.restarts
+			r.mu.Unlock()
+
+			r.cfg.Logger.ErrorContext(ctx, "standalone: restart limit reached, worker stays down",
+				"worker", w.id, "endpoint", endpoint(w.port), "restarts", restarts)
 			return
 		}
 
@@ -61,11 +70,15 @@ func (r *Runtime) supervise(w *worker) {
 
 		restarted, err := startProcess(r.exe, w.port, w.dirs)
 		if err != nil {
+			r.cfg.Logger.ErrorContext(ctx, "standalone: restart failed, worker stays down",
+				"worker", w.id, "endpoint", endpoint(w.port), "error", err)
 			return
 		}
 
 		if err := waitReady(ctx, restarted, w.port, r.cfg.StartupTimeout); err != nil {
 			restarted.stop(r.cfg.ShutdownTimeout)
+			r.cfg.Logger.ErrorContext(ctx, "standalone: restarted worker not ready, worker stays down",
+				"worker", w.id, "endpoint", endpoint(w.port), "error", err)
 			return
 		}
 

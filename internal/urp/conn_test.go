@@ -420,10 +420,15 @@ func TestCallContextCancel(t *testing.T) {
 
 	c.mu.Lock()
 	waiters := len(c.waiters)
+	expired := len(c.expired)
 	c.mu.Unlock()
 
 	if waiters != 0 {
 		t.Fatalf("waiters = %d after a late reply, want 0", waiters)
+	}
+
+	if expired != 0 {
+		t.Fatalf("expired = %d after a late reply, want 0", expired)
 	}
 
 	// The connection must still serve new calls.

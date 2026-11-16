@@ -12,14 +12,34 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 )
 
 // ErrClosed reports that the connection is no longer usable.
 var ErrClosed = errors.New("urp: connection closed")
 
+// ErrQueueFull reports that the outbound queue is full because the peer is not
+// draining it. The connection stays usable; retry once the queue drains.
+var ErrQueueFull = errors.New("urp: write queue full")
+
 // maxBlockSize caps one block body. The wire format allows up to 2^32-1 bytes;
 // a client that loads documents through URLs never needs more than this.
 const maxBlockSize = 64 << 20
+
+// maxQueueLen bounds the outbound queue so a stalled peer cannot let Release
+// floods grow memory without bound; callers get ErrQueueFull instead.
+const maxQueueLen = 1024
+
+// pendingReplyTTL bounds how long a timed-out call keeps its pending entry so
+// a late reply can still be decoded. After it, the entry is swept and a late
+// reply becomes a protocol error: a peer that never answers must not grow the
+// pending table forever.
+const pendingReplyTTL = 30 * time.Second
+
+// dialTimeout bounds the initial TCP connect. Loopback and LAN acceptors
+// answer in milliseconds; the worker layer may impose a shorter deadline.
+// A variable so tests can shorten it.
+var dialTimeout = 10 * time.Second
 
 // Conn is a URP connection to a LibreOffice bridge.
 //
@@ -34,6 +54,7 @@ type Conn struct {
 	w       *writer
 	pending map[string]*Request
 	waiters map[string]chan *incomingReply
+	expired map[string]time.Time
 	hs      handshake
 	closed  bool
 	err     error
@@ -51,6 +72,7 @@ func NewConn(nc net.Conn, reg *Registry) *Conn {
 		w:       newWriter(),
 		pending: make(map[string]*Request),
 		waiters: make(map[string]chan *incomingReply),
+		expired: make(map[string]time.Time),
 		rd:      newReader(reg),
 		done:    make(chan struct{}),
 	}
@@ -63,7 +85,7 @@ func NewConn(nc net.Conn, reg *Registry) *Conn {
 
 // Dial connects to a LibreOffice acceptor and completes protocol negotiation.
 func Dial(ctx context.Context, addr string, reg *Registry) (*Conn, error) {
-	var d net.Dialer
+	d := net.Dialer{Timeout: dialTimeout}
 
 	nc, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -138,6 +160,8 @@ func (c *Conn) Call(ctx context.Context, oid string, iface *Type, m *Method, arg
 		return nil, nil, errors.New("urp: call before handshake completed")
 	}
 
+	c.sweepExpiredLocked()
+
 	if err := c.sendRequest(req); err != nil {
 		c.mu.Unlock()
 		return nil, nil, err
@@ -152,9 +176,14 @@ func (c *Conn) Call(ctx context.Context, oid string, iface *Type, m *Method, arg
 		return replyResult(r)
 	case <-ctx.Done():
 		// Keep the pending entry: a late reply still needs the method signature
-		// to be decoded, and is dropped once it arrives.
+		// to be decoded, and is dropped once it arrives. The TTL sweep bounds
+		// retention when the peer never answers.
 		c.mu.Lock()
 		delete(c.waiters, tid)
+
+		if _, ok := c.pending[tid]; ok {
+			c.expired[tid] = time.Now().Add(pendingReplyTTL)
+		}
 		c.mu.Unlock()
 		return nil, nil, ctx.Err()
 	case <-c.done:
@@ -195,6 +224,10 @@ func (c *Conn) Close() error {
 	if c.err == nil {
 		c.err = ErrClosed
 	}
+
+	clear(c.pending)
+	clear(c.expired)
+	clear(c.waiters)
 
 	c.outCond.Broadcast()
 	c.mu.Unlock()
@@ -328,6 +361,8 @@ func (c *Conn) handleBlock(body []byte, count uint32) error {
 }
 
 func (c *Conn) deliver(r *incomingReply) {
+	delete(c.expired, r.TID)
+
 	ch, ok := c.waiters[r.TID]
 	if !ok {
 		return
@@ -353,6 +388,13 @@ func (c *Conn) serve(req *incomingRequest) error {
 }
 
 func (c *Conn) sendRequest(req *Request) error {
+	// Reject before encoding: a successful encode commits writer cache state,
+	// which must only happen for messages that are actually queued. mu is held
+	// from here through queueBody, so the check cannot go stale.
+	if err := c.queueSpaceLocked(); err != nil {
+		return err
+	}
+
 	c.w.enc.buf = c.w.enc.buf[:0]
 	if err := c.w.writeRequest(req); err != nil {
 		return err
@@ -361,6 +403,10 @@ func (c *Conn) sendRequest(req *Request) error {
 }
 
 func (c *Conn) sendReply(r *Reply) error {
+	if err := c.queueSpaceLocked(); err != nil {
+		return err
+	}
+
 	c.w.enc.buf = c.w.enc.buf[:0]
 	if err := c.w.writeReply(r); err != nil {
 		return err
@@ -368,15 +414,40 @@ func (c *Conn) sendReply(r *Reply) error {
 	return c.queueBody()
 }
 
-// queueBody hands the encoded message to writeLoop. Called with mu held.
-func (c *Conn) queueBody() error {
+// queueSpaceLocked reports whether queueBody would accept a message. Called
+// with mu held.
+func (c *Conn) queueSpaceLocked() error {
 	if c.err != nil {
 		return c.err
+	}
+
+	if len(c.queue) >= maxQueueLen {
+		return ErrQueueFull
+	}
+	return nil
+}
+
+// queueBody hands the encoded message to writeLoop. Called with mu held.
+func (c *Conn) queueBody() error {
+	if err := c.queueSpaceLocked(); err != nil {
+		return err
 	}
 
 	c.queue = append(c.queue, frame(c.w.enc.buf))
 	c.outCond.Broadcast()
 	return nil
+}
+
+// sweepExpiredLocked drops timed-out calls whose late-reply grace period has
+// passed. Called with mu held.
+func (c *Conn) sweepExpiredLocked() {
+	now := time.Now()
+	for tid, deadline := range c.expired {
+		if now.After(deadline) {
+			delete(c.pending, tid)
+			delete(c.expired, tid)
+		}
+	}
 }
 
 func replyResult(r *incomingReply) (any, []any, error) {

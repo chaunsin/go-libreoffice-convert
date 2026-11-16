@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
-	"github.com/chaunsin/go-libreoffice-convert/internal/worker"
+	loconvert "github.com/chaunsin/go-libreoffice-convert"
+	"github.com/chaunsin/go-libreoffice-convert/transport"
 )
 
 // sceneCapabilities reads the immutable runtime snapshot: product/version,
@@ -31,8 +31,8 @@ func sceneCapabilities(ctx context.Context, args []string) error {
 		return fmt.Errorf("runtime: %w", err)
 	}
 
-	_, _ = fmt.Fprintf(os.Stdout, "runtime: %s %s (BuildID=%q; empty means no stable remote UNO source)\n",
-		rt.ProductName, rt.Version, rt.BuildID)
+	_, _ = fmt.Fprintf(os.Stdout, "runtime: %s %s (BuildID=%q Platform=%q; empty means no stable remote UNO source)\n",
+		rt.ProductName, rt.Version, rt.BuildID, rt.Platform)
 
 	caps, err := c.Capabilities(ctx)
 	if err != nil {
@@ -96,23 +96,23 @@ func sceneOptions(ctx context.Context, args []string) error {
 		return err
 	}
 
-	opts := []engine.Option{
-		engine.WithLogger(slog.Default()),
-		engine.WithWorkerTimeout(60 * time.Second),
-		engine.WithHealthCheck(5*time.Second, 2*time.Second, 3),
-		engine.WithReconnectPolicy(worker.ReconnectPolicy{
+	opts := []loconvert.Option{
+		loconvert.WithLogger(slog.Default()),
+		loconvert.WithTaskTimeout(60 * time.Second),
+		loconvert.WithHealthCheck(5*time.Second, 2*time.Second, 3),
+		loconvert.WithReconnectPolicy(loconvert.ReconnectPolicy{
 			MaxAttempts: 5, InitialInterval: 200 * time.Millisecond,
 			BackoffFactor: 2, MaxInterval: 5 * time.Second, TotalWindow: 30 * time.Second,
 		}),
-		engine.WithLimits(32<<20, 32<<20, allowedSrc, allowedDst),
-		engine.WithStreamBufferSize(64 << 10),
-		engine.WithSpillThreshold(1 << 20),
-		engine.WithMaxTempFileSize(16 << 20),
-		engine.WithTempFileQuota(64 << 20),
-		engine.WithTempDir(tempDir),
+		loconvert.WithLimits(32<<20, 32<<20, allowedSrc, allowedDst),
+		loconvert.WithStreamBufferSize(64 << 10),
+		loconvert.WithSpillThreshold(1 << 20),
+		loconvert.WithMaxTempFileSize(16 << 20),
+		loconvert.WithTempFileQuota(64 << 20),
+		loconvert.WithTempDir(tempDir),
 		// StreamPrefetch is capped at MaxWorkers (= endpoint count). With one
 		// endpoint the only legal value is 1; add endpoints to raise it.
-		engine.WithStreamPrefetch(1),
+		loconvert.WithStreamPrefetch(1),
 	}
 
 	c, err := newConverter(opts...)
@@ -152,8 +152,8 @@ func sceneMetrics(ctx context.Context, args []string) error {
 	}
 
 	c, err := newConverter(
-		engine.WithStreamBufferSize(1<<10),
-		engine.WithSpillThreshold(1<<10),
+		loconvert.WithStreamBufferSize(1<<10),
+		loconvert.WithSpillThreshold(1<<10),
 	)
 	if err != nil {
 		return err
@@ -166,11 +166,10 @@ func sceneMetrics(ctx context.Context, args []string) error {
 		var sink bytes.Buffer
 
 		if i%2 == 1 {
-			req = engine.Request{
+			req = &loconvert.Request{
 				SourceReader:      bytes.NewReader(data),
 				DestinationWriter: &sink,
-				Format:            "pdf",
-				AutoDetectFilter:  true,
+				OutputFormat:      "pdf",
 			}
 		}
 
@@ -216,13 +215,30 @@ func sceneMultiWorker(ctx context.Context, args []string) error {
 		return err
 	}
 
-	c, err := engine.New(engine.WithEndpoints(endpoints), engine.WithMaxWorkers(len(endpoints)))
+	cfg := loconvert.Config{
+		Mode: loconvert.ModeRemote,
+		Remote: loconvert.RemoteConfig{
+			Endpoints: make([]loconvert.Endpoint, 0, len(endpoints)),
+			// The example operator points EXAMPLE_ENDPOINTS at trusted
+			// runtimes, so plaintext TCP is an explicit trust decision.
+			Transport: transport.NewTCP(),
+		},
+		Pool: loconvert.PoolConfig{MaxWorkers: len(endpoints)},
+	}
+
+	for i, ep := range endpoints {
+		cfg.Remote.Endpoints = append(cfg.Remote.Endpoints, loconvert.Endpoint{
+			ID: fmt.Sprintf("example-%d", i), Address: ep,
+		})
+	}
+
+	c, err := loconvert.New(loconvert.WithConfig(cfg))
 	if err != nil {
-		return fmt.Errorf("engine.New (multi-worker): %w", err)
+		return fmt.Errorf("loconvert.New (multi-worker): %w", err)
 	}
 	defer func() { _ = c.Close() }()
 
-	requests := make([]engine.Request, 0, 12)
+	requests := make([]*loconvert.Request, 0, 12)
 	for i := range 12 {
 		requests = append(requests, baseRequest(srcs[i%len(srcs)], filepath.Join(dir, fmt.Sprintf("multi-%02d.pdf", i))))
 	}

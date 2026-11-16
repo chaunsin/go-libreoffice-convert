@@ -1920,6 +1920,8 @@ GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...
 
 # 19. 性能和资源回收
 
+> **实现现状（2026-11-16，D16）**：三阈值中 `MaxTasksPerWorker`/`MaxWorkerLifetime` 已实现（根包 `PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime` → 引擎 `WithRecycling`，0 关闭；回收重建 UNO 连接而非 LO 进程）；**`MaxMemoryBytes`/RSS 监控延期、未实现**——LO 进程 RSS 的跨平台采样尚无经过验证的实现与压测参数，根 Config 与引擎 Options 均不暴露内存阈值，内存增长由容器/OS 级限制兜底。见 `docs/decisions-and-open-questions.md` D16 与 `docs/design-landing.md` §4。
+
 建议支持：
 
 ```go

@@ -80,7 +80,7 @@ func sceneRemote(ctx context.Context, args []string) error {
 		Mode: loconvert.ModeRemote,
 		Remote: loconvert.RemoteConfig{
 			Endpoints: []loconvert.Endpoint{
-				{ID: "worker-001", Network: "tcp", Address: endpoint()},
+				{ID: "worker-001", Address: endpoint()},
 			},
 			Transport: transport.NewTCP(),
 		},
@@ -119,7 +119,7 @@ func printVersion(label string, v loconvert.VersionInfo) {
 }
 
 func printRootResult(label string, res *loconvert.Result) {
-	_, _ = fmt.Fprintf(os.Stdout, "%s: worker=%s format=%s size=%dB total=%s -> %s\n",
-		label, res.WorkerID, res.OutputFormat, res.Size,
+	_, _ = fmt.Fprintf(os.Stdout, "%s: worker=%s format=%s filter=%s size=%dB validated=%t total=%s -> %s\n",
+		label, res.WorkerID, res.OutputFormat, res.FilterName, res.Size, res.OutputValidated,
 		res.Duration.Round(time.Millisecond), res.OutputPath)
 }

@@ -15,18 +15,24 @@
 //
 // Global flags: --endpoint host:port (default 127.0.0.1:2002, overridden by
 // LO_ENDPOINT), --timeout seconds (default 90), --version prints the build
-// information and exits. Exit codes: 0 success, 1 argument/configuration
-// error, 2 conversion failure, 3 partial batch failure.
+// information and exits. Exit codes: 0 success (or --help), 1 argument/
+// configuration error, 2 conversion failure, 3 partial batch failure.
+// SIGINT/SIGTERM cancel the run so staging files and remote documents are
+// cleaned up before exit.
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
-	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
+	loconvert "github.com/chaunsin/go-libreoffice-convert"
+	"github.com/chaunsin/go-libreoffice-convert/transport"
 )
 
 // Build identity. These are vars so release builds inject them with
@@ -65,6 +71,9 @@ func run(args []string) int {
 	showVersion := fs.Bool("version", false, "print build version, build time and commit hash, then exit")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
 		return exitUsage
 	}
 
@@ -80,28 +89,47 @@ func run(args []string) int {
 		return exitUsage
 	}
 
-	cfg := func() []engine.Option {
-		return []engine.Option{
-			engine.WithEndpoint(*endpoint),
-			engine.WithWorkerTimeout(*timeout),
-		}
+	// SIGINT/SIGTERM cancel the root context: in-flight conversions stop and
+	// the deferred Converter.Close cleans up staging files and remote
+	// documents instead of leaving them behind on a hard exit.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cfg := func() []loconvert.Option {
+		return []loconvert.Option{loconvert.WithConfig(cliConfig(*endpoint, *timeout))}
 	}
 
 	switch rest[0] {
 	case "convert":
-		return cmdConvert(rest[1:], cfg)
+		return cmdConvert(rest[1:], cfg, ctx)
 	case "batch":
-		return cmdBatch(rest[1:], cfg)
+		return cmdBatch(rest[1:], cfg, ctx)
 	case "filters", "capabilities":
-		return cmdFilters(rest[1:], cfg)
+		return cmdFilters(rest[1:], cfg, ctx)
 	case "health":
-		return cmdHealth(rest[1:], cfg)
+		return cmdHealth(rest[1:], cfg, ctx)
 	case "version":
-		return cmdVersion(rest[1:], *endpoint)
+		return cmdVersion(rest[1:], *endpoint, ctx)
 	default:
 		fmt.Fprintf(os.Stderr, "lo-convert: unknown command %q\n", rest[0])
 		usage(fs)
 		return exitUsage
+	}
+}
+
+// cliConfig targets an already-running LibreOffice through the public SDK
+// (FR-11: the CLI never starts one). Remote mode requires an explicit
+// transport; TCPTransport is the operator's explicit trust decision for the
+// configured endpoint (loopback by default), never a silent plaintext
+// fallback.
+func cliConfig(endpoint string, timeout time.Duration) loconvert.Config {
+	return loconvert.Config{
+		Mode: loconvert.ModeRemote,
+		Remote: loconvert.RemoteConfig{
+			Endpoints: []loconvert.Endpoint{{ID: "cli", Address: endpoint}},
+			Transport: transport.NewTCP(),
+		},
+		Timeout: loconvert.TimeoutConfig{TaskTimeout: timeout},
 	}
 }
 
@@ -116,12 +144,19 @@ func usage(fs *flag.FlagSet) {
 	fmt.Fprintln(os.Stderr, `usage: lo-convert [--endpoint host:port] [--timeout d] [--version] COMMAND
 
 commands:
-  convert SRC DST --format F [--filter N] [--read-only] [--password P]
+  convert SRC DST --format F [--filter N] [--read-only] [--password P | --password-file F]
           [--filter-data JSON] [--load-options JSON]
   batch --format F [--outdir D] [--filter-data JSON] [--load-options JSON] FILE...
   filters
   health
-  version`)
+  version
+
+convert passwords: --password-file F reads the first line of F ('-' for
+stdin); LO_PASSWORD is the environment fallback. Prefer these over --password,
+which is visible in the process list and shell history.
+
+--read-only defaults to true (the safe load mode); the SDK Request zero value
+is false. Pass --read-only=false to load editable.`)
 	fs.PrintDefaults()
 }
 
@@ -132,10 +167,12 @@ func failUsage(format string, args ...any) int {
 	return exitUsage
 }
 
-// errorCode extracts the stable Code from a converter error.
+// errorCode extracts the stable public SDK code from a conversion error. The
+// CLI reports the same 20-code vocabulary the SDK documents, never internal
+// engine codes.
 func errorCode(err error) string {
-	if cerr, ok := errors.AsType[*engine.Error](err); ok {
+	if cerr, ok := errors.AsType[*loconvert.Error](err); ok {
 		return string(cerr.Code)
 	}
-	return string(engine.CodeInternal)
+	return string(loconvert.ErrExecutionUnknown)
 }

@@ -202,6 +202,40 @@ FR-03 起的转换链路、池、流式、CLI 属 M2~M4，**尚未实现**，不
 
 **验证**: `make check`（含 race）/`make cross`/`make purego` 全绿、lint 0 issues；真实 LO 26.8.3.1 集成（FilterData、三类文档、流式、加密 ODF/OOXML 正确/缺失/错误密码、损坏批量、iter break、不同密码 Batch/Stream）通过；CLI 与 examples 冒烟通过。
 
+### D16 [已定] Worker 回收：次数/生命周期阈值已实现，RSS/MaxMemoryBytes 延期（2026-11-16）
+
+**背景**: design.md §19 建议三个回收阈值（`MaxTasksPerWorker` / `MaxWorkerLifetime` / `MaxMemoryBytes`）。
+
+**决策**: v1.0 只实现前两个——根包 `PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime`（0 关闭）经引擎 `WithRecycling` 生效；回收重建的是 UNO 连接，不是 LO 进程。**`MaxMemoryBytes`/RSS 监控未实现、延期**：代码中不存在 `MaxMemoryBytes` 字段；design §19 本身写明「初期采用可选配置，不预先设定未经压测验证的性能参数」，LO 进程 RSS 的跨平台采样尚无经过验证的实现与压测参数，不虚构阈值。`docs/design-landing.md` §4 已登记该延期；design.md §19 已补现状注记。
+
+**影响**: 根 `Config` 与引擎 `Options` 均不暴露内存阈值；长时间运行的内存增长由容器/OS 级限制兜底（部署契约 §5），后续版本若实现 RSS 回收须单独提案并附压测数据。
+
+### D17 [已定] 根 SDK 补齐 P0 暴露：Limits/Stream/Health/Reconnect + Runtime/RefreshCapabilities/Metrics + 流式字段（2026-11-16）
+
+**背景**: D15 之后，引擎级调优（目录白名单/大小上限/staging 缓冲/spill/配额/健康节奏/重连退避）与 FR-14 `Runtime()`、FR-04 显式刷新、AC-030 `Metrics` 只在 `internal/engine` 可用，外部调用方无法满足 FR-12 / FR-20 / FR-14 等 P0 需求；本轮代码审查修复一并补齐。
+
+**决策**（全部经根公共 API，不暴露 UNO 引用）:
+- `Config` 新增 `Limits`/`Stream`/`Health`/`Reconnect`；新选项 `WithLimits`、`WithStreamBufferSize`、`WithSpillThreshold`、`WithMaxTempFileSize`、`WithTempFileQuota`、`WithStreamPrefetch`、`WithTempDir`、`WithHealthCheck`、`WithReconnectPolicy`、`WithTaskTimeout`。零值保持引擎默认，非法值在 `New` 以 `INVALID_CONFIG` 拒绝（AC-013）。
+- 新方法 `Runtime(ctx) (*RuntimeInfo, error)`（FR-14）、`RefreshCapabilities(ctx) error`（FR-04 显式触发）、`Metrics() Metrics`（AC-030，`Close` 后仍可读）。
+- 纯值别名 `RuntimeInfo`/`Metrics`/`Limits`/`Capabilities`（现含 `Platform`）/`FilterView`；根自有结构 `StreamConfig`/`HealthConfig`/`ReconnectPolicy`。
+- `Request` 新增 `SourceReader io.Reader` / `DestinationWriter io.Writer`（与 `InputPath`/`OutputPath` 各自互斥，恰好二选一）；`Result` 新增 `FilterName`/`LoadDuration`/`ExportDuration`/`OutputValidated`。
+- 删除死字段 `Endpoint.Network`、`RemoteConfig.ConnectTimeout`：连接恒为 TCP，超时由 worker 池 `DialTimeout`（默认 15s）与 URP dial 超时（默认 10s）统一约束。
+- `ConvertStream` 关闭语义与 `ConvertBatch` 对齐：已关闭 Converter 恰好发一条 `Result{Err: SDK_CLOSED}` 后关通道；逐项根包校验错误保留原始根包错误；`ctx` 取消停止生产 goroutine。
+- `MaxOutputSize` 默认 **512MiB**（`WithLimits(..., 0, ...)` 显式关闭；未调用 `WithLimits` 的零值 Config 保持默认）；导出看门狗超限提前中止 `storeToURL`，导出 temp 计入 staging 配额。
+- **RetryPolicy fail-fast**（Q7 定案）：引擎 `New` 对非零 `RetryPolicy` 报 "task retry not implemented in v1.0"，不静默忽略；FR-13 保持 v1.1 延期，根 Config 不暴露重试字段。
+- CLI 全走根公共 API：错误码用根包 20 公共码词表（不再输出引擎内部码）；`convert` 密码优先级 `--password` > `--password-file`（`-` = stdin）> `LO_PASSWORD`，密码不回显日志/错误；`--read-only` CLI 默认 true（安全默认），SDK `Request` 零值 false，差异显式文档化；`signal.NotifyContext(SIGINT/SIGTERM)` 优雅 `Close`；`--help` exit 0（用法错误仍 1/2）。
+- examples 14 场景全部只用根公共 API（含 no-internal-imports 守卫测试）。
+
+**验证**: 代码修复轮整模块 `CGO_ENABLED=0` 构建通过；文档同步轮 lint 复核见 §6.11。
+
+### D18 [已定] RuntimeInfo.Platform 留空（镜像 BuildID 的 M2 决策，PRD H8；2026-11-16）
+
+**背景**: FR-14 的 `RuntimeInfo` 含 `Platform` 字段，需要确定其数据来源。
+
+**决策**: `Platform` **恒空**，与 `BuildID` 的 M2 决策同一口径：references 裁剪树不含 `officecfg/Setup.xcs`，`/org.openoffice.Setup/Product` 模式没有可稳定读取的远端 platform/OS 属性；客户端自身 OS 不是远端 Runtime 的事实，猜测填充违反 PRD H8（不虚构运行时未确认的字段）。`Capabilities.Platform` 同样留空。未来若确认稳定远端来源（经核验的 Setup 属性或官方 IDL 属性），另行决策回填。
+
+**影响**: `internal/uno`/`internal/engine`/根包三层 `Platform` 一致留空；examples `capabilities` 场景与 sdk-guide/protocol/architecture 文档均显式说明「BuildID/Platform 恒空」的原因。
+
 ---
 
 ## 2. 待用户确认 / 待实测问题
@@ -350,9 +384,11 @@ go test ./urp/ -run TestReal -v -count=1   # 无需 LO，向量已内嵌
 `desktop/` 模块虽未在稀疏检出中，但运行时已证实该 OID 有效，无需补检即可确认此常量。
 官方 Java 客户端用同一 URL 也解析成功，且得到**相同的 context OID**（第 5 节）。
 
-### Q7 [待确认] `WithRetryPolicy` 预留配置位的形态
+### Q7 [已定] `WithRetryPolicy` 预留配置位的形态：fail-fast
 
-A8/FR-13 规定 v1.0 不实现任务级重试，仅预留配置位。预留为「接受但校验后忽略」还是「接受并在 `New()` 报错提示未实现」？当前倾向：**接受配置、校验合法性、不生效**，并在文档标注 v1.0 未启用（AC-026 只验证「未启用任务重试」）。
+A8/FR-13 规定 v1.0 不实现任务级重试，仅预留配置位。预留为「接受但校验后忽略」还是「接受并在 `New()` 报错提示未实现」？
+
+**定案（2026-11-16 代码审查修复轮）**: 采用「**非零值在 `New()` 拒绝**」——引擎 `RetryPolicy` 仅接受零值，`MaxAttempts > 0` 或 `RetryableCodes` 非空即报 "task retry not implemented in v1.0"（fail-fast，避免调用方误以为重试已生效）；类型保留使 v1.1 落地时签名稳定。根包 `Config` 不暴露重试字段。FR-13 保持 v1.1 延期，AC-026「未启用任务级重试」由该行为满足。见 D17。
 
 ### Q8 [已定] 流式接口形态：channel + `iter.Seq2` 双形态
 
@@ -563,6 +599,7 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
 | 2026-11-15 | 处理用户「q11 配置暂时保留维持现状 / q12 允许」：Q11 定稿为暂时接受并写明复议触发点；执行 sparse-checkout 补齐 `cppuhelper`/`remotebridges`/`ridljar`，逐行对照 `unourl.cxx` 与 `connector.cxx` 核验 URL 解析，**修正 2 处真实偏差**（参数值字符集过度校验、host 缺省值），保留 port 严格校验并记录理由，核验 TCP_NODELAY 为非问题；新增 3 个测试。`sal` 未授权检出，非 ASCII 值行为标为未核验。`make check` 全绿。 |
 | 2026-11-15 | **M2 完成**：定稿 `docs/spec/spec-001-m2-minimal-conversion.md`；落地 `ConfigNode`、不可变能力快照（`DiscoverCapabilities`）、纯函数 Filter 解析（`ResolveFilter` + 4 个稳定错误类别）及确定性单测；真实 Runtime 集成测试补齐三类文档转换（DOCX/XLSX/PPTX→PDF，中文/空格/`#` 输入输出路径）。`make check` 全绿（含 race）。详见第 6 节。 |
 | 2026-11-15 | **D14**：用户批准 `docs/design.md` 为 v1.0 统一技术设计基线（Standalone 进程管理、允许 x/crypto、增量 API 布局）。同步修订 `AGENTS.md` 三处约束；开始按 design Gate 1~4 补充 `transport/`、根包 `loconvert` API、`internal/runtime/`。 |
+| 2026-11-16 | **代码审查修复轮文档同步**：新增 D16（RSS/MaxMemoryBytes 回收延期）、D17（根 SDK 补齐 P0 暴露：Limits/Stream/Health/Reconnect、Runtime/RefreshCapabilities/Metrics、流式字段、ConvertStream 关闭语义、RetryPolicy fail-fast）、D18（Platform 留空，H8）；Q7 定案为 fail-fast。同步 deployment/release/sdk-guide/streaming/architecture/protocol/m4-bench-report 至最终根 API；design.md §19 补 RSS 延期现状注记；prd-001-fr-ac 追踪矩阵补实现状态补记；`.golangci.yaml` goheader 模板由 MIT 修正为 Apache-2.0。见 §6.11。 |
 
 ---
 
@@ -860,3 +897,28 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 - 已知限制：legacy `.doc` 同为 OLE2 复合文件，加载失败会被容器嗅探误判为加密（sniff.go 已注明，本次未改判定精度）；无 `InteractionHandler`，不提供交互式/回调式密码输入；26.2.x 的密码加载行为未验证（待 CI）。
 
 **验证**：单测（`loadProps` 密码属性、两种失败形态分类、FR-08 闭环表、CLI 密码映射/长度/CRLF/互斥）；真实 Runtime 集成（ODF+OOXML 各 3 种密码组合、不同密码的 Batch 与 Stream、单项错密码只失败该项）；`make check`（含 race）、`make cross`、全仓 lint 0 issues、文档链接检查。
+
+### 6.11 代码审查修复轮：安全加固 + 根 SDK P0 暴露 + 文档/配置同步（M5 后续）
+
+- 日期：2026-11-16　|　需求：代码审查修复（底层 + 根 SDK + CLI + examples）完成后，同步文档与 `.golangci.yaml` 至代码实际状态；决策登记见 D16/D17/D18，Q7 定案 fail-fast。
+- **结论：文档/配置同步完成；goheader 模板修正为 Apache-2.0 且自身 0 告警，但因全量 lint 存在 11 个无关的既有告警，按「启用后全量 0 issues 才启用」门槛暂保持禁用。**
+
+**代码修复摘要（前一轮完成，此处留档索引）**
+- `internal/urp`：wire 驱动类型解析有界（深度 ≤8 / 名长 ≤4096 / 注册表条目 ≤4096）、sequence 预分配收紧 `min(n,1024)`、写侧缓存事务化、pending TTL 30s、写队列上限 1024（`ErrQueueFull`）、TCP dial 10s。
+- `internal/uno`：远程引用全部 `defer Release`；`internal/worker`：`DialTimeout` 默认 15s 兜底初始 dial。
+- `internal/engine`：staging 拷贝 ctx 感知（每块检查 + `runIO`）、白名单文件操作前再解析（防 TOCTOU）、`LoadOptions` 拒绝重复 `Password`/`ReadOnly`、导出看门狗提前中止并把导出 temp 计入配额、zip 嗅探条目 ≤10000 / 中央目录 ≤16MiB。
+- `internal/runtime/standalone`：`Setpgid` + `kill(-pgid)` SIGTERM→SIGKILL 整组回收、基目录强制 0700、监管日志走注入 `slog`。
+- 根 SDK P0 暴露与 CLI/examples 同步：见 D17；加固点详表见 `docs/architecture.md` §6.1 与 `docs/protocol.md` §2.1。
+
+**文档同步（本轮）**
+- `deployment.md`（D14 模式职责拆分、CLI 仅 remote-TCP、配额含导出 temp、公共错误码）、`release.md`（唯一直接依赖 x/crypto）、`reports/m4-bench-report.md`（internal/engine 路径 + 根 Metrics）、`sdk-guide.md` / `streaming.md`（最终根 API：With* 选项表、流式字段、ConvertStream 关闭语义、512MiB 默认、RetryPolicy fail-fast、Platform 恒空）、`architecture.md` / `protocol.md`（安全加固表、15 Code/14 哨兵、20 公共码）、`design.md` §19（RSS 延期注记，D16）、`prd-001-fr-ac.md`（C.1 实现状态补记，FR-12/AC-018/FR-20/FR-14 → 根公共 API 已满足，FR-13 保持 v1.1 延期）。
+
+**goheader 处理与 lint 验证**
+- `.golangci.yaml` goheader 模板 `SPDX-License-Identifier: MIT` → `Apache-2.0`（与 LICENSE 及全部文件头一致；`{{ YEAR }}` 内置值当前返回 2026）。
+- 评估：临时从 disable 列表移除 goheader 后 `golangci-lint config verify --config .golangci.yaml` 通过；`golangci-lint run --config .golangci.yaml ./...` 报 **11 issues，goheader 自身 0 告警**（模板与全部文件头匹配），其余为既有无关告警：errcheck 1（`convert_stream_test.go:157`）、funcorder 2（`convert_stream_test.go:37/174`）、wsl_v5 8（`convert.go:184/606`、`options_test.go:88/93`、`convert_stream_test.go:131/178/184`、`cmd/lo-convert/convert_password_test.go:56`）。
+- **验证轮收尾（同日）**：上述 11 处告警已在核验轮全部修复（funcorder 将 `newFakeEngineConverter`/`waitGoroutinesGone` 移至导出测试之后；errcheck 经 `errors.Is(err, res.Err)` 不变式检查消解；wsl_v5 补齐空行），复跑全量 lint **0 issues**、`gofmt -l` 清洁。goheader **仍保持禁用**，最终理由更新为：内置 `{{ YEAR }}` 只返回当年，无法匹配 AGENTS.md 规定的未来年份区间头（如 2026-2027），启用会在次年产生误报；模板保留 Apache-2.0 以备未来处理年份语义后启用。`config verify` 通过。
+
+**遗留不一致（超出本轮文件所有权，待代码侧修复）**
+- ~~上述 11 个 lint 告警~~：已在验证轮全部修复，全量 lint 0 issues。
+- ~~`examples/README.md:13`「默认从 converter/testdata 读取」~~：已改为 `internal/engine/testdata`。
+- ~~`examples/README.md:32` errors 场景写 `CANCELED`~~：已改为精确公共码 `CONVERSION_CANCELED`（`errors.go:34`）。

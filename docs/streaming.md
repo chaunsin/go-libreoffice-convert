@@ -14,7 +14,7 @@
 
 | 通道 | 触发 | 行为 |
 | --- | --- | --- |
-| **L1 路径直通** | `Request.Source` 为本地路径 | LO 直接读源文件，SDK 零 staging、零 spill 计数 |
+| **L1 路径直通** | `Request.InputPath` 为本地路径 | LO 直接读源文件，SDK 零 staging、零 spill 计数 |
 | **L2 缓冲** | `SourceReader` 且 staged 总量 < `SpillThreshold` | 分块 staging，按「缓冲」计入 `BufferedBytes` |
 | **L3 spill** | `SourceReader` 且 staged 总量 ≥ `SpillThreshold` | 分块 staging，计入 `Spills` |
 
@@ -26,20 +26,22 @@
 
 | 接口 | 形态 | 语义 |
 | --- | --- | --- |
-| `ConvertStream(ctx, <-chan Request) <-chan Result` | channel | 逐项产出、**输入同序**、并发 ≤ `MaxWorkers`、in-flight ≤ `MaxWorkers + Prefetch` |
-| `ConvertIter(ctx, func(yield)) iter.Seq2[Result, error]` | 迭代器 | `ConvertStream` 的薄适配；break 出循环即取消生产与在途任务 |
-| `ConvertBatch(ctx, []Request)` | 切片 | 小批量便利接口；等长同序，单项失败不中断 |
+| `ConvertStream(ctx, <-chan *Request) <-chan *Result` | channel | 逐项产出、**输入同序**、并发 ≤ `MaxWorkers`、in-flight ≤ `MaxWorkers + Prefetch` |
+| `ConvertIter(ctx, func(yield func(*Request) bool)) iter.Seq2[*Result, error]` | 迭代器 | `ConvertStream` 的薄适配；break 出循环即取消生产与在途任务 |
+| `ConvertBatch(ctx, []*Request) ([]*Result, error)` | 切片 | 小批量便利接口；等长同序，单项失败不中断 |
 
 - **背压**：输入读取、任务派发、结果写出都受通道容量约束；消费端放慢速度会反向压住生产端，不会堆积全量结果。
-- **取消**：`ctx` 取消停止派发；在途任务按各自期限收敛；未派发项标记 context 错误，不静默丢弃。
-- **逐项错误**：单项失败随对应 `Result.Err` 返回，不中断整个流。
-- **每请求独立密码**：`Request.Password` 随每个请求进入它自己的加载属性，流式中可混合明文文件与不同密码的加密文件（实测 `ConvertStream` 三文件不同密码全部成功）。
+- **取消**：`ctx` 取消停止生产 goroutine 与派发；在途任务按各自期限收敛；未派发项标记 context 错误，不静默丢弃。
+- **关闭语义**：关闭输入 channel 正常结束流；**已 `Close` 的 Converter 恰好发一条 `Result{Err: SDK_CLOSED}` 后关闭结果通道**（与 `ConvertBatch` 的整体不可用口径对齐）。
+- **逐项错误**：单项失败随对应 `Result.Err` 返回，不中断整个流；根包校验失败的项保留**原始根包错误**（不被引擎错误覆盖）。
+- **每请求独立密码**：`Options["password"]` 随每个请求进入它自己的加载属性，流式中可混合明文文件与不同密码的加密文件（实测 `ConvertStream` 三文件不同密码全部成功）。
 - CLI `batch` 复用同一流式管道，不另实现批量路径（FR-19）。
 
 ## 4. 临时文件与配额（AC-029）
 
-- 私有临时目录 `0700`（自建时 `Close` 自动删除），文件名随机后缀；导出临时文件 `0600` 且与最终目标同目录同 FS（原子替换前提）。
-- 配额按 staging 字节分块预留：超出 `TempFileQuota` 时任务在 `reserve()` 中**背压等待**，等待可被 `ctx` 取消；单文件超过 `MaxTempFileSize` 或总量超过 `MaxInputSize` 直接拒绝。
+- 私有临时目录 `0700`（自建时 `Close` 自动删除；指定 `TempDir` 时强制校验存在、可写、权限 0700），文件名随机后缀；导出临时文件 `0600`：路径模式与最终目标同目录同 FS（原子替换前提），`DestinationWriter` 模式落在 staging 目录、校验后再拷贝给 writer。
+- 配额按 staging 字节分块预留：超出 `TempFileQuota` 时任务在 `reserve()` 中**背压等待**，等待可被 `ctx` 取消；单文件超过 `MaxTempFileSize` 逐块即拒，staged 总量超过 `MaxInputSize` 在拷贝完成后拒绝。拷贝本身 ctx 感知：每块检查 `ctx.Err()`，挂死的 reader 不能把任务拖过期限。
+- **导出看门狗**：`MaxOutputSize`（默认 512MiB，`WithLimits(..., 0, ...)` 显式关闭）在 LO 写入导出期间按观测增长计费到 staging 配额，超限或配额不足即取消导出上下文提前中止 `storeToURL`；校验阶段再次核对最终大小。
 - 所有路径（成功、失败、超时、取消、close veto）任务结束即清理 staged 输入与临时输出；M4 的 1000 次稳定性与三通道基准均实测残留为 0。
 - 未注册输出格式校验降级为「存在且非空」并在 `Result.OutputValidated=false` 标注。
 
@@ -47,21 +49,22 @@
 
 ## 5. 配置（FR-20）
 
+以下均为**根包 `loconvert` 公共选项**（对应 `Config.Stream` / `StreamConfig`，也可经 `WithConfig` 整体设置）：
+
 | Option | 默认 | 作用 |
 | --- | --- | --- |
-| `WithStreamBufferSize(n)` | 64 KiB | staging/复制块大小（同时影响配额预留粒度） |
-| `WithMaxBufferSize(n)` | 8 MiB | 块大小上限 |
-| `WithSpillThreshold(n)` | 8 MiB | L2/L3 分类阈值（须 ≥ 块大小） |
+| `WithStreamBufferSize(n)` | 64 KiB | staging/复制块大小（同时影响配额预留粒度）；根包校验 ≤ 8 MiB（上限固定，引擎层另有 `WithMaxBufferSize` 可调） |
+| `WithSpillThreshold(n)` | 8 MiB | L2/L3 分类阈值（须 ≥ 生效块大小） |
 | `WithMaxTempFileSize(n)` | 256 MiB | 单 staged 输入上限 |
-| `WithTempFileQuota(n)` | 1 GiB | 全局 staging 字节配额、背压触发点 |
-| `WithTempDir(path)` | 自动创建 0700 子目录 | 私有 staging 目录 |
-| `WithStreamPrefetch(n)` | `min(MaxWorkers, 2)` | 结果预取深度（也限制 in-flight 上限） |
+| `WithTempFileQuota(n)` | 1 GiB | 全局 staging 字节配额（含导出临时文件计费）、背压触发点 |
+| `WithTempDir(path)` | 自动创建 0700 子目录 | 私有 staging 目录（指定时须存在、可写、权限 0700） |
+| `WithStreamPrefetch(n)` | `min(MaxWorkers, 2)` | 结果预取深度（也限制 in-flight 上限），1 ≤ n ≤ 生效 `MaxWorkers` |
 
-非法值在 `New()` 阶段报错（AC-013）：块大小为正、`MaxBufferSize ≥ StreamBufferSize`、`SpillThreshold ≥ StreamBufferSize`、大小/配额为正。
+非法值在 `New()` 阶段报 `INVALID_CONFIG`（AC-013）：块大小为正且 ≤ 8 MiB、`SpillThreshold ≥ StreamBufferSize`、大小/配额为正、Prefetch 在范围内。
 
 ## 6. 可观测性：`Converter.Metrics()`
 
-AC-030 新增的累计计数器快照（原子读，跨字段不构成一致快照）：
+AC-030 新增的累计计数器快照，**根包公共 API**：`loconvert.Converter.Metrics()` 返回纯值别名 `loconvert.Metrics`（无 UNO 类型；原子读，跨字段不构成一致快照），`Close` 后仍可读以便报告最终资源占用：
 
 | 字段 | 含义 |
 | --- | --- |

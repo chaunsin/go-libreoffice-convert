@@ -11,7 +11,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
+	loconvert "github.com/chaunsin/go-libreoffice-convert"
 )
 
 // sceneBasic is the smallest complete flow: path in, path out, one Convert.
@@ -66,11 +66,10 @@ func sceneStreamIO(ctx context.Context, args []string) error {
 
 	var pdf bytes.Buffer
 
-	res, err := c.Convert(ctx, engine.Request{
+	res, err := c.Convert(ctx, &loconvert.Request{
 		SourceReader:      bytes.NewReader(data),
 		DestinationWriter: &pdf,
-		Format:            "pdf",
-		AutoDetectFilter:  true,
+		OutputFormat:      "pdf",
 	})
 	if err != nil {
 		return fmt.Errorf("stream Convert: %w", err)
@@ -122,12 +121,13 @@ func sceneFilterData(ctx context.Context, args []string) error {
 
 	printResult("filter-data", res)
 
-	_, _ = fmt.Fprintf(os.Stdout, "output: %s (PageRange=1 Quality=90 ExportBookmarks=true)\n", req.Destination)
+	_, _ = fmt.Fprintf(os.Stdout, "output: %s (PageRange=1 Quality=90 ExportBookmarks=true)\n", req.OutputPath)
 	return nil
 }
 
-// sceneErrors shows the classified error contract: stable Code/Op plus the
-// errors.Is sentinels. Each case is deterministic and needs no special fixture.
+// sceneErrors shows the classified error contract: stable Code/Op plus
+// errors.Is matching by public error code. Each case is deterministic and
+// needs no special fixture.
 func sceneErrors(ctx context.Context, args []string) error {
 	src, err := firstSource(args)
 	if err != nil {
@@ -147,46 +147,46 @@ func sceneErrors(ctx context.Context, args []string) error {
 
 	// 1. A missing source is rejected in validate, before any URP call.
 	_, missingErr := c.Convert(ctx, baseRequest(filepath.Join(dir, "missing.docx"), filepath.Join(dir, "missing.pdf")))
-	showError("missing source", missingErr, engine.ErrInvalidRequest)
+	showError("missing source", missingErr, loconvert.ErrInvalidConfig)
 
-	if !errors.Is(missingErr, engine.ErrInvalidRequest) {
-		return fmt.Errorf("missing source: want ErrInvalidRequest, got %w", missingErr)
+	if !errors.Is(missingErr, &loconvert.Error{Code: loconvert.ErrInvalidConfig}) {
+		return fmt.Errorf("missing source: want INVALID_CONFIG, got %w", missingErr)
 	}
 
 	// 2. A format absent from the runtime Filter table.
-	_, formatErr := c.Convert(ctx, engine.Request{
-		Source: src, Destination: filepath.Join(dir, "unknown.pdf"),
-		Format: "does_not_exist", AutoDetectFilter: true,
+	_, formatErr := c.Convert(ctx, &loconvert.Request{
+		InputPath: src, OutputPath: filepath.Join(dir, "unknown.pdf"),
+		OutputFormat: "does_not_exist",
 	})
-	showError("unknown format", formatErr, engine.ErrUnsupportedFormat)
+	showError("unknown format", formatErr, loconvert.ErrUnsupportedFormat)
 
-	if !errors.Is(formatErr, engine.ErrUnsupportedFormat) {
-		return fmt.Errorf("unknown format: want ErrUnsupportedFormat, got %w", formatErr)
+	if !errors.Is(formatErr, &loconvert.Error{Code: loconvert.ErrUnsupportedFormat}) {
+		return fmt.Errorf("unknown format: want UNSUPPORTED_FORMAT, got %w", formatErr)
 	}
 
-	// 3. An already-canceled context is reported as TIMEOUT, not INTERNAL.
+	// 3. An already-canceled context is reported as CONVERSION_CANCELED.
 	canceledCtx, cancel := context.WithCancel(ctx)
 	cancel()
 
 	_, canceledErr := c.Convert(canceledCtx, baseRequest(src, filepath.Join(dir, "canceled.pdf")))
-	showError("canceled context", canceledErr, engine.ErrTimeout)
+	showError("canceled context", canceledErr, loconvert.ErrCanceled)
 
-	if !errors.Is(canceledErr, engine.ErrTimeout) {
-		return fmt.Errorf("canceled context: want ErrTimeout, got %w", canceledErr)
+	if !errors.Is(canceledErr, &loconvert.Error{Code: loconvert.ErrCanceled}) {
+		return fmt.Errorf("canceled context: want CONVERSION_CANCELED, got %w", canceledErr)
 	}
 
 	_, _ = fmt.Fprintln(os.Stdout, "all three failures were classified without panics or hangs")
 	return nil
 }
 
-func showError(label string, err, want error) {
-	var cerr *engine.Error
+func showError(label string, err error, want loconvert.ErrorCode) {
+	var cerr *loconvert.Error
 
 	if !errors.As(err, &cerr) {
-		_, _ = fmt.Fprintf(os.Stdout, "%s: %v (not a *engine.Error)\n", label, err)
+		_, _ = fmt.Fprintf(os.Stdout, "%s: %v (not a *loconvert.Error)\n", label, err)
 		return
 	}
 
-	_, _ = fmt.Fprintf(os.Stdout, "%s: code=%s op=%s matches_expected_sentinel=%t cause=%v\n",
-		label, cerr.Code, cerr.Op, errors.Is(err, want), cerr.Err)
+	_, _ = fmt.Fprintf(os.Stdout, "%s: code=%s op=%s matches_expected_code=%t cause=%v\n",
+		label, cerr.Code, cerr.Op, errors.Is(err, &loconvert.Error{Code: want}), cerr.Cause)
 }

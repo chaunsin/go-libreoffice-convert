@@ -6,6 +6,7 @@ package standalone
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -35,6 +36,10 @@ func TestNewDefaultsAndClose(t *testing.T) {
 		t.Error("Transport() is nil")
 	}
 
+	if r.cfg.Logger == nil {
+		t.Error("default Logger is nil")
+	}
+
 	if len(r.Endpoints()) != 0 {
 		t.Errorf("Endpoints() before Start = %v, want empty", r.Endpoints())
 	}
@@ -61,6 +66,35 @@ func TestNewDefaultsAndClose(t *testing.T) {
 func TestNewExecutableNotFound(t *testing.T) {
 	if _, err := New(Config{Executable: "/nonexistent/soffice-xyz"}); err == nil {
 		t.Fatal("missing executable accepted")
+	}
+}
+
+func TestNewForcesBaseDirPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits are not meaningful on Windows")
+	}
+
+	exe := fakeExecutable(t)
+	base := filepath.Join(t.TempDir(), "base")
+
+	if err := os.MkdirAll(base, 0o755); err != nil { //nolint:gosec // G301: deliberately loose pre-existing dir to prove New tightens it.
+		t.Fatalf("create base dir: %v", err)
+	}
+
+	r, err := New(Config{Executable: exe, RuntimeDir: base})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	defer func() { _ = r.Close() }()
+
+	info, err := os.Stat(base)
+	if err != nil {
+		t.Fatalf("stat base dir: %v", err)
+	}
+
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("base dir perm = %o, want 0700", perm)
 	}
 }
 

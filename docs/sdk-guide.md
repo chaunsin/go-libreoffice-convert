@@ -26,7 +26,7 @@ defer func() { _ = c.Close() }()
 c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
     Mode: loconvert.ModeRemote,
     Remote: loconvert.RemoteConfig{
-        Endpoints: []loconvert.Endpoint{{ID: "lo-1", Network: "tcp", Address: "127.0.0.1:2002"}},
+        Endpoints: []loconvert.Endpoint{{ID: "lo-1", Address: "127.0.0.1:2002"}},
         SSH: transport.SSHConfig{
             Address: "bastion.example.com:22", User: "convert",
             PrivateKeyPath: "/home/convert/.ssh/id_ed25519",
@@ -36,7 +36,7 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 }))
 ```
 
-`Mode` 只有 `ModeStandalone` / `ModeRemote`。Remote 的 SSH 与自定义 `Transport` 互斥；没有安全 Transport 时 `New` 拒绝降级为明文 TCP。`Endpoint.Address` 是 **SSH 服务器可达**的地址，不是 Go 客户端的公网地址。
+`Mode` 只有 `ModeStandalone` / `ModeRemote`。Remote 的 SSH 与自定义 `Transport` 互斥；没有安全 Transport 时 `New` 拒绝降级为明文 TCP。`Endpoint` 只有 `ID`/`Address` 两个字段，连接恒为 TCP（无 `Network` 字段）；`Endpoint.Address` 是 **SSH 服务器可达**的地址，不是 Go 客户端的公网地址。连接超时由 worker 池的 dial 超时统一约束（默认 15s，URP 层 TCP 拨号默认 10s），`RemoteConfig` 不再有 `ConnectTimeout` 字段。
 
 ## 2. 配置（根包 `options.go`）
 
@@ -46,26 +46,47 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | --- | --- |
 | `Mode` | `ModeStandalone` / `ModeRemote` |
 | `Standalone` | `StandaloneConfig`：`Executable`/`WorkerCount`/`RuntimeDir`/`ProfileDir`/`StartupTimeout`/`ShutdownTimeout`/`RestartLimit`/`RestartBackoff` |
-| `Remote` | `RemoteConfig`：`Endpoints`/`SSH`/`Transport`/`ConnectTimeout` |
+| `Remote` | `RemoteConfig`：`Endpoints`/`SSH`/`Transport`（SSH 与自定义 Transport 互斥） |
 | `Pool` | `PoolConfig`：`MaxWorkers`/`QueueSize`/`MaxTasksPerWorker`/`MaxWorkerLifetime` |
 | `Timeout` | `TimeoutConfig`：`TaskTimeout`（每任务上限，与调用方 `ctx` 取最严格） |
+| `Limits` | `Limits`（纯值别名）：`MaxInputSize`/`MaxOutputSize`/`AllowedDirs`，安全上限（FR-12 / AC-018） |
+| `Stream` | `StreamConfig`（根包自有）：`BufferSize`/`SpillThreshold`/`MaxTempFileSize`/`TempFileQuota`/`Prefetch`/`TempDir`，staging 与背压（FR-19 / FR-20） |
+| `Health` | `HealthConfig`（根包自有）：`Interval`/`Timeout`/`Failures`，FR-08 健康仲裁节奏 |
+| `Reconnect` | `ReconnectPolicy`（根包自有）：`MaxAttempts`/`InitialInterval`/`BackoffFactor`/`MaxInterval`/`TotalWindow`，FR-09 重连退避 |
 
 `StandaloneConfig.RestartLimit`（≤0 默认 3）/`RestartBackoff`（≤0 默认 1s）约束 worker 进程意外退出后的重启；重启复用同一 loopback 端口，引擎重连重建 UNO 会话（design.md §6.1/§18.4）。`PoolConfig.QueueSize` 必须为正，池从不无界排队；`MaxTasksPerWorker`/`MaxWorkerLifetime` 为可选回收阈值（design.md §19），0 关闭。
 
-> 引擎级调优（目录白名单、大小上限、staging 缓冲/spill/配额、健康检查节奏、重连退避、`Metrics`）位于 `internal/engine`，由 Runtime 与引擎默认值管理，**不在根包公共 API 暴露**。需要这些开关的内部调用方直接使用 `internal/engine.Option`。
+`Limits`/`Stream`/`Health`/`Reconnect` 的零值保持引擎默认；对应的 `With*` 选项（与 `WithConfig`/`WithLogger` 并列）：
+
+| Option | 默认 | 作用 |
+| --- | --- | --- |
+| `WithLimits(maxInput, maxOutput, allowedDirs...)` | 输入不限；输出 **512MiB**；白名单关闭 | 安全上限。`maxInput=0` 不限；**`maxOutput=0` 显式关闭输出上限**（未调用 `WithLimits` 的零值 Config 保持 512MiB 默认）；白名单目录须非空 |
+| `WithStreamBufferSize(n)` | 64 KiB | staging/复制块大小（根包校验 ≤ 8 MiB） |
+| `WithSpillThreshold(n)` | 8 MiB | L2/L3 分类阈值（须 ≥ 生效块大小） |
+| `WithMaxTempFileSize(n)` | 256 MiB | 单个 staging 文件上限 |
+| `WithTempFileQuota(n)` | 1 GiB | 全局 staging 字节配额（含导出临时文件计费）、背压触发点 |
+| `WithStreamPrefetch(n)` | `min(MaxWorkers, 2)` | 流式结果预取深度（1 ≤ n ≤ 生效 MaxWorkers） |
+| `WithTempDir(path)` | 自动创建 0700 子目录 | 私有 staging 目录（指定时须存在、可写、权限 0700） |
+| `WithHealthCheck(interval, timeout, failures)` | 10s / 5s / 3 次 | 健康仲裁节奏（零值字段各自取默认） |
+| `WithReconnectPolicy(p)` | 3 次 / 200ms / ×2 / 5s / 30s | 重连退避（非零值时 `MaxAttempts≥1`、间隔为正、`BackoffFactor≥1`、`MaxInterval≥InitialInterval`、`TotalWindow>0`） |
+| `WithTaskTimeout(d)` | 90s | 每任务 L3 期限，与 `ctx`、`Options["timeout"]` 取最严格 |
+
+非法值一律在 `New` 阶段以 `INVALID_CONFIG` 拒绝（AC-013），不推迟到首个任务。流式调优的完整语义见 [流式与缓冲策略](streaming.md)。
 
 ## 3. Request / Result
 
-`Request`（design.md §8.6，v1.0 为本地路径转换）：
+`Request`（design.md §8.6）：输入是本地路径（`InputPath`）**或**字节流（`SourceReader`），输出是本地路径（`OutputPath`）**或**字节流（`DestinationWriter`），两组各自**恰好二选一**，同时设置或同时为空都在 `Convert` 校验阶段拒绝（`INVALID_CONFIG`）。
 
 | 字段 | 说明 |
 | --- | --- |
-| `InputPath` / `OutputPath` | 必填：源/目标本地路径（LO 经 `file://` 读写，须同主机共享文件系统） |
+| `InputPath` / `OutputPath` | 路径模式：源/目标本地路径（LO 经 `file://` 读写，路径须对 LO 主机可见） |
+| `SourceReader` | `io.Reader` 字节流输入（FR-20），与 `InputPath` 互斥；字节先 staging 到私有 0700 临时文件再交 LO 加载（LO 只接受 `file://` URL） |
+| `DestinationWriter` | `io.Writer` 字节流输出，与 `OutputPath` 互斥；导出先落 staging 目录、经校验后再拷贝给 writer |
 | `InputFormat` | 仅信息性；引擎自动探测输入类型 |
 | `OutputFormat` | 目标格式，`.PDF` / ` PDF ` / `pdf` 等价；只参与能力表匹配 |
 | `Options` | 可选每任务设置（见下） |
 | `FilterData` | 按文档类型的导出参数 `map[string]any`（编码为 `sequence<PropertyValue>`） |
-| `LoadOptions` | 可选加载属性 `map[string]any`（`Hidden`/`MacroExecutionMode`/`UpdateDocMode` 由引擎固定，不可覆盖） |
+| `LoadOptions` | 可选加载属性 `map[string]any`（`Hidden`/`MacroExecutionMode`/`UpdateDocMode` 由引擎固定，不可覆盖；`Password`/`ReadOnly` 键也被拒绝——它们由 `Options["password"]`/`Options["readOnly"]` 专有，重复键会在 wire 上冲突） |
 
 `Options` 支持的键（未知键或类型不符在 `Convert` 拒绝，`INVALID_CONFIG`）：
 
@@ -73,11 +94,11 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | --- | --- | --- |
 | `"password"` | `string` | 加密文档密码，作为 `MediaDescriptor.Password` 传给 LO；**解密在 LO 进程内完成**，SDK 不接触明文/密钥、不落盘/缓存/记录日志 |
 | `"filter"` | `string` | 显式内部 FilterName（优先级最高，覆盖格式匹配） |
-| `"readOnly"` | `bool` | 只读加载，建议 true 避免 LO 生成锁文件 |
-| `"overwrite"` | `bool` | 替换已存在目标 |
+| `"readOnly"` | `bool` | 只读加载，建议 true 避免 LO 生成锁文件。**SDK 零值为 false；`lo-convert` CLI 默认 true（安全默认），两者差异是显式设计** |
+| `"overwrite"` | `bool` | 为 spec 兼容而接受，**当前无实际效果**（目标总是被原子替换） |
 | `"timeout"` | `time.Duration` | 每任务期限（L2） |
 
-`Result`：`InputPath/OutputPath/InputFormat/OutputFormat`、`Size`、`Duration`、`WorkerID`、`LibreOfficeVersion`、`Err`（批量/流式/迭代器的单项失败，nil 即成功）。`Convert` 同时把失败作为第二个返回值。
+`Result`：`InputPath/OutputPath/InputFormat/OutputFormat`、`FilterName`（引擎实际解析使用的内部过滤器）、`Size`、`Duration`（端到端墙钟）、`LoadDuration`/`ExportDuration`（加载/导出阶段耗时，FR-06 基准用）、`OutputValidated`（静态签名表是否校验了输出；未注册格式降级为存在+非空并标 false，A10）、`WorkerID`、`LibreOfficeVersion`、`Err`（批量/流式/迭代器的单项失败，nil 即成功）。`Convert` 同时把失败作为第二个返回值。
 
 ### 3.1 按文档类型的个性化参数
 
@@ -106,12 +127,17 @@ req := &loconvert.Request{
 | --- | --- |
 | `Convert(ctx, *Request) (*Result, error)` | 单任务完整生命周期 |
 | `ConvertBatch(ctx, []*Request) ([]*Result, error)` | 等长同序，单项失败在 `Result.Err`；整体 `error` 仅表整体不可用（全部 `SDK_CLOSED`/`WORKER_UNHEALTHY`） |
-| `ConvertStream(ctx, <-chan *Request) <-chan *Result` | 逐项产出、同序、背压、`ctx` 取消可终止；关闭输入 channel 结束流 |
+| `ConvertStream(ctx, <-chan *Request) <-chan *Result` | 逐项产出、同序、背压、`ctx` 取消停止生产 goroutine；关闭输入 channel 结束流；**已关闭的 Converter 恰好发一条 `Result{Err: SDK_CLOSED}` 后关闭结果通道**（与 `ConvertBatch` 对齐）；根包校验失败的项保留原始根包错误 |
 | `ConvertIter(ctx, func(yield func(*Request) bool)) iter.Seq2[*Result, error]` | 迭代器形式，break 即取消生产 |
 | `HealthCheck(ctx) error` | 是否有健康 Worker 可达 |
 | `Version() VersionInfo` | 连接时捕获的 LibreOffice 版本 |
-| `Capabilities(ctx) (*Capabilities, error)` | 不可变能力快照视图（含 Filter 表） |
+| `Capabilities(ctx) (*Capabilities, error)` | 不可变能力快照视图（含 Filter 表与 `Platform` 字段） |
+| `Runtime(ctx) (*RuntimeInfo, error)` | 已连接 Runtime 身份（FR-14）：`ProductName`/`Version`/`BuildID`/`Platform` |
+| `RefreshCapabilities(ctx) error` | 显式重建所有未移除 Worker 的能力快照（FR-04；重连成功也会刷新） |
+| `Metrics() Metrics` | 累计计数器快照（AC-030），纯值、无 UNO 类型；**`Close` 后仍可读** |
 | `Close() error` | 幂等关闭引擎与 Runtime |
+
+`RuntimeInfo`/`Metrics`/`Limits`/`Capabilities`/`FilterView` 都是根包的**纯值别名**（指向 `internal/engine` 的同名视图类型），不暴露 UNO 引用；`StreamConfig`/`HealthConfig`/`ReconnectPolicy` 是根包自有结构。`BuildID` 与 `Platform` 恒空的原因见 §9。
 
 批量示例：
 
@@ -168,7 +194,7 @@ CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--pas
 | `EXECUTION_UNKNOWN` | `ErrExecutionUnknown` | 执行结果不确定，**不盲目重试** |
 | `SDK_CLOSED` | `ErrClosed` | `Close()` 后调用 |
 
-引擎内部 `internal/engine.Error{Op, Code, Source, Err}` 用 13 个哨兵细分（`ENCRYPTED_DOCUMENT`/`IO`/`CONNECTION` 等），根包按固定优先级映射为上表 20 个公共码；`Op` 标识失败阶段（`stage/acquire/load/filter/export/close/validate/finalize/cleanup/reconnect/capabilities`）。映射实现见根包 `errors.go`。
+引擎内部 `internal/engine.Error{Op, Code, Source, Err}` 用 15 个 `Code` / 14 个哨兵细分（`ENCRYPTED_DOCUMENT`/`IO`/`CONNECTION` 等，`INTERNAL` 为仅日志兜底、无业务哨兵），根包按固定优先级映射为上表 20 个公共码；`Op` 标识失败阶段（`stage/acquire/load/filter/export/close/validate/finalize/cleanup/reconnect/capabilities`）。映射实现见根包 `errors.go`。**CLI 与外部调用方只应匹配这 20 个公共码**，引擎内部码不是公共契约。
 
 ## 6. 超时（A9）
 
@@ -176,8 +202,11 @@ CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--pas
 
 ## 7. 安全限制（FR-12 / AC-018）
 
-- 引擎默认私有临时目录 `0700`、临时文件 `0600` 随机后缀；导出临时文件与目标同目录同 FS 以便原子替换。
-- 目录白名单、输入/输出大小上限、staging 配额由 `internal/engine` 管理；流式与 spill 路径同样受约束，不是绕过限制的旁路。
+- 引擎默认私有临时目录 `0700`、临时文件 `0600` 随机后缀；导出临时文件与目标同目录同 FS 以便原子替换。staging 基目录强制 `0700`（Standalone 的 RuntimeDir/ProfileDir 同样）。
+- 目录白名单、输入/输出大小上限、staging 配额经根包 `WithLimits` / `StreamConfig` 配置（§2），由 `internal/engine` 执行；流式与 spill 路径同样受约束，不是绕过限制的旁路。白名单比较基于**规范化并解析符号链接后的绝对路径**，且文件系统操作使用操作前再解析的规范路径（防校验与操作之间的符号链接替换，TOCTOU）。
+- `MaxOutputSize` 默认 **512MiB**（`WithLimits(..., 0, ...)` 显式关闭）：**导出看门狗**在 LO 写入过程中监控输出增长，超限提前中止导出，并把导出临时文件计入 staging 配额；校验阶段再次核对最终大小。
+- 容器嗅探有硬上限：zip 条目 ≤ 10000、中央目录 ≤ 16MiB，防止恶意容器撑爆解析内存。
+- URP 协议层加固（类型注册表深度/名长/条目上限、sequence 预分配收紧、写队列上限、pending TTL、dial 超时等）见 [URP 协议](protocol.md)。
 - SSH 仅公钥认证 + `known_hosts` 校验，无 `InsecureIgnoreHostKey`、无口令认证、不记录私钥/口令/文档内容。
 - **责任划分**：SDK 提供限制开关，部署侧负责容器/OS 级内存与网络隔离。
 
@@ -197,9 +226,11 @@ LO_TEST_ENDPOINT=127.0.0.1:2002 LO_TEST_ENDPOINTS=127.0.0.1:2008,127.0.0.1:2009 
 
 ## 9. 已知限制
 
-- LO 侧恒经 `file://`，不实现 LO 内部零落地流式（FR-18 候选）；根包 v1.0 为路径转换，字节流 IO（`SourceReader`/`DestinationWriter`）在 `internal/engine`。
+- LO 侧恒经 `file://`，不实现 LO 内部零落地流式（FR-18 候选）；字节流 IO（`Request.SourceReader`/`DestinationWriter`）已是根包公共 API，但输入仍先 staging 到私有临时文件再交 LO（见 [流式与缓冲策略](streaming.md)）。
 - 加密/损坏文档靠容器嗅探区分；支持 `Options["password"]` 静态透传，但无 `InteractionHandler`，**不提供交互式/回调式密码输入**，也不做应用层解密。
-- `VersionInfo.BuildID` 恒空（无稳定远程 UNO 来源）；任务级重试 v1.0 不做。
+- `VersionInfo.BuildID` 与 `RuntimeInfo.Platform`/`Capabilities.Platform` **恒空**：无稳定远程 UNO 来源（references 裁剪树不含 officecfg/Setup.xcs，Setup 模式无稳定的远端 platform/OS 属性），不用客户端本地安装事实冒充远端真相（镜像 BuildID 的 M2 决策，PRD H8）。
+- 任务级重试 v1.0 不实现（FR-13 延期 v1.1）：引擎 `RetryPolicy` 仅接受零值，非零值在 `New` 即报 "task retry not implemented in v1.0"（fail-fast，不静默忽略）；根包 `Config` 不暴露重试字段。
+- Worker 回收仅实现次数/生命周期两阈值（`PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime`）；design.md §19 的 RSS/`MaxMemoryBytes` 阈值延期，未实现。
 - Windows 仅 `CGO_ENABLED=0` 编译校验，不做运行时功能验证（A4）；原子替换在 Windows 的降级见 FR-06。
 - 26.2.x 未验证（待 CI 矩阵回填），不得宣称兼容。
 

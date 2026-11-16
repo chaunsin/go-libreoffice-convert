@@ -371,6 +371,10 @@ func (d *decoder) readSequence(t *Type) (any, error) {
 		return nil, fmt.Errorf("urp: sequence length %d exceeds remaining block", n)
 	}
 
+	if elemMin := minWireSize(t.Elem); elemMin > 0 && uint64(n) > uint64(d.remaining())/uint64(elemMin) {
+		return nil, fmt.Errorf("urp: sequence length %d of %s exceeds remaining block", n, t.Elem.Name)
+	}
+
 	if t.Elem.Class == ClassByte {
 		b := make([]byte, n)
 		copy(b, d.buf[d.pos:d.pos+int(n)])
@@ -378,7 +382,9 @@ func (d *decoder) readSequence(t *Type) (any, error) {
 		return b, nil
 	}
 
-	items := make([]any, 0, n)
+	// Grow with decoded elements instead of reserving cap=n: a claimed length
+	// must not force a large allocation before the elements are validated.
+	items := make([]any, 0, min(n, 1024))
 	for range n {
 		v, err := d.readValue(t.Elem)
 		if err != nil {
@@ -388,6 +394,34 @@ func (d *decoder) readSequence(t *Type) (any, error) {
 		items = append(items, v)
 	}
 	return items, nil
+}
+
+// minWireSize is the fewest bytes one value of t can occupy on the wire, so a
+// claimed sequence length can be rejected before any element is decoded.
+func minWireSize(t *Type) int {
+	switch t.Class {
+	case ClassVoid:
+		return 0
+	case ClassBoolean, ClassByte, ClassString, ClassType, ClassAny, ClassSequence:
+		// any<void> is a bare type byte; an empty sequence is a zero length.
+		return 1
+	case ClassChar, ClassShort, ClassUnsignedShort:
+		return 2
+	case ClassLong, ClassUnsignedLong, ClassFloat, ClassEnum:
+		return 4
+	case ClassHyper, ClassUnsignedHyper, ClassDouble:
+		return 8
+	case ClassInterface:
+		return 3 // null OID: zero length plus the ignore index
+	case ClassStruct, ClassException:
+		n := 0
+		for _, mt := range t.MemberTypes() {
+			n += minWireSize(mt)
+		}
+		return n
+	default:
+		return 1
+	}
 }
 
 // done reports whether the whole block was consumed (unmarshal.cxx:353-359).

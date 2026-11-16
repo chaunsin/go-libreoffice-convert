@@ -72,7 +72,9 @@ type Request struct {
 	FilterData map[string]any
 	// LoadOptions adds optional MediaDescriptor load properties (name→value).
 	// The engine fixes Hidden/MacroExecutionMode/UpdateDocMode for security and
-	// rejects overriding them; set the password via Request.Password instead.
+	// rejects overriding them. Password and ReadOnly are rejected here too,
+	// since loadProps already emits them from Request.Password / Request.ReadOnly
+	// and a duplicate key would conflict on the wire; set those Request fields.
 	LoadOptions map[string]any
 }
 
@@ -112,6 +114,10 @@ type RuntimeInfo struct {
 	// BuildID is empty until a stable remote source exists (M2 decision:
 	// the client-local version.ini must not be presented as remote fact).
 	BuildID string
+	// Platform mirrors the BuildID M2 decision: the officecfg Setup schema
+	// exposes no stable remote platform/OS property, so it stays empty rather
+	// than guessing from the client's own OS (PRD H8).
+	Platform string
 }
 
 // FilterView is one capability-table record (FR-14): the flags Import /
@@ -134,6 +140,7 @@ type Capabilities struct {
 	ProductName string
 	Version     string
 	BuildID     string
+	Platform    string
 	// Endpoint is the Worker the snapshot was taken from.
 	Endpoint    string
 	ConnectedAt time.Time
@@ -153,6 +160,7 @@ func capabilitiesView(worker string, connectedAt time.Time, caps *uno.Capabiliti
 		ProductName: rt.ProductName,
 		Version:     rt.Version,
 		BuildID:     rt.BuildID,
+		Platform:    rt.Platform,
 		Endpoint:    worker,
 		ConnectedAt: connectedAt,
 		Filters:     make([]FilterView, 0, len(filters)),

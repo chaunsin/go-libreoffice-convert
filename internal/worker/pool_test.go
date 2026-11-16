@@ -336,6 +336,7 @@ func TestCloseUnblocksAcquire(t *testing.T) {
 func TestReconnectPolicyValidation(t *testing.T) {
 	cases := []ReconnectPolicy{
 		{MaxAttempts: -1, InitialInterval: time.Millisecond, BackoffFactor: 1, MaxInterval: time.Millisecond, TotalWindow: time.Second},
+		{MaxAttempts: 0, InitialInterval: time.Millisecond, BackoffFactor: 1, MaxInterval: time.Millisecond, TotalWindow: time.Second},
 		{MaxAttempts: 1, InitialInterval: 0, BackoffFactor: 1, MaxInterval: time.Millisecond, TotalWindow: time.Second},
 		{MaxAttempts: 1, InitialInterval: time.Millisecond, BackoffFactor: 0.5, MaxInterval: time.Millisecond, TotalWindow: time.Second},
 		{MaxAttempts: 1, InitialInterval: 2 * time.Millisecond, BackoffFactor: 1, MaxInterval: time.Millisecond, TotalWindow: time.Second},
@@ -349,6 +350,98 @@ func TestReconnectPolicyValidation(t *testing.T) {
 			t.Errorf("case %d: invalid policy accepted", i)
 		}
 	}
+}
+
+func TestNewDialTimeoutBoundsBackgroundContext(t *testing.T) {
+	start := time.Now()
+
+	_, err := New(context.Background(), []string{"127.0.0.1:1"},
+		WithDial(blackHoleDial), WithDialTimeout(100*time.Millisecond))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("New error = %v, want context deadline exceeded", err)
+	}
+
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("New took %v with a Background context, want bounded by DialTimeout", elapsed)
+	}
+}
+
+func TestNewDialFailureClosesEarlierSessions(t *testing.T) {
+	first := &fakeSession{}
+	dial := func(ctx context.Context, endpoint string, log *slog.Logger) (Session, error) {
+		if endpoint == "127.0.0.1:1" {
+			return first, nil
+		}
+		return blackHoleDial(ctx, endpoint, log)
+	}
+
+	_, err := New(context.Background(), []string{"127.0.0.1:1", "127.0.0.1:2"},
+		WithDial(dial), WithDialTimeout(50*time.Millisecond))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("New error = %v, want context deadline exceeded", err)
+	}
+
+	if first.closed.Value() == 0 {
+		t.Fatal("session dialed before the failure was not closed")
+	}
+}
+
+// blockingCloseSession blocks inside Close until gate closes, to prove the
+// pool lock is not held across session teardown.
+type blockingCloseSession struct {
+	fakeSession
+
+	once    sync.Once
+	entered chan struct{}
+	gate    chan struct{}
+}
+
+func (b *blockingCloseSession) Close() error {
+	b.once.Do(func() { close(b.entered) })
+	<-b.gate
+	return b.fakeSession.Close()
+}
+
+func TestCloseDoesNotHoldPoolLock(t *testing.T) {
+	s := &blockingCloseSession{entered: make(chan struct{}), gate: make(chan struct{})}
+
+	p, err := New(context.Background(), []string{"127.0.0.1:1"}, WithDial(dialer(s)))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- p.Close() }()
+
+	select {
+	case <-s.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not start")
+	}
+
+	// Stats takes p.mu; it must not block behind the in-flight session Close.
+	statsDone := make(chan struct{})
+
+	go func() { _ = p.Stats(); close(statsDone) }()
+
+	select {
+	case <-statsDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stats blocked behind session Close: pool lock held across teardown")
+	}
+
+	close(s.gate)
+
+	if err := <-closeDone; err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+// blackHoleDial blocks until the dial context expires, simulating an endpoint
+// that accepts TCP but never answers the URP handshake.
+func blackHoleDial(ctx context.Context, _ string, _ *slog.Logger) (Session, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
 }
 
 func discardLogger() *slog.Logger {
