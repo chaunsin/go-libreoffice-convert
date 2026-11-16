@@ -38,8 +38,12 @@ lint-config: ## 校验 golangci-lint 配置
 	$(GOLANGCI_LINT) config verify --config $(LINT_CONFIG)
 
 .PHONY: lint
-lint: ## 代码质量检查（含测试文件）
+lint: ## 代码质量检查，不修改代码（含测试文件）
 	$(GOLANGCI_LINT) run --config $(LINT_CONFIG) ./...
+
+.PHONY: lintfix
+lintfix: ## 代码质量检查 + 自动修复问题代码
+	$(GOLANGCI_LINT) run --config $(LINT_CONFIG) --fix ./...
 
 .PHONY: fmt
 fmt: ## 按配置格式化代码

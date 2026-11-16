@@ -16,17 +16,77 @@ import (
 	loconvert "github.com/chaunsin/go-libreoffice-convert"
 )
 
+// convertUsage renders the structured help for the convert subcommand.
+func convertUsage() {
+	fmt.Fprint(os.Stderr, `Usage:
+  lo-convert convert SRC DST --format F [flags]
+
+Flags:
+  -f, --format F             target format (e.g. pdf)
+  -n, --filter N             explicit internal filter name
+  -r, --read-only            load the source read-only (default true; pass -r=false or --read-only=false to disable)
+  -p, --password P           source password (visible in process list; prefer --password-file)
+  -P, --password-file F      read password from first line of F ('-' for stdin)
+      --filter-data JSON     per-filter export options (e.g. '{"Quality":90}')
+      --load-options JSON    MediaDescriptor load properties
+  -h, --help                 help for convert
+
+Notes:
+  Path arguments (SRC, DST, -P/--password-file) support absolute, relative,
+  and home-relative (~/...) paths. Specifying ~<username> is rejected for user security.
+
+  Passwords: -P/--password-file reads the first line of F ('-' for stdin);
+  LO_PASSWORD is the environment fallback. Prefer these over -p/--password,
+  which is visible in the process list and shell history.
+
+  -r/--read-only defaults to true (the safe load mode). Because it is a boolean flag,
+  use -r=false or --read-only=false to load editable.
+
+Exit Codes: 0 success, 1 usage error, 2 conversion failure.
+`)
+}
+
+type convertFlags struct {
+	format       string
+	filterName   string
+	readOnly     bool
+	password     string
+	passwordFile string
+	filterData   string
+	loadOptions  string
+}
+
+func newConvertFlagSet(flags *convertFlags) *flag.FlagSet {
+	fs := flag.NewFlagSet("convert", flag.ContinueOnError)
+	fs.Usage = convertUsage
+
+	fs.StringVar(&flags.format, "format", "", "target format (e.g. pdf)")
+	fs.StringVar(&flags.format, "f", "", "target format (shorthand)")
+
+	fs.StringVar(&flags.filterName, "filter", "", "explicit internal Filter name")
+	fs.StringVar(&flags.filterName, "n", "", "explicit internal Filter name (shorthand)")
+
+	fs.BoolVar(&flags.readOnly, "read-only", true, "load the source read-only (CLI default true; the SDK Request zero value is false)")
+	fs.BoolVar(&flags.readOnly, "r", true, "load the source read-only (shorthand)")
+
+	fs.StringVar(&flags.password, "password", "", "password for an encrypted source (visible in the process list; prefer --password-file or LO_PASSWORD)")
+	fs.StringVar(&flags.password, "p", "", "password for an encrypted source (shorthand)")
+
+	fs.StringVar(&flags.passwordFile, "password-file", "", "read the password from the first line of this file ('-' for stdin)")
+	fs.StringVar(&flags.passwordFile, "P", "", "read the password from the first line of this file (shorthand)")
+
+	fs.StringVar(&flags.filterData, "filter-data", "", "JSON object of per-filter export options (e.g. '{\"Quality\":90}')")
+
+	fs.StringVar(&flags.loadOptions, "load-options", "", "JSON object of MediaDescriptor load properties")
+
+	return fs
+}
+
 // cmdConvert implements `convert SRC DST --format F [--filter N]`.
 func cmdConvert(args []string, cfg func() []loconvert.Option, parent context.Context) int {
-	fs := flag.NewFlagSet("convert", flag.ContinueOnError)
-	fs.Usage = func() { fs.PrintDefaults() }
-	format := fs.String("format", "", "target format (e.g. pdf)")
-	filterName := fs.String("filter", "", "explicit internal Filter name")
-	readOnly := fs.Bool("read-only", true, "load the source read-only (CLI default true; the SDK Request zero value is false)")
-	password := fs.String("password", "", "password for an encrypted source (visible in the process list; prefer --password-file or LO_PASSWORD)")
-	passwordFile := fs.String("password-file", "", "read the password from the first line of this file ('-' for stdin)")
-	filterData := fs.String("filter-data", "", "JSON object of per-filter export options (e.g. '{\"Quality\":90}')")
-	loadOptions := fs.String("load-options", "", "JSON object of MediaDescriptor load properties")
+	var flags convertFlags
+
+	fs := newConvertFlagSet(&flags)
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -40,21 +100,35 @@ func cmdConvert(args []string, cfg func() []loconvert.Option, parent context.Con
 		return failUsage("convert requires SRC DST")
 	}
 
-	if strings.TrimSpace(*format) == "" && strings.TrimSpace(*filterName) == "" {
+	if strings.TrimSpace(flags.format) == "" && strings.TrimSpace(flags.filterName) == "" {
 		return failUsage("convert requires --format or --filter")
 	}
 
-	pw, err := resolveConvertPassword(*password, *passwordFile)
+	if strings.ContainsAny(flags.format, "/\\") || strings.Contains(flags.format, "..") {
+		return failUsage("invalid format %q: format cannot contain path separators", flags.format)
+	}
+
+	src, err := expandPath(rest[0])
+	if err != nil {
+		return failUsage("input path: %v", err)
+	}
+
+	dst, err := expandPath(rest[1])
+	if err != nil {
+		return failUsage("output path: %v", err)
+	}
+
+	pw, err := resolveConvertPassword(flags.password, flags.passwordFile)
 	if err != nil {
 		return failUsage("%v", err)
 	}
 
-	fdata, err := parseOptionMap(*filterData)
+	fdata, err := parseOptionMap(flags.filterData)
 	if err != nil {
 		return failUsage("--filter-data: %v", err)
 	}
 
-	lopts, err := parseOptionMap(*loadOptions)
+	lopts, err := parseOptionMap(flags.loadOptions)
 	if err != nil {
 		return failUsage("--load-options: %v", err)
 	}
@@ -69,19 +143,19 @@ func cmdConvert(args []string, cfg func() []loconvert.Option, parent context.Con
 	defer cancel()
 
 	res, err := c.Convert(ctx, &loconvert.Request{
-		InputPath:    rest[0],
-		OutputPath:   rest[1],
-		OutputFormat: *format,
+		InputPath:    src,
+		OutputPath:   dst,
+		OutputFormat: flags.format,
 		Options: map[string]any{
-			"filter":   *filterName,
-			"readOnly": *readOnly,
+			"filter":   flags.filterName,
+			"readOnly": flags.readOnly,
 			"password": pw,
 		},
 		FilterData:  fdata,
 		LoadOptions: lopts,
 	})
 	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: convert %s: %s: %v\n", rest[0], errorCode(err), err)
+		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: convert %s: %s: %v\n", src, errorCode(err), err)
 
 		if isRequestError(err) {
 			return exitUsage
@@ -113,10 +187,16 @@ func resolveConvertPassword(flagValue, filePath string) (string, error) {
 	if filePath == "-" {
 		src = os.Stdin
 	} else {
-		f, err := os.Open(filePath) //nolint:gosec // path is the operator-provided password file.
+		expanded, err := expandPath(filePath)
+		if err != nil {
+			return "", fmt.Errorf("password file: %w", err)
+		}
+
+		f, err := os.Open(expanded) //nolint:gosec // path is the operator-provided password file.
 		if err != nil {
 			return "", fmt.Errorf("open password file: %w", err)
 		}
+
 		defer func() { _ = f.Close() }()
 
 		src = f

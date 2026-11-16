@@ -3,7 +3,12 @@
 
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestBatchDestination(t *testing.T) {
 	cases := []struct {
@@ -20,6 +25,7 @@ func TestBatchDestination(t *testing.T) {
 		{"filter-only strips ext", "/in/a.docx", "", "", "/in/a"},
 		{"filter-only outdir", "/in/a.docx", "/out", "", "/out/a"},
 		{"no source ext", "/in/a", "", "pdf", "/in/a.pdf"},
+		{"format with path traversal sanitized", "/in/a.docx", "/out", "pdf/../../escape", "/out/a.escape"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -27,5 +33,404 @@ func TestBatchDestination(t *testing.T) {
 				t.Errorf("batchDestination(%q, %q, %q) = %q, want %q", c.source, c.outdir, c.format, got, c.want)
 			}
 		})
+	}
+}
+
+// TestBatchExitCode covers stream completion counting and exit status:
+// - exitOK (0) only when seen == total and failed == 0.
+// - exitFailed (2) on pipeline interruption (seen < total) or all failed.
+// - exitPartial (3) on partial batch failure (seen == total, 0 < failed < total).
+func TestBatchExitCode(t *testing.T) {
+	cases := []struct {
+		name   string
+		seen   int
+		failed int
+		total  int
+		want   int
+	}{
+		{
+			name:   "all succeeded",
+			seen:   3,
+			failed: 0,
+			total:  3,
+			want:   exitOK,
+		},
+		{
+			name:   "all failed",
+			seen:   3,
+			failed: 3,
+			total:  3,
+			want:   exitFailed,
+		},
+		{
+			name:   "partial failure (1 of 3 failed)",
+			seen:   3,
+			failed: 1,
+			total:  3,
+			want:   exitPartial,
+		},
+		{
+			name:   "partial failure (2 of 3 failed)",
+			seen:   3,
+			failed: 2,
+			total:  3,
+			want:   exitPartial,
+		},
+		{
+			name:   "stream broken before any result (seen 0 of 3)",
+			seen:   0,
+			failed: 0,
+			total:  3,
+			want:   exitFailed,
+		},
+		{
+			name:   "stream interrupted partially (seen 2 of 3, 0 failed)",
+			seen:   2,
+			failed: 0,
+			total:  3,
+			want:   exitFailed,
+		},
+		{
+			name:   "stream interrupted partially (seen 1 of 3, 1 failed)",
+			seen:   1,
+			failed: 1,
+			total:  3,
+			want:   exitFailed,
+		},
+		{
+			name:   "single file succeeded",
+			seen:   1,
+			failed: 0,
+			total:  1,
+			want:   exitOK,
+		},
+		{
+			name:   "single file failed",
+			seen:   1,
+			failed: 1,
+			total:  1,
+			want:   exitFailed,
+		},
+		{
+			name:   "single file broken stream",
+			seen:   0,
+			failed: 0,
+			total:  1,
+			want:   exitFailed,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := batchExitCode(c.seen, c.failed, c.total); got != c.want {
+				t.Errorf("batchExitCode(seen=%d, failed=%d, total=%d) = %d, want %d",
+					c.seen, c.failed, c.total, got, c.want)
+			}
+		})
+	}
+}
+
+// TestBatchFlagShorthandAndPrecedence tests short flags (-f, -n, -o, -r, -P)
+// and precedence/override behavior in the batch subcommand, especially -r=false.
+func TestBatchFlagShorthandAndPrecedence(t *testing.T) {
+	cases := []struct {
+		name         string
+		args         []string
+		wantFormat   string
+		wantFilter   string
+		wantOutdir   string
+		wantReadOnly bool
+		wantPWFile   string
+	}{
+		{
+			name: "shorthand parsing",
+			args: []string{
+				"-f", "pdf",
+				"-n", "writer_pdf_Export",
+				"-o", "/custom/out",
+				"-r=false",
+				"-P", "-",
+				"file1.docx", "file2.docx",
+			},
+			wantFormat:   "pdf",
+			wantFilter:   "writer_pdf_Export",
+			wantOutdir:   "/custom/out",
+			wantReadOnly: false,
+			wantPWFile:   "-",
+		},
+		{
+			name:         "default read-only is true",
+			args:         []string{"-f", "pdf", "file1.docx"},
+			wantFormat:   "pdf",
+			wantReadOnly: true,
+		},
+		{
+			name: "precedence later flags take effect",
+			args: []string{
+				"-f", "doc", "--format", "pdf",
+				"--filter", "filter1", "-n", "filter2",
+				"-o", "/dir1", "--outdir", "/dir2",
+				"-r=true", "-r=false",
+				"--password-file", "f1", "-P", "-",
+				"file1.docx",
+			},
+			wantFormat:   "pdf",
+			wantFilter:   "filter2",
+			wantOutdir:   "/dir2",
+			wantReadOnly: false,
+			wantPWFile:   "-",
+		},
+		{
+			name:         "long read-only overridden by short -r=false",
+			args:         []string{"--read-only=true", "-r=false", "-f", "pdf", "file1.docx"},
+			wantFormat:   "pdf",
+			wantReadOnly: false,
+		},
+		{
+			name:         "short read-only overridden by long --read-only=false",
+			args:         []string{"-r=true", "--read-only=false", "-f", "pdf", "file1.docx"},
+			wantFormat:   "pdf",
+			wantReadOnly: false,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var flags batchFlags
+
+			fs := newBatchFlagSet(&flags)
+			if err := fs.Parse(c.args); err != nil {
+				t.Fatalf("fs.Parse: %v", err)
+			}
+
+			if flags.format != c.wantFormat {
+				t.Errorf("format = %q, want %q", flags.format, c.wantFormat)
+			}
+
+			if flags.filterName != c.wantFilter {
+				t.Errorf("filterName = %q, want %q", flags.filterName, c.wantFilter)
+			}
+
+			if flags.outdir != c.wantOutdir {
+				t.Errorf("outdir = %q, want %q", flags.outdir, c.wantOutdir)
+			}
+
+			if flags.readOnly != c.wantReadOnly {
+				t.Errorf("readOnly = %v, want %v", flags.readOnly, c.wantReadOnly)
+			}
+
+			if flags.passwordFile != c.wantPWFile {
+				t.Errorf("passwordFile = %q, want %q", flags.passwordFile, c.wantPWFile)
+			}
+		})
+	}
+}
+
+func TestBatchUsage(t *testing.T) {
+	out := captureStderr(t, batchUsage)
+	for _, exp := range []string{
+		"Usage:\n  lo-convert batch --format F [flags] FILE...",
+		"-f, --format F",
+		"-n, --filter N",
+		"-o, --outdir D",
+		"-r, --read-only",
+		"--passwords P",
+		"-P, --password-file F",
+		"'-' for stdin",
+		"-r=false",
+		"-h, --help",
+	} {
+		if !strings.Contains(out, exp) {
+			t.Errorf("batchUsage output missing %q, got:\n%s", exp, out)
+		}
+	}
+}
+
+// TestResolvePasswords covers per-file password mapping, including the empty
+// entries used for unencrypted files in a mixed batch.
+func TestResolvePasswords(t *testing.T) {
+	got, err := resolvePasswords("alpha,,gamma", "", 3)
+	if err != nil {
+		t.Fatalf("resolvePasswords: %v", err)
+	}
+
+	want := []string{"alpha", "", "gamma"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("password[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+
+	plain, err := resolvePasswords("", "", 2)
+	if err != nil || len(plain) != 2 || plain[0] != "" || plain[1] != "" {
+		t.Fatalf("no-spec result = %v / %v", plain, err)
+	}
+
+	if _, err := resolvePasswords("a,b", "", 3); err == nil {
+		t.Fatal("a mismatched --passwords count must be rejected")
+	}
+}
+
+// TestResolvePasswordsFile checks the line-based form (commas allowed, CRLF
+// tolerated, empty line means no password).
+func TestResolvePasswordsFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "passwords.txt")
+
+	content := "alpha,with,commas\r\n\r\nbeta\r\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write password file: %v", err)
+	}
+
+	got, err := resolvePasswords("", path, 3)
+	if err != nil {
+		t.Fatalf("resolvePasswords(file): %v", err)
+	}
+
+	want := []string{"alpha,with,commas", "", "beta"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("password[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+
+	if _, err := resolvePasswords("", path, 2); err == nil {
+		t.Fatal("a mismatched line count must be rejected")
+	}
+}
+
+// TestBatchPasswordsMutuallyExclusive verifies the CLI rejects both forms at
+// once without contacting LibreOffice.
+func TestBatchPasswordsMutuallyExclusive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "passwords.txt")
+	if err := os.WriteFile(path, []byte("a\n"), 0o600); err != nil {
+		t.Fatalf("write password file: %v", err)
+	}
+
+	code := run([]string{"batch", "--format", "pdf", "--passwords", "a", "--password-file", path, "a.docx"})
+	if code != exitUsage {
+		t.Fatalf("run(batch with both password forms) = %d, want %d", code, exitUsage)
+	}
+}
+
+// TestResolvePasswordsStdin checks the '-' form reads passwords from stdin
+// (one password per line, CRLF tolerated, empty line means no encryption).
+func TestResolvePasswordsStdin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stdin_passwords.txt")
+
+	content := "alpha,with,commas\r\n\r\ngamma\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write stdin stand-in: %v", err)
+	}
+
+	f, err := os.Open(path) //nolint:gosec // test-controlled path.
+	if err != nil {
+		t.Fatalf("open stdin stand-in: %v", err)
+	}
+
+	orig := os.Stdin
+	os.Stdin = f
+
+	t.Cleanup(func() {
+		os.Stdin = orig
+		_ = f.Close()
+	})
+
+	got, err := resolvePasswords("", "-", 3)
+	if err != nil {
+		t.Fatalf("resolvePasswords(stdin): %v", err)
+	}
+
+	want := []string{"alpha,with,commas", "", "gamma"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("password[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// TestResolvePasswordsStdinLineCountMismatch checks that stdin reading fails
+// when the line count doesn't match the number of files.
+func TestResolvePasswordsStdinLineCountMismatch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stdin_mismatch.txt")
+
+	content := "p1\np2\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write stdin stand-in: %v", err)
+	}
+
+	f, err := os.Open(path) //nolint:gosec // test-controlled path.
+	if err != nil {
+		t.Fatalf("open stdin stand-in: %v", err)
+	}
+
+	orig := os.Stdin
+	os.Stdin = f
+
+	t.Cleanup(func() {
+		os.Stdin = orig
+		_ = f.Close()
+	})
+
+	if _, err := resolvePasswords("", "-", 3); err == nil {
+		t.Fatal("a mismatched line count from stdin must be rejected")
+	}
+}
+
+func TestBatchFormatPathTraversalRejected(t *testing.T) {
+	code := run([]string{"batch", "--format", "pdf/../../escape", "a.docx"})
+	if code != exitUsage {
+		t.Errorf("run(batch with traversal format) = %d, want %d", code, exitUsage)
+	}
+}
+
+func TestBatchSelfOverwriteRejected(t *testing.T) {
+	// Source has no extension and no format or outdir given -> destination == source -> must reject.
+	code := run([]string{"batch", "--filter", "writer_pdf_Export", "/tmp/rawdata"})
+	if code != exitUsage {
+		t.Errorf("run(batch with self-overwrite) = %d, want %d", code, exitUsage)
+	}
+}
+
+func TestBatchUserSecurityProtection(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"file other user", []string{"batch", "--format", "pdf", "~root/test.docx"}},
+		{"outdir other user", []string{"batch", "--format", "pdf", "-o", "~admin/out", "test.docx"}},
+		{"password file other user", []string{"batch", "--format", "pdf", "-P", "~alice/.pwd", "test.docx"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stderr := captureStderr(t, func() {
+				code := run(tc.args)
+				if code != exitUsage {
+					t.Errorf("run(%v) = %d, want %d", tc.args, code, exitUsage)
+				}
+			})
+			if !strings.Contains(stderr, "expanding ~<user> paths is not allowed for security reasons") {
+				t.Errorf("stderr missing security reason, got:\n%s", stderr)
+			}
+		})
+	}
+}
+
+func TestBatchHomePathSupported(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+
+	pwFile := filepath.Join(tempHome, ".lo_test_batch_pw")
+	if err := os.WriteFile(pwFile, []byte("pw1\npw2\n"), 0o600); err != nil {
+		t.Fatalf("failed to write test pw file: %v", err)
+	}
+
+	pws, err := resolvePasswords("", "~/.lo_test_batch_pw", 2)
+	if err != nil {
+		t.Fatalf("resolvePasswords(~/.lo_test_batch_pw) err = %v", err)
+	}
+
+	if len(pws) != 2 || pws[0] != "pw1" || pws[1] != "pw2" {
+		t.Fatalf("resolvePasswords() = %v, want [pw1 pw2]", pws)
 	}
 }

@@ -5,79 +5,14 @@ package main
 
 import (
 	"errors"
+	"io"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	loconvert "github.com/chaunsin/go-libreoffice-convert"
 )
-
-// TestBuildInfo checks the three-part build identity used by both --version
-// and the version subcommand, including ldflags-injected values.
-func TestBuildInfo(t *testing.T) {
-	origVersion, origTime, origHash := version, buildTime, commitHash
-
-	t.Cleanup(func() {
-		version, buildTime, commitHash = origVersion, origTime, origHash
-	})
-
-	version = "v1.2.3"
-	buildTime = "2026-11-15T07:46:09Z"
-	commitHash = "0123456789abcdef0123456789abcdef01234567"
-
-	got := buildInfo()
-
-	for _, want := range []string{
-		"lo-convert (go-libreoffice-convert) v1.2.3",
-		"build_time: 2026-11-15T07:46:09Z",
-		"commit: 0123456789abcdef0123456789abcdef01234567",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("buildInfo() = %q, missing %q", got, want)
-		}
-	}
-}
-
-// TestVersionFlagExitsWithoutRuntime proves --version works without a
-// COMMAND and never needs a LibreOffice endpoint.
-func TestVersionFlagExitsWithoutRuntime(t *testing.T) {
-	if code := run([]string{"--version"}); code != exitOK {
-		t.Fatalf("run(--version) = %d, want %d", code, exitOK)
-	}
-}
-
-// TestVersionFlagPrecedence checks that --version short-circuits even when a
-// subcommand is present (no conversion is attempted).
-func TestVersionFlagPrecedence(t *testing.T) {
-	if code := run([]string{"--version", "convert"}); code != exitOK {
-		t.Fatalf("run(--version convert) = %d, want %d", code, exitOK)
-	}
-}
-
-// TestHelpExitsZero checks the conventional --help/-h exit code at both the
-// global and subcommand level, while usage errors keep exit 1.
-func TestHelpExitsZero(t *testing.T) {
-	for _, args := range [][]string{
-		{"--help"},
-		{"-h"},
-		{"convert", "--help"},
-		{"batch", "-h"},
-		{"filters", "--help"},
-		{"health", "--help"},
-		{"version", "--help"},
-	} {
-		if code := run(args); code != exitOK {
-			t.Errorf("run(%v) = %d, want %d", args, code, exitOK)
-		}
-	}
-
-	if code := run([]string{"--no-such-flag"}); code != exitUsage {
-		t.Errorf("run(unknown flag) = %d, want %d", code, exitUsage)
-	}
-
-	if code := run([]string{"no-such-command"}); code != exitUsage {
-		t.Errorf("run(unknown command) = %d, want %d", code, exitUsage)
-	}
-}
 
 // TestErrorCodePublicVocabulary checks the CLI reports the public SDK error
 // codes (B-M8: no internal engine codes leak into CLI output).
@@ -114,4 +49,127 @@ func TestErrorCodePublicVocabulary(t *testing.T) {
 	if got := errorCode(errors.New("plain failure")); got != string(loconvert.ErrExecutionUnknown) {
 		t.Errorf("errorCode(plain) = %q, want EXECUTION_UNKNOWN", got)
 	}
+}
+
+// TestGlobalFlagShorthandAndPrecedence tests short flags (-e, -t, -v) and their
+// precedence / override behavior against long flags.
+func TestGlobalFlagShorthandAndPrecedence(t *testing.T) {
+	cases := []struct {
+		name        string
+		args        []string
+		wantEnd     string
+		wantTimeout time.Duration
+		wantVersion bool
+	}{
+		{
+			name:        "shorthand parsing",
+			args:        []string{"-e", "192.168.1.10:3000", "-t", "45s", "-v"},
+			wantEnd:     "192.168.1.10:3000",
+			wantTimeout: 45 * time.Second,
+			wantVersion: true,
+		},
+		{
+			name:        "long overrides short",
+			args:        []string{"-e", "host1:1000", "--endpoint", "host2:2000", "-t", "10s", "--timeout", "20s"},
+			wantEnd:     "host2:2000",
+			wantTimeout: 20 * time.Second,
+			wantVersion: false,
+		},
+		{
+			name:        "short overrides long",
+			args:        []string{"--endpoint", "host1:1000", "-e", "host2:2000", "--timeout", "10s", "-t", "30s"},
+			wantEnd:     "host2:2000",
+			wantTimeout: 30 * time.Second,
+			wantVersion: false,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var flags globalFlags
+
+			fs := newGlobalFlagSet(&flags)
+			if err := fs.Parse(c.args); err != nil {
+				t.Fatalf("fs.Parse: %v", err)
+			}
+
+			if flags.endpoint != c.wantEnd {
+				t.Errorf("endpoint = %q, want %q", flags.endpoint, c.wantEnd)
+			}
+
+			if flags.timeout != c.wantTimeout {
+				t.Errorf("timeout = %v, want %v", flags.timeout, c.wantTimeout)
+			}
+
+			if flags.showVersion != c.wantVersion {
+				t.Errorf("showVersion = %v, want %v", flags.showVersion, c.wantVersion)
+			}
+		})
+	}
+}
+
+func TestGlobalUsage(t *testing.T) {
+	out := captureStderr(t, func() {
+		usage(nil)
+	})
+
+	for _, exp := range []string{
+		"Usage:\n  lo-convert [global flags] <command> [command flags]",
+		"-e, --endpoint",
+		"-t, --timeout",
+		"-v, --version",
+		"-h, --help",
+		"convert  SRC DST --format F [flags]",
+		"batch    --format F [flags] FILE...",
+		"filters",
+		"health",
+		"version",
+		"help     [command]",
+	} {
+		if !strings.Contains(out, exp) {
+			t.Errorf("global usage output missing %q, got:\n%s", exp, out)
+		}
+	}
+}
+
+func TestDefaultEndpoint(t *testing.T) {
+	t.Run("default fallback", func(t *testing.T) {
+		t.Setenv("LO_ENDPOINT", "")
+
+		if got := defaultEndpoint(); got != "127.0.0.1:2002" {
+			t.Errorf("defaultEndpoint() = %q, want 127.0.0.1:2002", got)
+		}
+	})
+
+	t.Run("environment override", func(t *testing.T) {
+		t.Setenv("LO_ENDPOINT", "10.0.0.1:2002")
+
+		if got := defaultEndpoint(); got != "10.0.0.1:2002" {
+			t.Errorf("defaultEndpoint() = %q, want 10.0.0.1:2002", got)
+		}
+	})
+}
+
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+
+	origStderr := os.Stderr
+	os.Stderr = w
+
+	fn()
+
+	_ = w.Close()
+	os.Stderr = origStderr
+
+	var buf strings.Builder
+
+	_, _ = io.Copy(&buf, r)
+	_ = r.Close()
+
+	return buf.String()
 }

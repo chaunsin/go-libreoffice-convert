@@ -7,16 +7,17 @@
 //
 // Usage:
 //
-//	lo-convert [global flags] convert SRC DST --format F [--filter N]
-//	lo-convert [global flags] batch --format F [--outdir D] FILE...
-//	lo-convert [global flags] filters
-//	lo-convert [global flags] health
-//	lo-convert [global flags] version
+//	lo-convert [-e host:port] [-t d] [-v] [-h] convert SRC DST -f F [-n N]
+//	lo-convert [-e host:port] [-t d] [-v] [-h] batch -f F [-o D] FILE...
+//	lo-convert [-e host:port] [-t d] [-h] filters
+//	lo-convert [-e host:port] [-t d] [-h] health
+//	lo-convert [-e host:port] [-t d] [-h] version
+//	lo-convert help [command]
 //
-// Global flags: --endpoint host:port (default 127.0.0.1:2002, overridden by
-// LO_ENDPOINT), --timeout seconds (default 90), --version prints the build
-// information and exits. Exit codes: 0 success (or --help), 1 argument/
-// configuration error, 2 conversion failure, 3 partial batch failure.
+// Global flags: -e/--endpoint host:port (default 127.0.0.1:2002, overridden by
+// LO_ENDPOINT), -t/--timeout duration (default 90s), -v/--version prints the
+// build information and exits, -h/--help displays help and exits. Exit codes: 0 success
+// (or --help), 1 argument/configuration error, 2 conversion failure, 3 partial batch failure.
 // SIGINT/SIGTERM cancel the run so staging files and remote documents are
 // cleaned up before exit.
 package main
@@ -35,22 +36,6 @@ import (
 	"github.com/chaunsin/go-libreoffice-convert/transport"
 )
 
-// Build identity. These are vars so release builds inject them with
-// -ldflags "-X main.version=vX.Y.Z -X main.buildTime=... -X main.commitHash=...".
-// Un-injected development builds report "unknown" for time and commit.
-var (
-	version    = "0.1.0"
-	buildTime  = "unknown"
-	commitHash = "unknown"
-)
-
-// buildInfo renders the three-part build identity shared by --version and the
-// version subcommand. The first line keeps the historical output shape.
-func buildInfo() string {
-	return fmt.Sprintf("lo-convert (go-libreoffice-convert) %s\nbuild_time: %s\ncommit: %s",
-		version, buildTime, commitHash)
-}
-
 const (
 	exitOK       = 0
 	exitUsage    = 1
@@ -63,12 +48,32 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
-func run(args []string) int {
+type globalFlags struct {
+	endpoint    string
+	timeout     time.Duration
+	showVersion bool
+}
+
+func newGlobalFlagSet(flags *globalFlags) *flag.FlagSet {
 	fs := flag.NewFlagSet("lo-convert", flag.ContinueOnError)
 	fs.Usage = func() { usage(fs) }
-	endpoint := fs.String("endpoint", defaultEndpoint(), "LibreOffice URP endpoint host:port")
-	timeout := fs.Duration("timeout", 90*time.Second, "worker timeout per task")
-	showVersion := fs.Bool("version", false, "print build version, build time and commit hash, then exit")
+
+	fs.StringVar(&flags.endpoint, "endpoint", defaultEndpoint(), "LibreOffice URP endpoint `host:port`")
+	fs.StringVar(&flags.endpoint, "e", defaultEndpoint(), "LibreOffice URP endpoint `host:port` (shorthand)")
+
+	fs.DurationVar(&flags.timeout, "timeout", 90*time.Second, "worker timeout per task")
+	fs.DurationVar(&flags.timeout, "t", 90*time.Second, "worker timeout per task (shorthand)")
+
+	fs.BoolVar(&flags.showVersion, "version", false, "print build version, build time and commit hash, then exit")
+	fs.BoolVar(&flags.showVersion, "v", false, "print build version, build time and commit hash, then exit (shorthand)")
+
+	return fs
+}
+
+func run(args []string) int {
+	var flags globalFlags
+
+	fs := newGlobalFlagSet(&flags)
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -77,8 +82,8 @@ func run(args []string) int {
 		return exitUsage
 	}
 
-	// --version must work without a COMMAND or a running LibreOffice.
-	if *showVersion {
+	// --version / -v must work without a COMMAND or a running LibreOffice.
+	if flags.showVersion {
 		_, _ = fmt.Fprintln(os.Stdout, buildInfo())
 		return exitOK
 	}
@@ -96,7 +101,7 @@ func run(args []string) int {
 	defer stop()
 
 	cfg := func() []loconvert.Option {
-		return []loconvert.Option{loconvert.WithConfig(cliConfig(*endpoint, *timeout))}
+		return []loconvert.Option{loconvert.WithConfig(cliConfig(flags.endpoint, flags.timeout))}
 	}
 
 	switch rest[0] {
@@ -109,7 +114,9 @@ func run(args []string) int {
 	case "health":
 		return cmdHealth(rest[1:], cfg, ctx)
 	case "version":
-		return cmdVersion(rest[1:], *endpoint, ctx)
+		return cmdVersion(rest[1:], flags.endpoint, flags.timeout, ctx)
+	case "help":
+		return cmdHelp(rest[1:], fs)
 	default:
 		fmt.Fprintf(os.Stderr, "lo-convert: unknown command %q\n", rest[0])
 		usage(fs)
@@ -140,24 +147,62 @@ func defaultEndpoint() string {
 	return "127.0.0.1:2002"
 }
 
-func usage(fs *flag.FlagSet) {
-	fmt.Fprintln(os.Stderr, `usage: lo-convert [--endpoint host:port] [--timeout d] [--version] COMMAND
+func usage(_ *flag.FlagSet) {
+	fmt.Fprint(os.Stderr, `Usage:
+  lo-convert [global flags] <command> [command flags]
 
-commands:
-  convert SRC DST --format F [--filter N] [--read-only] [--password P | --password-file F]
-          [--filter-data JSON] [--load-options JSON]
-  batch --format F [--outdir D] [--filter-data JSON] [--load-options JSON] FILE...
-  filters
-  health
-  version
+Global Flags:
+  -e, --endpoint host:port   LibreOffice URP endpoint (default "127.0.0.1:2002", env LO_ENDPOINT)
+  -t, --timeout  duration    worker timeout per task (default 1m30s)
+  -v, --version              print build version, build time and commit hash, then exit
+  -h, --help                 help for lo-convert
 
-convert passwords: --password-file F reads the first line of F ('-' for
-stdin); LO_PASSWORD is the environment fallback. Prefer these over --password,
-which is visible in the process list and shell history.
+Commands:
+  convert  SRC DST --format F [flags]   convert a single document
+  batch    --format F [flags] FILE...   batch convert multiple documents
+  filters                               list available import/export filters
+  health                                check LibreOffice endpoint health
+  version                               print version and runtime info
+  help     [command]                    display help for a command
 
---read-only defaults to true (the safe load mode); the SDK Request zero value
-is false. Pass --read-only=false to load editable.`)
-	fs.PrintDefaults()
+Convert Flags:
+  -f, --format F             target format (e.g. pdf)
+  -n, --filter N             explicit internal filter name
+  -r, --read-only            load the source read-only (default true; pass -r=false to disable)
+  -p, --password P           source password (visible in process list; prefer --password-file)
+  -P, --password-file F      read password from first line of F ('-' for stdin)
+      --filter-data JSON     per-filter export options (e.g. '{"Quality":90}')
+      --load-options JSON    MediaDescriptor load properties
+  -h, --help                 help for convert
+
+Batch Flags:
+  -f, --format F             target format (e.g. pdf)
+  -n, --filter N             explicit internal filter name
+  -o, --outdir D             output directory (default: each file's own directory)
+  -r, --read-only            load sources read-only (default true; pass -r=false to disable)
+      --passwords P          comma-separated passwords, one per FILE
+  -P, --password-file F      file with one password per line, in FILE order ('-' for stdin)
+      --filter-data JSON     per-filter export options applied to every FILE
+      --load-options JSON    MediaDescriptor load properties applied to every FILE
+  -h, --help                 help for batch
+
+Notes:
+  Passwords: -P/--password-file reads the first line of F ('-' for stdin);
+  LO_PASSWORD is the environment fallback. Prefer these over -p/--password,
+  which is visible in the process list and shell history.
+
+  -r/--read-only defaults to true (the safe load mode); the SDK Request zero
+  value is false. Because it is a boolean flag, use -r=false or --read-only=false to load editable.
+
+Exit Codes: 0 success, 1 usage error, 2 conversion failure, 3 partial batch failure.
+`)
+}
+
+// defaultCtx bounds the CLI process with a generous cancelable context so a
+// stuck task cannot hang the shell forever; the per-task timeouts still apply.
+// The parent carries SIGINT/SIGTERM cancellation. Callers must defer cancel.
+func defaultCtx(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, time.Hour)
 }
 
 // failUsage prints a formatted configuration/argument error to stderr and

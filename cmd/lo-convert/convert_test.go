@@ -1,0 +1,277 @@
+// Copyright (c) 2026 chaunsin
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	loconvert "github.com/chaunsin/go-libreoffice-convert"
+)
+
+// TestResolveConvertPasswordSources covers the flag / file / environment
+// precedence and the mutual-exclusion rule (C-M5: keep secrets out of the
+// process list and shell history).
+func TestResolveConvertPasswordSources(t *testing.T) {
+	t.Setenv("LO_PASSWORD", "from-env")
+
+	if got, err := resolveConvertPassword("from-flag", ""); err != nil || got != "from-flag" {
+		t.Fatalf("flag source = %q / %v", got, err)
+	}
+
+	if got, err := resolveConvertPassword("", ""); err != nil || got != "from-env" {
+		t.Fatalf("env source = %q / %v", got, err)
+	}
+
+	path := filepath.Join(t.TempDir(), "pw.txt")
+	if err := os.WriteFile(path, []byte("from-file\r\nsecond line ignored\n"), 0o600); err != nil {
+		t.Fatalf("write password file: %v", err)
+	}
+
+	if got, err := resolveConvertPassword("", path); err != nil || got != "from-file" {
+		t.Fatalf("file source = %q / %v", got, err)
+	}
+
+	if _, err := resolveConvertPassword("from-flag", path); err == nil {
+		t.Fatal("--password with --password-file must be rejected")
+	}
+}
+
+// TestResolveConvertPasswordStdin checks the '-' form reads the first line
+// from stdin.
+func TestResolveConvertPasswordStdin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stdin.txt")
+	if err := os.WriteFile(path, []byte("from-stdin\n"), 0o600); err != nil {
+		t.Fatalf("write stdin stand-in: %v", err)
+	}
+
+	f, err := os.Open(path) //nolint:gosec // test-controlled path.
+	if err != nil {
+		t.Fatalf("open stdin stand-in: %v", err)
+	}
+
+	orig := os.Stdin
+	os.Stdin = f
+
+	t.Cleanup(func() {
+		os.Stdin = orig
+		_ = f.Close()
+	})
+
+	if got, err := resolveConvertPassword("", "-"); err != nil || got != "from-stdin" {
+		t.Fatalf("stdin source = %q / %v", got, err)
+	}
+}
+
+// TestResolveConvertPasswordNoLeak checks error messages never echo the
+// password value itself.
+func TestResolveConvertPasswordNoLeak(t *testing.T) {
+	secret := "do-not-echo-me"
+
+	_, err := resolveConvertPassword(secret, "/nonexistent/password-file")
+	if err == nil {
+		t.Fatal("mutually exclusive sources must fail")
+	}
+
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("error leaked the password: %v", err)
+	}
+
+	_, err = resolveConvertPassword("", "/nonexistent/password-file")
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("missing-file error = %v", err)
+	}
+}
+
+// TestConvertPasswordFileMissing checks the CLI rejects an unreadable
+// password file before contacting LibreOffice.
+func TestConvertPasswordFileMissing(t *testing.T) {
+	code := run([]string{"convert", "a.docx", "a.pdf", "--format", "pdf", "--password-file", "/nonexistent/pw"})
+	if code != exitUsage {
+		t.Fatalf("run(convert with missing password file) = %d, want %d", code, exitUsage)
+	}
+}
+
+// TestConvertFlagShorthandAndPrecedence tests short flags (-f, -n, -r, -p, -P)
+// and precedence/override behavior in the convert subcommand, especially -r=false.
+func TestConvertFlagShorthandAndPrecedence(t *testing.T) {
+	cases := []struct {
+		name         string
+		args         []string
+		wantFormat   string
+		wantFilter   string
+		wantReadOnly bool
+		wantPassword string
+		wantPWFile   string
+	}{
+		{
+			name: "shorthand parsing",
+			args: []string{
+				"-f", "pdf",
+				"-n", "writer_pdf_Export",
+				"-r=false",
+				"-p", "secret123",
+				"-P", "pwfile.txt",
+				"src.docx", "dst.pdf",
+			},
+			wantFormat:   "pdf",
+			wantFilter:   "writer_pdf_Export",
+			wantReadOnly: false,
+			wantPassword: "secret123",
+			wantPWFile:   "pwfile.txt",
+		},
+		{
+			name:         "default read-only is true",
+			args:         []string{"-f", "pdf", "src.docx", "dst.pdf"},
+			wantFormat:   "pdf",
+			wantReadOnly: true,
+		},
+		{
+			name: "precedence later flags take effect",
+			args: []string{
+				"-f", "doc", "--format", "pdf",
+				"--filter", "filter1", "-n", "filter2",
+				"-r=false", "-r=true",
+				"-p", "p1", "--password", "p2",
+				"--password-file", "f1", "-P", "-",
+				"src.docx", "dst.pdf",
+			},
+			wantFormat:   "pdf",
+			wantFilter:   "filter2",
+			wantReadOnly: true,
+			wantPassword: "p2",
+			wantPWFile:   "-",
+		},
+		{
+			name:         "long read-only overridden by short -r=false",
+			args:         []string{"--read-only=true", "-r=false", "-f", "pdf", "src.docx", "dst.pdf"},
+			wantFormat:   "pdf",
+			wantReadOnly: false,
+		},
+		{
+			name:         "short read-only overridden by long --read-only=false",
+			args:         []string{"-r=true", "--read-only=false", "-f", "pdf", "src.docx", "dst.pdf"},
+			wantFormat:   "pdf",
+			wantReadOnly: false,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var flags convertFlags
+
+			fs := newConvertFlagSet(&flags)
+			if err := fs.Parse(c.args); err != nil {
+				t.Fatalf("fs.Parse: %v", err)
+			}
+
+			if flags.format != c.wantFormat {
+				t.Errorf("format = %q, want %q", flags.format, c.wantFormat)
+			}
+
+			if flags.filterName != c.wantFilter {
+				t.Errorf("filterName = %q, want %q", flags.filterName, c.wantFilter)
+			}
+
+			if flags.readOnly != c.wantReadOnly {
+				t.Errorf("readOnly = %v, want %v", flags.readOnly, c.wantReadOnly)
+			}
+
+			if flags.password != c.wantPassword {
+				t.Errorf("password = %q, want %q", flags.password, c.wantPassword)
+			}
+
+			if flags.passwordFile != c.wantPWFile {
+				t.Errorf("passwordFile = %q, want %q", flags.passwordFile, c.wantPWFile)
+			}
+		})
+	}
+}
+
+func TestConvertUsage(t *testing.T) {
+	out := captureStderr(t, convertUsage)
+	for _, exp := range []string{
+		"Usage:\n  lo-convert convert SRC DST --format F [flags]",
+		"-f, --format F",
+		"-n, --filter N",
+		"-r, --read-only",
+		"-p, --password P",
+		"-P, --password-file F",
+		"'-' for stdin",
+		"-r=false",
+		"-h, --help",
+	} {
+		if !strings.Contains(out, exp) {
+			t.Errorf("convertUsage output missing %q, got:\n%s", exp, out)
+		}
+	}
+}
+
+func TestIsRequestError(t *testing.T) {
+	if !isRequestError(&loconvert.Error{Code: loconvert.ErrInvalidConfig}) {
+		t.Error("isRequestError(ErrInvalidConfig) must be true")
+	}
+
+	if isRequestError(&loconvert.Error{Code: loconvert.ErrDocumentExport}) {
+		t.Error("isRequestError(ErrDocumentExport) must be false")
+	}
+
+	if isRequestError(errors.New("plain error")) {
+		t.Error("isRequestError(plain error) must be false")
+	}
+}
+
+func TestConvertFormatPathTraversalRejected(t *testing.T) {
+	code := run([]string{"convert", "in.docx", "out.pdf", "--format", "pdf/../../escape"})
+	if code != exitUsage {
+		t.Errorf("run(convert with traversal format) = %d, want %d", code, exitUsage)
+	}
+}
+
+func TestConvertUserSecurityProtection(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"source other user", []string{"convert", "--format", "pdf", "~root/test.docx", "out.pdf"}},
+		{"dest other user", []string{"convert", "--format", "pdf", "test.docx", "~admin/out.pdf"}},
+		{"password file other user", []string{"convert", "--format", "pdf", "-P", "~alice/.pwd", "test.docx", "out.pdf"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stderr := captureStderr(t, func() {
+				code := run(tc.args)
+				if code != exitUsage {
+					t.Errorf("run(%v) = %d, want %d", tc.args, code, exitUsage)
+				}
+			})
+			if !strings.Contains(stderr, "expanding ~<user> paths is not allowed for security reasons") {
+				t.Errorf("stderr missing security reason, got:\n%s", stderr)
+			}
+		})
+	}
+}
+
+func TestConvertHomePathSupported(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+
+	pwFile := filepath.Join(tempHome, ".lo_test_pw_expand")
+	if err := os.WriteFile(pwFile, []byte("secret\n"), 0o600); err != nil {
+		t.Fatalf("failed to write test pw file: %v", err)
+	}
+
+	pw, err := resolveConvertPassword("", "~/.lo_test_pw_expand")
+	if err != nil {
+		t.Fatalf("resolveConvertPassword(~/.lo_test_pw_expand) err = %v", err)
+	}
+
+	if pw != "secret" {
+		t.Fatalf("resolveConvertPassword() = %q, want %q", pw, "secret")
+	}
+}
