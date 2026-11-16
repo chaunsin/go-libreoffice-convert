@@ -138,6 +138,8 @@ lo-convert batch --format pdf --passwords 'alpha,,beta' a.odt plain.docx b.docx
 | [兼容性记录](docs/compatibility.md) | 版本矩阵、1000 次稳定性、A17 阈值、配置边界 |
 | [AC-030 基准报告](docs/reports/m4-bench-report.md) / [AC-012 报告](docs/reports/ac-012-purego.md) | 实测数据 |
 | [发布流程](docs/release.md) | 语义化版本、tag、CI 与产物 |
+| [开源贡献指南](.github/CONTRIBUTING.md) | 参与贡献、Issue/PR 流程与代码质量门禁 |
+| [AI 协同规范与闭环架构](docs/ai-issue-guidelines-design.md) | AI 提交 Issue 的多层引导机制、SSOT 拓扑与自动化闭环 |
 | [SPEC / PRD](docs/spec/) / [PRD](docs/prd/) | 规格与验收口径 |
 
 ## 开发

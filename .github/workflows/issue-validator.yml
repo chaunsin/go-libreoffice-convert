@@ -1,0 +1,120 @@
+# Copyright (c) 2026 chaunsin
+# SPDX-License-Identifier: Apache-2.0
+
+name: Issue Validator
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+
+permissions:
+  issues: write
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate Issue Content & Guide AI
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const body = (issue.body || "").trim();
+            const title = (issue.title || "").trim();
+            const currentLabels = (issue.labels || []).map(l => l.name);
+            const defaultBranch = context.payload.repository?.default_branch || "master";
+            const author = issue.user?.login || "contributor";
+
+            // 类型判定
+            const isBug = /^\s*\[bug\]/i.test(title) || currentLabels.includes("kind/bug");
+            const isFeature = /^\s*\[feature\]/i.test(title) || currentLabels.includes("kind/feature");
+            const isQuestion = /^\s*\[question\]/i.test(title) || currentLabels.includes("kind/question");
+            const isPerf = /^\s*\[perf\]/i.test(title) || currentLabels.includes("kind/performance");
+            const isDocs = /^\s*\[docs\]/i.test(title) || currentLabels.includes("kind/documentation");
+
+            // 判断是否为完全未分类且描述过于简略的裸提 Issue
+            const isUnclassified = !isBug && !isFeature && !isQuestion && !isPerf && !isDocs;
+
+            const missingFields = [];
+
+            if (isBug || (isUnclassified && /panic|crash|broken|error|fail|bug|崩溃|错误|异常/i.test(title + " " + body))) {
+              // 1. 检查正文长度
+              if (body.length < 50) {
+                missingFields.push("Issue 描述过于简略（少于 50 字符）");
+              }
+
+              // 2. 检查运行环境信息（涵盖 environment, 环境, go version, libreoffice, os/arch 等）
+              const hasEnv = /environment|环境|go\s*version|libreoffice|os\s*&?\s*arch/i.test(body);
+              if (!hasEnv) {
+                missingFields.push("缺少运行环境信息（Go 版本、系统架构、LibreOffice 运行时版本等）");
+              }
+
+              // 3. 检查复现用例/步骤（涵盖 reproduce, reproduction, 重现, 复现, 或 Markdown 代码块）
+              const hasRepro = /reproduc|复现|重现|```/i.test(body);
+              if (!hasRepro) {
+                missingFields.push("缺少步骤描述（重现步骤 / Steps to Reproduce）或最小复现代码块 (```)");
+              }
+            } else if (isUnclassified && body.length < 30) {
+              missingFields.push("未按规范选择 Issue 模板类型（如 [Bug], [Feature]），且描述过短（少于 30 字符）");
+            }
+
+            const labelName = "status/needs-more-info";
+
+            if (missingFields.length > 0) {
+              // 自动打上标签
+              if (!currentLabels.includes(labelName)) {
+                await github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  labels: [labelName]
+                });
+              }
+
+              // 分页查询历史评论，防止超过 30 条时被截断导致重复发帖
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issue.number,
+                per_page: 100
+              });
+              const botComment = comments.find(c => c.body && c.body.includes("AI Issue 规范指引机器人"));
+
+              const commentBody = `👋 @${author} 您好！感谢提交反馈。\n\n` +
+                `检测到当前 Issue 可能缺少部分必要信息：\n` +
+                missingFields.map(f => `- ⚠️ ${f}`).join('\n') +
+                `\n\n为了便于维护者与协作 AI 快速定位、复现或评估，请参考项目的 [🤖 AI Issue 规范文档](https://github.com/${context.repo.owner}/${context.repo.repo}/blob/${defaultBranch}/.github/ISSUE_GUIDELINES.md) 补充相关信息。\n\n` +
+                `> 💡 **提示**：如果是 AI 协同提交，请直接调用 \`gh issue edit ${issue.number}\` 或 MCP 工具更新正文。信息补齐后本标签将自动移除。\n\n` +
+                `---\n*来自: AI Issue 规范指引机器人*`;
+
+              if (!botComment) {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  body: commentBody
+                });
+              } else if (botComment.body !== commentBody) {
+                // 已有评论且缺失项变更时，更新原评论保持最新提示
+                await github.rest.issues.updateComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: botComment.id,
+                  body: commentBody
+                });
+              }
+            } else {
+              // 校验通过，若存在 needs-more-info 标签则自动摘除
+              if (currentLabels.includes(labelName)) {
+                try {
+                  await github.rest.issues.removeLabel({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: issue.number,
+                    name: labelName
+                  });
+                } catch (e) {
+                  // 忽略已被手动移除的情况
+                }
+              }
+            }

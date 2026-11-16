@@ -77,6 +77,17 @@ Use standard-library `testing`, `*_test.go` files, and `TestXxx` functions witho
 
 Follow the Conventional Commits specification (e.g. `feat(cli): ...`, `fix(urp): ...`, `test(engine): ...`, `chore: ...`, `docs: ...`, `ci: ...`). Use concise, imperative subjects in commit messages. Keep commits focused on a single logical change. All Code Quality Gates (`make cover`, `make purego`, `make lint`, `make race`) must pass cleanly before committing or submitting a PR. Pull requests should describe behavior changes, link related issues and FR/AC identifiers, report validation results and tested LibreOffice versions, and update affected documentation and limitations.
 
+## GitHub Issues & AI Protocol
+
+When creating or updating GitHub Issues via GitHub CLI (`gh`) or GitHub MCP tools (`issue_write`):
+
+1. **Read Guidelines First**: You MUST read `.github/ISSUE_GUIDELINES.md` before calling `gh issue create` or MCP `issue_write`.
+2. **Deduplication Check**: Always run `gh issue list --search "..."` or use MCP search tools before creating an issue to prevent duplicates.
+3. **Template Conformance**:
+   - If using `gh`: prefer `gh issue create --template <template-file>` (e.g. `1-bug-report.yml`, `2-feature-request.yml`) or supply structured Markdown via `--body-file`.
+   - If using MCP `issue_write`: you MUST read the corresponding template under `.github/ISSUE_TEMPLATE/` (e.g. `1-bug-report.yml` for bugs, `2-feature-request.yml` for features) and format the markdown `body` according to its required sections.
+4. Never submit blank, vague, or unverified issues without actual environment details and reproduction steps (for bugs) or clear motivation and acceptance criteria (for features).
+
 ## Architecture & Runtime Constraints
 
 The conversion path must use UNO/URP protocol without language bridges and never shell out to `soffice --convert-to`. Per the `docs/design.md` v1.0 baseline (decision D14), the Standalone runtime may discover, start and manage its own LibreOffice processes on loopback endpoints, and the Remote runtime connects to separately deployed LibreOffice through an SSH tunnel; both share the same UNO bridge and conversion engine. Keep `references/`, `.env`, and generated artifacts (such as `dist/`, `coverage.out`, binaries) out of git commits.
