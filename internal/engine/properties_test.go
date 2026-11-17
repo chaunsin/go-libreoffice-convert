@@ -208,3 +208,111 @@ func TestLoadPropsRequestFieldsNotDuplicated(t *testing.T) {
 		t.Errorf("ReadOnly appears %d times, want 1", counts["ReadOnly"])
 	}
 }
+
+func TestUnoAnyScalarBoundaries(t *testing.T) {
+	// Boundary valid int / uint
+	gotMinInt, err := unoAny(int(math.MinInt32))
+	if err != nil || gotMinInt.Value != int32(math.MinInt32) {
+		t.Fatalf("unoAny(MinInt32): val=%v err=%v", gotMinInt.Value, err)
+	}
+
+	gotMaxInt, err := unoAny(int(math.MaxInt32))
+	if err != nil || gotMaxInt.Value != int32(math.MaxInt32) {
+		t.Fatalf("unoAny(MaxInt32): val=%v err=%v", gotMaxInt.Value, err)
+	}
+
+	gotMaxUint, err := unoAny(uint(math.MaxUint32))
+	if err != nil || gotMaxUint.Value != uint32(math.MaxUint32) {
+		t.Fatalf("unoAny(MaxUint32): val=%v err=%v", gotMaxUint.Value, err)
+	}
+
+	// Underflow int (< MinInt32)
+	if _, err := unoAny(int(math.MinInt32) - 1); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("underflow int err = %v, want INVALID_REQUEST", err)
+	}
+
+	// Nil and complex values
+	for _, v := range []any{nil, map[string]any{}, func() {}, make(chan int)} {
+		if _, err := unoAny(v); !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("unoAny(%T) err = %v, want INVALID_REQUEST", v, err)
+		}
+	}
+}
+
+func TestPropertyValuesEmptyAndError(t *testing.T) {
+	res, err := propertyValues(nil)
+	if err != nil || res != nil {
+		t.Fatalf("propertyValues(nil) = (%v, %v), want (nil, nil)", res, err)
+	}
+
+	res, err = propertyValues(map[string]any{})
+	if err != nil || res != nil {
+		t.Fatalf("propertyValues({}) = (%v, %v), want (nil, nil)", res, err)
+	}
+
+	_, err = propertyValues(map[string]any{"invalid": complex(1, 2)})
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("propertyValues with invalid value err = %v, want ErrInvalidRequest", err)
+	}
+
+	if !strings.Contains(err.Error(), `property "invalid"`) {
+		t.Fatalf("propertyValues error %q does not mention property name", err.Error())
+	}
+}
+
+func TestFilterDataValueUnsupportedType(t *testing.T) {
+	_, err := filterDataValue(map[string]any{"InvalidType": []string{"a"}})
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("filterDataValue with unsupported type err = %v, want ErrInvalidRequest", err)
+	}
+}
+
+func TestLoadPropsErrorOnUnsupportedType(t *testing.T) {
+	req := Request{
+		LoadOptions: map[string]any{
+			"BadOption": []int{1, 2, 3},
+		},
+	}
+
+	_, err := loadProps(req)
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("loadProps with unsupported type err = %v, want ErrInvalidRequest", err)
+	}
+}
+
+func TestStorePropsErrorOnUnsupportedType(t *testing.T) {
+	_, err := storeProps("writer_pdf_Export", map[string]any{
+		"BadOption": make(chan int),
+	})
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("storeProps with unsupported type err = %v, want ErrInvalidRequest", err)
+	}
+}
+
+func TestValidatePropertyMapsAllProtectedKeys(t *testing.T) {
+	for k := range protectedLoadOptions {
+		req := Request{LoadOptions: map[string]any{k: true}}
+
+		err := validatePropertyMaps(req)
+		if !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("protected key %q err = %v, want ErrInvalidRequest", k, err)
+		}
+
+		if err != nil && !strings.Contains(err.Error(), "fixed by the engine for security") {
+			t.Errorf("protected key %q err = %v, want security message", k, err)
+		}
+	}
+}
+
+func TestValidatePropertyMapsLoadOptionsUnsupportedType(t *testing.T) {
+	req := Request{
+		LoadOptions: map[string]any{
+			"Custom": complex(1, 2),
+		},
+	}
+
+	err := validatePropertyMaps(req)
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("validatePropertyMaps with unsupported LoadOptions err = %v, want ErrInvalidRequest", err)
+	}
+}

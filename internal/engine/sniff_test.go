@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -150,6 +151,166 @@ func TestZipWithinSniffLimit(t *testing.T) {
 			t.Fatal("truncated EOCD accepted")
 		}
 	})
+}
+
+func TestSniffEncryptedEvidenceCorruptedAndEdgeCases(t *testing.T) {
+	t.Run("nonexistent file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "nonexistent.docx")
+		if sniffEncryptedEvidence(path) {
+			t.Fatal("nonexistent file reported as encrypted evidence")
+		}
+	})
+
+	t.Run("empty file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "empty.docx")
+		if err := os.WriteFile(path, []byte{}, 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+
+		if sniffEncryptedEvidence(path) {
+			t.Fatal("empty file reported as encrypted evidence")
+		}
+	})
+
+	t.Run("truncated header < 8 bytes", func(t *testing.T) {
+		for size := 1; size < 8; size++ {
+			path := filepath.Join(t.TempDir(), fmt.Sprintf("trunc_%d", size))
+			if err := os.WriteFile(path, []byte("PK\x03\x04abc")[:size], 0o600); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+
+			if sniffEncryptedEvidence(path) {
+				t.Fatalf("truncated %d-byte file reported as encrypted", size)
+			}
+		}
+	})
+
+	t.Run("invalid cfb header", func(t *testing.T) {
+		// First 4 bytes match OLE2 magic, but remaining bytes differ
+		badCFB := []byte{0xD0, 0xCF, 0x11, 0xE0, 0x00, 0x00, 0x00, 0x00}
+
+		path := filepath.Join(t.TempDir(), "bad_cfb.doc")
+		if err := os.WriteFile(path, badCFB, 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+
+		if sniffEncryptedEvidence(path) {
+			t.Fatal("invalid CFB header reported as encrypted")
+		}
+	})
+
+	t.Run("truncated zip only pk header", func(t *testing.T) {
+		// Valid PK0304 header but truncated before EOCD or valid zip structure
+		data := []byte("PK\x03\x04\x00\x00\x00\x00")
+
+		path := filepath.Join(t.TempDir(), "trunc_zip.docx")
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+
+		if sniffEncryptedEvidence(path) {
+			t.Fatal("truncated zip reported as encrypted")
+		}
+	})
+
+	t.Run("corrupted zip with valid eocd but invalid entries", func(t *testing.T) {
+		// Build a valid zip with manifest, then corrupt the central directory entry offset
+		validPath := writeZip(t, map[string]string{
+			"META-INF/manifest.xml": encryptedManifest,
+		})
+
+		data, err := os.ReadFile(validPath)
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		// Corrupt bytes in the middle
+		for i := 10; i < 30 && i < len(data); i++ {
+			data[i] = 0xFF
+		}
+
+		corruptPath := filepath.Join(t.TempDir(), "corrupt.odt")
+		if err := os.WriteFile(corruptPath, data, 0o600); err != nil { //nolint:gosec // corruptPath is a t.TempDir output of this test.
+			t.Fatalf("write: %v", err)
+		}
+		// Corrupted zip should fail parsing gracefully and return false
+		if sniffEncryptedEvidence(corruptPath) {
+			t.Fatal("corrupt zip reported as encrypted")
+		}
+	})
+
+	t.Run("zip without manifest", func(t *testing.T) {
+		path := writeZip(t, map[string]string{
+			"other/file.xml": "<hello/>",
+			"content.xml":    "<content/>",
+		})
+		if sniffEncryptedEvidence(path) {
+			t.Fatal("zip without manifest reported as encrypted")
+		}
+	})
+}
+
+func TestZipWithinSniffLimitCorruptEOCD(t *testing.T) {
+	t.Run("eocd magic truncated at end of file", func(t *testing.T) {
+		// File has "PK\x05\x06" at the very end, so len(buf)-idx < 22
+		path := filepath.Join(t.TempDir(), "short_eocd.zip")
+
+		data := append([]byte("some random prefix padding"), []byte("PK\x05\x06")...)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+
+		defer func() { _ = f.Close() }()
+
+		if zipWithinSniffLimit(f, int64(len(data))) {
+			t.Fatal("trailing EOCD magic with < 22 bytes accepted")
+		}
+	})
+
+	t.Run("read error on unseekable or closed file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "closed.zip")
+		if err := os.WriteFile(path, make([]byte, 50), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+
+		_ = f.Close() // Close before calling zipWithinSniffLimit to trigger ReadAt error
+
+		if zipWithinSniffLimit(f, 50) {
+			t.Fatal("closed file accepted by zipWithinSniffLimit")
+		}
+	})
+}
+
+func TestSniffManifestLargeManifest(t *testing.T) {
+	// Manifest is larger than 1MB limit but contains encryption-data in the first 1MB
+	largeContent := strings.Repeat("<!-- comment -->\n", 10000) + encryptedManifest
+
+	path := writeZip(t, map[string]string{
+		"META-INF/manifest.xml": largeContent,
+	})
+	if !sniffEncryptedEvidence(path) {
+		t.Fatal("large encrypted manifest not detected")
+	}
+
+	// Manifest has encryption-data pushed beyond the 1MB limit
+	tooFarPadding := strings.Repeat("A", (1<<20)+100)
+	tooFarContent := tooFarPadding + encryptedManifest
+
+	pathTooFar := writeZip(t, map[string]string{
+		"META-INF/manifest.xml": tooFarContent,
+	})
+	if sniffEncryptedEvidence(pathTooFar) {
+		t.Fatal("encryption data beyond 1MB was unexpectedly detected")
+	}
 }
 
 // writeZip builds a zip file from name→content entries and returns its path.

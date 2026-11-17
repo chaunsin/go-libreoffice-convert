@@ -4,6 +4,8 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -295,6 +297,137 @@ func TestDefaultOptionsAreDocumentedValues(t *testing.T) {
 
 	if o.Logger != slog.Default() {
 		t.Error("default logger must be slog.Default()")
+	}
+}
+
+func TestOptionSetters(t *testing.T) {
+	var o Options
+	WithEndpoint("127.0.0.1:2002")(&o)
+
+	if len(o.Endpoints) != 1 || o.Endpoints[0] != "127.0.0.1:2002" || !o.endpointSet {
+		t.Errorf("WithEndpoint failed: %#v", o)
+	}
+
+	WithEndpoints([]string{"127.0.0.1:2002", "127.0.0.1:2003"})(&o)
+
+	if len(o.Endpoints) != 2 || !o.endpointsSet {
+		t.Errorf("WithEndpoints failed: %#v", o)
+	}
+
+	WithMaxWorkers(4)(&o)
+
+	if o.MaxWorkers != 4 {
+		t.Errorf("WithMaxWorkers failed: %d", o.MaxWorkers)
+	}
+
+	WithQueueSize(256)(&o)
+
+	if o.QueueSize != 256 {
+		t.Errorf("WithQueueSize failed: %d", o.QueueSize)
+	}
+
+	WithRecycling(100, 10*time.Minute)(&o)
+
+	if o.MaxTasksPerWorker != 100 || o.MaxWorkerLifetime != 10*time.Minute {
+		t.Errorf("WithRecycling failed: %d, %v", o.MaxTasksPerWorker, o.MaxWorkerLifetime)
+	}
+
+	WithWorkerTimeout(30 * time.Second)(&o)
+
+	if o.WorkerTimeout != 30*time.Second {
+		t.Errorf("WithWorkerTimeout failed: %v", o.WorkerTimeout)
+	}
+
+	rp := worker.ReconnectPolicy{MaxAttempts: 3}
+	WithReconnectPolicy(rp)(&o)
+
+	if o.ReconnectPolicy.MaxAttempts != 3 {
+		t.Errorf("WithReconnectPolicy failed: %#v", o.ReconnectPolicy)
+	}
+
+	ret := RetryPolicy{}
+	WithRetryPolicy(ret)(&o)
+
+	if o.Retry.MaxAttempts != 0 {
+		t.Errorf("WithRetryPolicy failed: %#v", o.Retry)
+	}
+
+	logger := slog.New(slog.DiscardHandler)
+	WithLogger(logger)(&o)
+
+	if o.Logger != logger {
+		t.Errorf("WithLogger failed")
+	}
+
+	WithLimits(100, 200, "/tmp/allowed")(&o)
+
+	if o.Limits.MaxInputSize != 100 || o.Limits.MaxOutputSize != 200 || len(o.Limits.AllowedDirs) != 1 {
+		t.Errorf("WithLimits failed: %#v", o.Limits)
+	}
+
+	WithStreamBufferSize(8192)(&o)
+
+	if o.StreamBufferSize != 8192 {
+		t.Errorf("WithStreamBufferSize failed: %d", o.StreamBufferSize)
+	}
+
+	WithMaxBufferSize(65536)(&o)
+
+	if o.MaxBufferSize != 65536 {
+		t.Errorf("WithMaxBufferSize failed: %d", o.MaxBufferSize)
+	}
+
+	WithSpillThreshold(1024)(&o)
+
+	if o.SpillThreshold != 1024 {
+		t.Errorf("WithSpillThreshold failed: %d", o.SpillThreshold)
+	}
+
+	WithMaxTempFileSize(2048)(&o)
+
+	if o.MaxTempFileSize != 2048 {
+		t.Errorf("WithMaxTempFileSize failed: %d", o.MaxTempFileSize)
+	}
+
+	WithTempFileQuota(4096)(&o)
+
+	if o.TempFileQuota != 4096 {
+		t.Errorf("WithTempFileQuota failed: %d", o.TempFileQuota)
+	}
+
+	WithTempDir("/custom/temp")(&o)
+
+	if o.TempDir != "/custom/temp" {
+		t.Errorf("WithTempDir failed: %s", o.TempDir)
+	}
+
+	WithStreamPrefetch(8)(&o)
+
+	if o.StreamPrefetch != 8 {
+		t.Errorf("WithStreamPrefetch failed: %d", o.StreamPrefetch)
+	}
+
+	WithHealthCheck(5*time.Second, 2*time.Second, 3)(&o)
+
+	if o.HealthCheckInterval != 5*time.Second || o.HealthCheckTimeout != 2*time.Second || o.HealthCheckFailures != 3 {
+		t.Errorf("WithHealthCheck failed: %#v", o)
+	}
+
+	dialCalled := false
+	dialFn := func(ctx context.Context, endpoint string, log *slog.Logger) (worker.Session, error) {
+		dialCalled = true
+		return nil, errors.New("test dial error")
+	}
+	WithPoolDial(dialFn)(&o)
+
+	if o.PoolDial == nil {
+		t.Fatalf("WithPoolDial failed")
+	}
+
+	_, _ = o.PoolDial(context.Background(), "addr", nil)
+
+	if !dialCalled {
+		t.Errorf("WithPoolDial injected function not invoked")
 	}
 }
 
