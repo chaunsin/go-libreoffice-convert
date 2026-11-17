@@ -9,9 +9,104 @@ import (
 	"errors"
 	"io"
 	"net"
+	"syscall"
 	"testing"
 	"time"
 )
+
+func TestNewTCP(t *testing.T) {
+	tr := NewTCP()
+	if tr == nil {
+		t.Fatal("expected non-nil TCPTransport")
+	}
+
+	if tr.Dialer == nil {
+		t.Fatal("expected non-nil Dialer in TCPTransport")
+	}
+}
+
+func TestTCPDialInvalidAddress(t *testing.T) {
+	tr := NewTCP()
+
+	cases := []struct {
+		name string
+		addr string
+	}{
+		{"missing port", "127.0.0.1"},
+		{"invalid port", "127.0.0.1:invalidport"},
+		{"out of range port", "127.0.0.1:9999999"},
+		{"malformed host port", "foo:bar:baz:qux"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tr.DialContext(context.Background(), "tcp", tc.addr)
+			if err == nil {
+				t.Fatalf("expected dial error for address %q", tc.addr)
+			}
+
+			wantPrefix := "transport: tcp dial " + tc.addr + ": "
+			if len(err.Error()) < len(wantPrefix) || err.Error()[:len(wantPrefix)] != wantPrefix {
+				t.Fatalf("expected error prefix %q, got %q", wantPrefix, err.Error())
+			}
+		})
+	}
+}
+
+func TestTCPDialTimeout(t *testing.T) {
+	tr := NewTCP()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	// Use Dialer.Control to simulate a slow connection attempt that exceeds context deadline.
+	tr.Dialer.Control = func(network, address string, c syscall.RawConn) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+			return nil
+		}
+	}
+
+	_, err := tr.DialContext(ctx, "tcp", "127.0.0.1:2002")
+	if err == nil {
+		t.Fatal("expected timeout error")
+	}
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		var netErr net.Error
+		if !errors.As(err, &netErr) || !netErr.Timeout() {
+			t.Fatalf("expected deadline exceeded or net timeout, got %v", err)
+		}
+	}
+}
+
+func TestTCPDialContextCancelDuringDial(t *testing.T) {
+	tr := NewTCP()
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	tr.Dialer.Control = func(network, address string, c syscall.RawConn) error {
+		cancel() // cancel context while dial is in progress
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+			return nil
+		}
+	}
+
+	_, err := tr.DialContext(ctx, "tcp", "127.0.0.1:2002")
+	if err == nil {
+		t.Fatal("expected dial error when context is cancelled during dial")
+	}
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled in chain, got %v", err)
+	}
+}
 
 func TestTCPDialReadWrite(t *testing.T) {
 	addr := startEcho(t)
