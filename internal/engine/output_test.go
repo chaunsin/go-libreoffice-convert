@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -96,6 +97,52 @@ func TestValidateOutput(t *testing.T) {
 		c.opts.Limits.MaxOutputSize = 5
 		if _, _, err := c.validateOutput(path, "pdf"); err == nil {
 			t.Fatal("oversized export accepted")
+		}
+	})
+
+	t.Run("directory rejected as not regular file", func(t *testing.T) {
+		dir := t.TempDir()
+
+		subDir := filepath.Join(dir, "sub")
+		if err := os.Mkdir(subDir, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+
+		if _, _, err := c.validateOutput(subDir, "pdf"); !errors.Is(err, ErrOutputInvalid) {
+			t.Fatalf("directory output err = %v, want ErrOutputInvalid", err)
+		}
+	})
+
+	t.Run("truncated file shorter than magic signature", func(t *testing.T) {
+		dir := t.TempDir()
+		// "%PDF-" is 5 bytes, write 2 bytes
+		path := write(t, dir, "short.pdf", "%P")
+		if _, _, err := c.validateOutput(path, "pdf"); !errors.Is(err, ErrOutputInvalid) {
+			t.Fatalf("truncated signature err = %v, want ErrOutputInvalid", err)
+		}
+	})
+
+	t.Run("remaining registered formats", func(t *testing.T) {
+		dir := t.TempDir()
+		c := &Converter{opts: defaultOptions()}
+
+		for _, format := range []string{"ods", "odp", "odg"} {
+			path := write(t, dir, "out."+format, "PK\x03\x04rest")
+
+			size, validated, err := c.validateOutput(path, format)
+			if err != nil || !validated {
+				t.Fatalf("%s: validated=%v err=%v", format, validated, err)
+			}
+
+			if size != int64(len("PK\x03\x04rest")) {
+				t.Fatalf("%s: size = %d", format, size)
+			}
+
+			// Signature mismatch
+			badPath := write(t, dir, "bad."+format, "NOT-ZIP-MAGIC")
+			if _, _, err := c.validateOutput(badPath, format); !errors.Is(err, ErrOutputInvalid) {
+				t.Fatalf("%s: mismatch err = %v, want ErrOutputInvalid", format, err)
+			}
 		}
 	})
 }
@@ -300,6 +347,106 @@ func TestCopyFileHungWriterReleasesOnCancel(t *testing.T) {
 
 	// Unblock the writer so the abandoned copy goroutine can finish.
 	close(w.release)
+}
+
+func TestFinalizeOutputWriter(t *testing.T) {
+	c := &Converter{opts: defaultOptions()}
+	dir := t.TempDir()
+
+	tmp := filepath.Join(dir, "temp.pdf")
+	if err := os.WriteFile(tmp, []byte("streamed data"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	var buf bytes.Buffer
+	if err := c.finalizeOutput(context.Background(), tmp, "", &buf); err != nil {
+		t.Fatalf("finalizeOutput writer: %v", err)
+	}
+
+	if buf.String() != "streamed data" {
+		t.Fatalf("buffer got %q, want 'streamed data'", buf.String())
+	}
+
+	// Failure case: missing temp file
+	if err := c.finalizeOutput(context.Background(), filepath.Join(dir, "nonexistent"), "", &buf); err == nil {
+		t.Fatal("finalizeOutput expected error for nonexistent temp file, got nil")
+	}
+}
+
+func TestFinalizeOutputFile(t *testing.T) {
+	dir := t.TempDir()
+	c := &Converter{opts: defaultOptions()}
+	c.opts.Limits.AllowedDirs = []string{dir}
+	c.allowedDirs = resolveAllowedDirs(c.opts.Limits.AllowedDirs)
+
+	tmp := filepath.Join(dir, "tmp.pdf")
+	if err := os.WriteFile(tmp, []byte("output data"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	dest := filepath.Join(dir, "final.pdf")
+	if err := c.finalizeOutput(context.Background(), tmp, dest, nil); err != nil {
+		t.Fatalf("finalizeOutput file: %v", err)
+	}
+
+	data, err := os.ReadFile(dest)
+	if err != nil || string(data) != "output data" {
+		t.Fatalf("read final.pdf: %s, err: %v", string(data), err)
+	}
+
+	// Destination outside allowed dirs
+	outside := filepath.Join(t.TempDir(), "forbidden.pdf")
+	if err := c.finalizeOutput(context.Background(), tmp, outside, nil); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("finalizeOutput outside allowed dirs err = %v, want ErrInvalidRequest", err)
+	}
+}
+
+func TestCopyFileErrors(t *testing.T) {
+	var buf bytes.Buffer
+	// File does not exist
+	_, err := copyFile(context.Background(), &buf, "no-such-file-12345", 1024)
+	if err == nil {
+		t.Fatal("copyFile expected error for missing file, got nil")
+	}
+
+	// Canceled context
+	dir := t.TempDir()
+
+	file := filepath.Join(dir, "f.txt")
+
+	err = os.WriteFile(file, []byte("abc"), 0o600)
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err = copyFile(ctx, &buf, file, 1024)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("copyFile with canceled ctx err = %v, want context.Canceled", err)
+	}
+}
+
+func TestCtxWriter(t *testing.T) {
+	var buf bytes.Buffer
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cw := ctxWriter{ctx: ctx, w: &buf}
+
+	n, err := cw.Write([]byte("hello"))
+	if err != nil || n != 5 {
+		t.Fatalf("cw.Write got (%d, %v), want (5, nil)", n, err)
+	}
+
+	cancel()
+
+	n, err = cw.Write([]byte("world"))
+	if !errors.Is(err, context.Canceled) || n != 0 {
+		t.Fatalf("cw.Write on canceled context got (%d, %v), want (0, context.Canceled)", n, err)
+	}
 }
 
 type sliceWriter struct{ b *[]byte }
