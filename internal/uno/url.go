@@ -159,27 +159,145 @@ func allChars(s string, ok func(byte) bool) bool {
 	return true
 }
 
-// unescape decodes %HH sequences. UnoUrlDescriptor decodes with
-// rtl_UriDecodeWithCharset (include/rtl/uri.h:294-297), which translates "if
-// possible": a broken escape is copied verbatim rather than rejected.
+const hexUpper = "0123456789ABCDEF"
+
+func hexWeight(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0')
+	case c >= 'A' && c <= 'F':
+		return int(c - 'A' + 10)
+	case c >= 'a' && c <= 'f':
+		return int(c - 'a' + 10)
+	default:
+		return -1
+	}
+}
+
+func isUnicodeScalarValue(r uint32) bool {
+	return r <= 0x10FFFF && (r < 0xD800 || r > 0xDFFF)
+}
+
+func writeEscapeOctet(b *strings.Builder, octet byte) {
+	b.WriteByte('%')
+	b.WriteByte(hexUpper[octet>>4])
+	b.WriteByte(hexUpper[octet&0x0F])
+}
+
+// unescape decodes %HH sequences in accordance with LibreOffice's
+// rtl_uriDecode(..., rtl_UriDecodeWithCharset, RTL_TEXTENCODING_UTF8)
+// (core/sal/rtl/uri.cxx:75-143, 562-615).
+//
+// Rules from the official implementation:
+//  1. Literal characters (including direct non-ASCII UTF-8 sequences) pass through unmodified.
+//  2. Incomplete or non-hex escapes (% or %X or %zz) leave the '%' verbatim.
+//  3. Single-byte escapes <= 0x7F decode to ASCII.
+//  4. Multi-byte UTF-8 sequences represented by consecutive %HH%HH... escapes decode
+//     to their Unicode character if valid, well-formed, non-overlong, and non-surrogate.
+//  5. Invalid UTF-8 leads or broken multi-byte sequences fall back to EscapeOctet:
+//     only the first %HH is consumed and written back as canonical uppercase %HH,
+//     allowing subsequent characters/escapes to be processed independently.
 func unescape(s string) string {
 	if !strings.Contains(s, "%") {
 		return s
 	}
 
 	var b strings.Builder
+	b.Grow(len(s))
 
-	for i := 0; i < len(s); i++ {
-		if s[i] == '%' && i+2 < len(s) {
-			if v, err := strconv.ParseUint(s[i+1:i+3], 16, 8); err == nil {
-				b.WriteByte(byte(v))
-
-				i += 2
-				continue
-			}
+	for i := 0; i < len(s); {
+		if s[i] != '%' {
+			b.WriteByte(s[i])
+			i++
+			continue
 		}
 
-		b.WriteByte(s[i])
+		if i+2 >= len(s) {
+			b.WriteByte('%')
+
+			i++
+			continue
+		}
+
+		w1 := hexWeight(s[i+1])
+
+		w2 := hexWeight(s[i+2])
+		if w1 < 0 || w2 < 0 {
+			b.WriteByte('%')
+
+			i++
+			continue
+		}
+
+		b0 := byte((w1 << 4) | w2)
+		if b0 <= 0x7F {
+			b.WriteByte(b0)
+
+			i += 3
+			continue
+		}
+
+		// UTF-8 lead byte checks (uri.cxx:94-141)
+		var (
+			nShift  int
+			minRune uint32
+			encoded uint32
+		)
+
+		switch {
+		case b0 >= 0xC0 && b0 <= 0xDF:
+			nShift = 0
+			minRune = 0x80
+			encoded = uint32(b0&0x1F) << 6
+		case b0 >= 0xE0 && b0 <= 0xEF:
+			nShift = 6
+			minRune = 0x800
+			encoded = uint32(b0&0x0F) << 12
+		case b0 >= 0xF0 && b0 <= 0xF4:
+			nShift = 12
+			minRune = 0x10000
+			encoded = uint32(b0&0x07) << 18
+		default:
+			// Invalid UTF-8 lead (e.g. 0x80..0xBF continuation or 0xF5..0xFF) -> EscapeOctet
+			writeEscapeOctet(&b, b0)
+
+			i += 3
+			continue
+		}
+
+		// Inspect subsequent continuation bytes
+		valid := true
+
+		p := i + 3
+		for shift := nShift; shift >= 0; shift -= 6 {
+			if p+2 >= len(s) || s[p] != '%' {
+				valid = false
+				break
+			}
+
+			cw1 := hexWeight(s[p+1])
+			cw2 := hexWeight(s[p+2])
+			// Continuation byte must have high nibble in 8..11 (0x80..0xBF)
+			if cw1 < 8 || cw1 > 11 || cw2 < 0 {
+				valid = false
+				break
+			}
+
+			p += 3
+			encoded |= uint32(((cw1&3)<<4)|cw2) << shift
+		}
+
+		if valid && isUnicodeScalarValue(encoded) && encoded >= minRune {
+			b.WriteRune(rune(encoded))
+
+			i = p
+		} else {
+			// EscapeOctet: only consume the first %HH and re-encode canonically
+			writeEscapeOctet(&b, b0)
+
+			i += 3
+		}
 	}
+
 	return b.String()
 }

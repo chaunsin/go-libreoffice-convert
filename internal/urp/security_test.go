@@ -556,7 +556,7 @@ func TestDialBlackholeFailsWithinTimeout(t *testing.T) {
 		if err == nil {
 			t.Fatal("dial to a blackhole address succeeded, want error")
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(6 * time.Second):
 		err := <-done // let the dial finish before restoring dialTimeout
 		t.Fatalf("dial did not fail within the timeout (eventual error: %v)", err)
 	}

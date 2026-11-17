@@ -84,6 +84,160 @@ func TestParseURLEscapes(t *testing.T) {
 	}
 }
 
+func TestUnescapeOfficialRtlUriConformance(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		// 1. Plain ASCII & Standard ASCII escapes
+		{name: "no escapes", in: "plain_string", want: "plain_string"},
+		{name: "ascii escape letters", in: "%41%42%43", want: "ABC"},
+		{name: "ascii lowercase hex", in: "%61%62%63", want: "abc"},
+		{name: "ascii space and punctuation", in: "hello%20world%21", want: "hello world!"},
+		{name: "ascii hyphen", in: "lo%2Dhost", want: "lo-host"},
+
+		// 2. Direct native non-ASCII UTF-8 characters (EscapeNo)
+		{name: "native chinese", in: "你好", want: "你好"},
+		{name: "native mixed with ascii escape", in: "你好%20世界", want: "你好 世界"},
+		{name: "native emoji", in: "🎉🚀", want: "🎉🚀"},
+
+		// 3. Multi-byte UTF-8 sequences (consecutive %HH... -> EscapeChar)
+		// 2-byte UTF-8
+		{name: "utf8 2-byte e acute", in: "%C3%A9", want: "é"},
+		{name: "utf8 2-byte greek alpha", in: "%CE%B1", want: "α"},
+		{name: "utf8 2-byte cyrillic", in: "%D0%94", want: "Д"},
+		// 3-byte UTF-8
+		{name: "utf8 3-byte chinese ni hao", in: "%E4%BD%A0%E5%A5%BD", want: "你好"},
+		{name: "utf8 3-byte mixed with native", in: "%E4%BD%A0好", want: "你好"},
+		{name: "utf8 3-byte japanese", in: "%E3%81%93%E3%82%93%E3%81%AB%E3%81%A1%E3%81%AF", want: "こんにちは"},
+		// 4-byte UTF-8 (Emoji & supplementary plane)
+		{name: "utf8 4-byte emoji party", in: "%F0%9F%8E%89", want: "🎉"},
+		{name: "utf8 4-byte emoji rocket", in: "%F0%9F%9A%80", want: "🚀"},
+		{name: "utf8 4-byte cjk ext b", in: "%F0%A0%8C%B0", want: "𠌰"},
+
+		// 4. Broken escapes & Verbatim '%'
+		{name: "trailing percent", in: "foo%", want: "foo%"},
+		{name: "trailing percent with one char", in: "foo%1", want: "foo%1"},
+		{name: "non-hex escape zz", in: "%zz", want: "%zz"},
+		{name: "non-hex escape 1g", in: "%1g", want: "%1g"},
+		{name: "non-hex escape g1", in: "%g1", want: "%g1"},
+
+		// 5. Invalid UTF-8 lead or isolated continuation byte (EscapeOctet)
+		{name: "isolated continuation 0x80", in: "%80", want: "%80"},
+		{name: "isolated continuation lowercase hex", in: "%bf", want: "%BF"},
+		{name: "lead out of range 0xF5", in: "%F5", want: "%F5"},
+		{name: "lead out of range 0xFF", in: "%ff", want: "%FF"},
+
+		// 6. Truncated / Incomplete multi-byte UTF-8 sequences
+		{name: "truncated 2-byte lead", in: "%C3", want: "%C3"},
+		{name: "truncated 3-byte sequence", in: "%E4%BD", want: "%E4%BD"},
+		{name: "truncated 4-byte sequence", in: "%F0%9F%8E", want: "%F0%9F%8E"},
+		{name: "lead followed by non-escape", in: "%E4abc", want: "%E4abc"},
+		{name: "lead followed by non-hex escape", in: "%E4%zz%A0", want: "%E4%zz%A0"},
+
+		// 7. Multi-byte sequences where continuation is not 0x80..0xBF
+		{name: "2-byte lead followed by ascii escape", in: "%C3%41", want: "%C3A"},
+		{name: "3-byte lead with non-continuation 3rd byte", in: "%E4%BD%41", want: "%E4%BDA"},
+
+		// 8. Overlong UTF-8 encodings (rejected to prevent security bypass, kept as EscapeOctet)
+		{name: "overlong slash", in: "%C0%AF", want: "%C0%AF"},
+		{name: "overlong 2-byte max ascii", in: "%C1%BF", want: "%C1%BF"},
+		{name: "overlong 3-byte", in: "%E0%80%AF", want: "%E0%80%AF"},
+		{name: "overlong 3-byte max 2-byte range", in: "%E0%9F%BF", want: "%E0%9F%BF"},
+		{name: "overlong 4-byte", in: "%F0%80%80%AF", want: "%F0%80%80%AF"},
+
+		// 9. UTF-16 surrogates (not Unicode scalar values, rejected and kept as EscapeOctet)
+		{name: "surrogate D800", in: "%ED%A0%80", want: "%ED%A0%80"},
+		{name: "surrogate DFFF", in: "%ED%BF%BF", want: "%ED%BF%BF"},
+
+		// 10. Beyond Unicode range (> 0x10FFFF)
+		{name: "codepoint 0x110000", in: "%F4%90%80%80", want: "%F4%90%80%80"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := unescape(tt.in)
+			if got != tt.want {
+				t.Errorf("unescape(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseURLWithNonASCIIAndEscapes(t *testing.T) {
+	// 1. Escaped UTF-8 host
+	raw1 := "uno:socket,host=%E4%B8%AD%E6%96%87.local,port=2002;urp;StarOffice.ComponentContext"
+
+	u1, err := ParseURL(raw1)
+	if err != nil {
+		t.Fatalf("ParseURL(%q): %v", raw1, err)
+	}
+
+	if host := u1.Connection.Param("host"); host != "中文.local" {
+		t.Errorf("host = %q, want %q", host, "中文.local")
+	}
+
+	addr1, err := u1.SocketAddr()
+	if err != nil {
+		t.Fatalf("SocketAddr: %v", err)
+	}
+
+	if addr1 != "中文.local:2002" {
+		t.Errorf("addr = %q, want %q", addr1, "中文.local:2002")
+	}
+
+	// 2. Direct native UTF-8 host
+	raw2 := "uno:socket,host=中文.local,port=2002;urp;StarOffice.ComponentContext"
+
+	u2, err := ParseURL(raw2)
+	if err != nil {
+		t.Fatalf("ParseURL(%q): %v", raw2, err)
+	}
+
+	if host := u2.Connection.Param("host"); host != "中文.local" {
+		t.Errorf("host = %q, want %q", host, "中文.local")
+	}
+
+	addr2, err := u2.SocketAddr()
+	if err != nil {
+		t.Fatalf("SocketAddr: %v", err)
+	}
+
+	if addr2 != "中文.local:2002" {
+		t.Errorf("addr = %q, want %q", addr2, "中文.local:2002")
+	}
+
+	// 3. Emoji in extra parameter
+	raw3 := "uno:socket,host=127.0.0.1,port=2002,tag=%F0%9F%8E%89;urp;StarOffice.ComponentContext"
+
+	u3, err := ParseURL(raw3)
+	if err != nil {
+		t.Fatalf("ParseURL(%q): %v", raw3, err)
+	}
+
+	if tag := u3.Connection.Param("tag"); tag != "🎉" {
+		t.Errorf("tag = %q, want %q", tag, "🎉")
+	}
+
+	// 4. Broken escape in host
+	raw4 := "uno:socket,host=lo%zzhost,port=2002;urp;StarOffice.ComponentContext"
+
+	u4, err := ParseURL(raw4)
+	if err != nil {
+		t.Fatalf("ParseURL(%q): %v", raw4, err)
+	}
+
+	addr4, err := u4.SocketAddr()
+	if err != nil {
+		t.Fatalf("SocketAddr: %v", err)
+	}
+
+	if addr4 != "lo%zzhost:2002" {
+		t.Errorf("addr = %q, want %q", addr4, "lo%zzhost:2002")
+	}
+}
+
 func TestParseURLValuesAreNotCharsetValidated(t *testing.T) {
 	// STATE_VALUE (cppuhelper/source/unourl.cxx:108-121) stops only at ',' or
 	// end of descriptor, so these values are legal despite not being RFC 2396

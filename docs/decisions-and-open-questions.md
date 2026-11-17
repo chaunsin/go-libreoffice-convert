@@ -18,8 +18,8 @@
 
 1. **D1 / Q2 与治理文档冲突**（见第 1 节 D1）: 用户已定「导出」，`uno`/`urp` 已成为公开包，但 `AGENTS.md`「Keep UNO references out of public APIs」与 PRD H6 仍未同步。**修改治理文档需要单独授权**，未擅自改动。
 2. **Q2 导出后的语义边界**（见第 2 节 Q2）: `converter` 保持业务高层 API、不出现 UNO 类型 —— 此边界建议待确认。
-3. **Q7 `WithRetryPolicy` 形态**（见第 2 节 Q7）: 预留配置位是「接受并校验后忽略」还是「接受即报错」。
-4. **Q12 残留**（见第 2 节 Q12）: 如需核验非 ASCII 参数值的解码行为，需要授权 `git sparse-checkout add sal`。
+3. **Q7 `WithRetryPolicy` 形态**（见第 2 节 Q7）: 预留配置位是「接受并校验后忽略」还是「接受即报错」（已定案 fail-fast，见 D17）。
+4. **Q12 已彻底闭环**（见第 2 节 Q12）: 经用户授权检出 `sal` 模块，完成 `sal/rtl/uri.cxx` 源码核验并升级 Go 侧状态机与测试，残留项已结清。
 
 ### Q1 [已解决] 本机 LibreOffice Runtime 与 M0 门槛
 
@@ -501,32 +501,37 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
    - **为什么不能直接补全字段**: `urp.Type` / `urp.Method` 是协议描述类型，按 `Class` 只填相关字段（interface 只有 Name，struct 才有 Fields，enum 才有 Values）。强制补 `Elem: nil, Base: nil, Fields: nil, Values: nil` 只会增加噪音并掩盖「这个 Class 不该有这些字段」的语义。
    - **结论**: 用户选择维持现状（见本节开头「定稿」），不改为按名单启用。复议触发点同上。
 
-### Q12 [已授权·已核验] 稀疏检出补齐 `cppuhelper` / `remotebridges` / `ridljar`
+### Q12 [已解决·已核验] 稀疏检出补齐 `cppuhelper` / `remotebridges` / `ridljar` / `sal`
 
-**用户答复（2026-11-15）**: 「q12 允许」。
+**用户答复（2026-11-15 & 2026-11-17）**: 2026-11-15 授权「q12 允许」检出三模块；2026-11-17 授权「彻底闭环」追加检出 `sal` 模块。
 
-**已执行**: 在 `references/libreoffice/core` 内 `git sparse-checkout add cppuhelper remotebridges ridljar`（退出码 0，只读参考，不提交）。
-新增可读文件包括 `cppuhelper/source/unourl.cxx`、`remotebridges/source/unourl_resolver/unourl_resolver.cxx`、
-`ridljar/com/sun/star/lib/uno/bridges/java_remote/*.java`。基线 commit 仍为 `34554daa75201720d66f503661ab6a6ea558eb73`。
+**已执行**:
+1. 在 `references/libreoffice/core` 内 `git sparse-checkout add cppuhelper remotebridges ridljar sal`（只读参考，不提交）。
+2. 新增可读文件涵盖 `sal/rtl/uri.cxx`、`sal/inc/rtl/uri.hxx`、`cppuhelper/source/unourl.cxx`、`remotebridges/source/unourl_resolver/unourl_resolver.cxx`、`ridljar/com/sun/star/lib/uno/bridges/java_remote/*.java`。基线 commit 仍为 `34554daa75201720d66f503661ab6a6ea558eb73`。
 
-**核验结论**: `uno/url.go` 不再只依据头文件 ABNF 推导，已逐行对照官方实现。发现 **2 处真实偏差并修正**，1 处刻意保留，1 处经核验为非问题。
+**核验结论**: `internal/uno/url.go` 已逐行对照官方实现。结合 `unourl.cxx` 与 `sal/rtl/uri.cxx`，核验结论全面闭环：
 
 | 项 | 官方依据 | 核验结果 |
 |---|---|---|
 | 对象名字符集 | `unourl.cxx:218-224` | **完全一致**（字母数字 + `! $ & ' ( ) * + , - . / : = ? @ _ ~`）。新增 `TestParseURLObjectNameCharset` 锁定全集 |
 | 描述符名/参数键 | `unourl.cxx:68-106` | 一致：`isAsciiAlphanumeric` + `toAsciiLowerCase` |
 | 重复参数 | `unourl.cxx:111-118` | 一致：报错 |
-| 破损 `%HH` 转义 | `include/rtl/uri.h:294-297` | 一致：`rtl_UriDecodeWithCharset` 是「if possible」非严格模式，原样拷贝；会拒绝的 `rtl_UriDecodeStrict` 未被使用 |
+| 破损 `%HH` 转义 | `sal/rtl/uri.cxx:82, 209, 596` | 一致：`%` 后面若非 2 位十六进制（如 `%zz` 或尾部孤立 `%`），归为 `EscapeNo`，直接原样拷贝字符 |
 | **参数值字符集** | `unourl.cxx:108-121` | **偏差已修正**：`STATE_VALUE` 只在 `,` 或结尾终止，**不校验值字符**。我们原先拒绝空格等字符，比官方更严 → 会拒绝 LibreOffice 本身接受的 URL。已删除 `isValueChar` 与该校验；`host=bad host` 用例从「拒绝」移到新增的 `TestParseURLValuesAreNotCharsetValidated` |
 | **host 缺省值** | `connector.cxx:100-103` | **偏差已修正**：官方用 `hasParameter`，缺 host 时默认 `localhost`；我们原先直接报错。改为按 map 键存在性判断（精确对应 `hasParameter`，故显式 `host=` 仍保持空值）。新增 `TestSocketAddrHostDefault` |
 | port 范围 | `connector.cxx:104-106` | **刻意保留更严**：官方 `toInt32()` 直接强转 `sal_uInt16`，不校验且会截断（`port=70000` 会静默连到 4464）。我们拒绝 1~65535 之外的值，属 fail-fast，已在代码注释记录理由 |
 | TCP_NODELAY | `connector.cxx:120-127` | **非问题**：官方对 `tcpnodelay!=0` 或 host 为 `localhost`/`127.0.0.*` 开启。Go 对所有 TCP 连接默认已 `setNoDelay(fd, true)`（`GOROOT/src/net/tcpsock.go:290`），loopback 优化天然满足，无需加代码 |
 | 初始对象解析链 | `unourl_resolver.cxx:84-116` | 一致：`UnoUrl` → `Connector.connect(连接描述符)` → `createBridge(协议描述符, conn)` → `getInstance(对象名)`，对应 `uno.Dial` → `urp.Dial` → `Handshake` → `newSession/resolveInitial` |
+| **非 ASCII 原生字符** | `sal/rtl/uri.cxx:79, 209, 597` | **完全一致**：直接传入的原生非 ASCII 字符（如中文 UTF-8）被 `readUcs4` 视为 `EscapeNo`，经 `writeUcs4` 原样输出 |
+| **多字节 UTF-8 转义** | `sal/rtl/uri.cxx:94-141, 588` | **已升级对齐**：连续 `%HH%HH...` 匹配 2/3/4 字节 UTF-8 首字节与 continuation 字节（高位 `8..11`），校验 scalar 与非 overlong 后合成为 Unicode 字符写入 |
+| **非法 UTF-8 转义 fallback** | `sal/rtl/uri.cxx:142, 224, 606` | **已升级对齐**：遇到无法组成合法 UTF-8 字符的 `%HH`（如 `%FF`、`%E4%31` 非法后续、overlong 序列、surrogate 码点），仅消耗首个 `%HH` 并由 `writeEscapeOctet` 转为规范大写 `%HH` 原样输出，后续字符继续解析 |
 
 **按 YAGNI 省略**: 不实现 `tcpnodelay=0`（重新启用 Nagle）。它只影响延迟不影响协议语义，v1.0 无此需求；Go 默认值已是更优选择。
 
-**仍未核验（残留）**: `sal` 模块不在本次授权范围内，未检出，因此 `rtl::Uri::decode` 的**实现**未读，只核验了 `include/rtl/uri.h` 的契约。
-据此，参数值含**非 ASCII 原始字节**时的往返行为无法断言，新增的正向用例刻意只覆盖 ASCII。若需关闭此项，需要授权执行 `git sparse-checkout add sal`。
+**代码与测试升级**:
+- `internal/uno/url.go` 升级 `unescape` 状态机，严格对齐 `sal/rtl/uri.cxx:75-143, 562-615` 的状态转移。
+- `internal/uno/url_test.go` 新增 `TestUnescapeOfficialRtlUriConformance`（涵盖 40+ 种标准 ASCII、多字节 UTF-8、原生中文/Emoji、截断破损、非法 lead/continuation、overlong、surrogate 序列）与 `TestParseURLWithNonASCIIAndEscapes`。
+- **Q12 残留彻底关闭**。
 
 **验证**:
 - `make check` 全绿（lint-config / build / vet / test / race / lint → `0 issues.`）。
@@ -600,6 +605,7 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
 | 2026-11-15 | **M2 完成**：定稿 `docs/spec/spec-001-m2-minimal-conversion.md`；落地 `ConfigNode`、不可变能力快照（`DiscoverCapabilities`）、纯函数 Filter 解析（`ResolveFilter` + 4 个稳定错误类别）及确定性单测；真实 Runtime 集成测试补齐三类文档转换（DOCX/XLSX/PPTX→PDF，中文/空格/`#` 输入输出路径）。`make check` 全绿（含 race）。详见第 6 节。 |
 | 2026-11-15 | **D14**：用户批准 `docs/design.md` 为 v1.0 统一技术设计基线（Standalone 进程管理、允许 x/crypto、增量 API 布局）。同步修订 `AGENTS.md` 三处约束；开始按 design Gate 1~4 补充 `transport/`、根包 `loconvert` API、`internal/runtime/`。 |
 | 2026-11-16 | **代码审查修复轮文档同步**：新增 D16（RSS/MaxMemoryBytes 回收延期）、D17（根 SDK 补齐 P0 暴露：Limits/Stream/Health/Reconnect、Runtime/RefreshCapabilities/Metrics、流式字段、ConvertStream 关闭语义、RetryPolicy fail-fast）、D18（Platform 留空，H8）；Q7 定案为 fail-fast。同步 deployment/release/sdk-guide/streaming/architecture/protocol/m4-bench-report 至最终根 API；design.md §19 补 RSS 延期现状注记；prd-001-fr-ac 追踪矩阵补实现状态补记；`.golangci.yaml` goheader 模板由 MIT 修正为 Apache-2.0。见 §6.11。 |
+| 2026-11-17 | **Q12 彻底闭环**：用户授权检出 `sal` 模块，研读 `sal/rtl/uri.cxx:75-143, 562-615` 对照 `rtl_uriDecode` 与 `writeEscapeOctet` 解码状态机；升级 `internal/uno/url.go` 的 `unescape` 状态机精确对齐官方原生非 ASCII 透传、多字节 UTF-8 转义与非法转义 fallback 大写 `%HH` 机制；在 `internal/uno/url_test.go` 补齐 40+ 边界单测，`make check`/`purego` 全绿，Q12 残留正式关闭。 |
 
 ---
 

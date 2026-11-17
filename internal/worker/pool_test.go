@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,32 +38,15 @@ func (f *fakeSession) RefreshCapabilities(context.Context) (*uno.Capabilities, e
 func (f *fakeSession) Close() error { f.closed.Add(1); return nil }
 
 type atomicCount struct {
-	n *int64
-	m *sync.Mutex
+	v atomic.Int64
 }
 
 func (a *atomicCount) Add(i int64) int64 {
-	if a.m == nil {
-		a.m = &sync.Mutex{}
-		a.n = new(int64)
-	}
-
-	a.m.Lock()
-	defer a.m.Unlock()
-
-	*a.n += i
-	return *a.n
+	return a.v.Add(i)
 }
 
 func (a *atomicCount) Value() int64 {
-	if a.n == nil {
-		return 0
-	}
-
-	a.m.Lock()
-	defer a.m.Unlock()
-
-	return *a.n
+	return a.v.Load()
 }
 
 func TestValidateEndpoints(t *testing.T) {
