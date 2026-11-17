@@ -29,7 +29,6 @@ linters:
     - gocyclo # 圈复杂度
     - godox # 代码TODO、FIXME等注释，有些情况下需要滞后处理，为了保证issues问题为0开启后AI会绕过把关键字修改成别的比如pending等，因此需要关闭
     - gochecknoglobals # 禁止定义全局变量（global variables）。
-    - goheader # 模板已修正为 Apache-2.0 且自身 0 告警；内置 {{ YEAR }} 只返回当年，无法匹配 AGENTS.md 规定的未来年份区间头（如 2026-2027），保留禁用避免次年误报
     - gomodguard # 弃用使用gomodguard_v2版本
     - gosmopolitan
     - lll # 限制单行代码长度
@@ -704,12 +703,13 @@ linters:
           # 在此处定义 const 类型值，格式为 k:v。
           COMPANY: Copyright (c)
           AUTHOR: chaunsin
+        regexp:
+          # 支持单一年份 2026，以及未来修改后演进的年份区间（如 2026-2027、2026-2030 等）
+          COPYRIGHT_YEAR: '2026(-20\d\d)?'
       # 用于检查的模板。
       # 在此处放置源代码文件的版权头模板。
-      # 注意：{{ YEAR }} 是一个内置值，返回相对于当前机器时间的年份。
-      # 默认值：""
       template: |-
-        {{ COMPANY }} {{ YEAR }} {{ AUTHOR }}
+        {{ COMPANY }} {{ COPYRIGHT_YEAR }} {{ AUTHOR }}
         SPDX-License-Identifier: Apache-2.0
         
       # 作为 'template' 指令的替代方案，可以指定包含模板源的文件路径。

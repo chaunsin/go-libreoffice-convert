@@ -922,7 +922,7 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 **goheader 处理与 lint 验证**
 - `.golangci.yaml` goheader 模板 `SPDX-License-Identifier: MIT` → `Apache-2.0`（与 LICENSE 及全部文件头一致；`{{ YEAR }}` 内置值当前返回 2026）。
 - 评估：临时从 disable 列表移除 goheader 后 `golangci-lint config verify --config .golangci.yaml` 通过；`golangci-lint run --config .golangci.yaml ./...` 报 **11 issues，goheader 自身 0 告警**（模板与全部文件头匹配），其余为既有无关告警：errcheck 1（`convert_stream_test.go:157`）、funcorder 2（`convert_stream_test.go:37/174`）、wsl_v5 8（`convert.go:184/606`、`options_test.go:88/93`、`convert_stream_test.go:131/178/184`、`cmd/lo-convert/convert_password_test.go:56`）。
-- **验证轮收尾（同日）**：上述 11 处告警已在核验轮全部修复（funcorder 将 `newFakeEngineConverter`/`waitGoroutinesGone` 移至导出测试之后；errcheck 经 `errors.Is(err, res.Err)` 不变式检查消解；wsl_v5 补齐空行），复跑全量 lint **0 issues**、`gofmt -l` 清洁。goheader **仍保持禁用**，最终理由更新为：内置 `{{ YEAR }}` 只返回当年，无法匹配 AGENTS.md 规定的未来年份区间头（如 2026-2027），启用会在次年产生误报；模板保留 Apache-2.0 以备未来处理年份语义后启用。`config verify` 通过。
+- **验证轮收尾（2026-11-17 正式启用）**：上述 11 处告警已在核验轮全部修复，复跑全量 lint 0 issues。此前因内置 `{{ YEAR }}` 无法匹配未来跨年区间头（如 2026-2027）而暂时禁用；现已采纳方案 A 正式启用 `goheader`，在 `values.regexp` 中引入 `COPYRIGHT_YEAR: '2026(-20\d\d)?'`，完美兼顾 2026 单一年份与未来演进区间头，彻底解除次年误报隐患。`config verify` 通过，全量 lint 保持 0 issues。
 
 **遗留不一致（超出本轮文件所有权，待代码侧修复）**
 - ~~上述 11 个 lint 告警~~：已在验证轮全部修复，全量 lint 0 issues。
