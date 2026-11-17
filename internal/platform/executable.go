@@ -18,6 +18,16 @@ import (
 // root loconvert package maps it to LO_NOT_FOUND (design.md §13).
 var ErrNotFound = errors.New("platform: libreoffice executable not found")
 
+// ErrExecutableNotFound is an alias for ErrNotFound matching common naming conventions.
+var ErrExecutableNotFound = ErrNotFound
+
+// FindExecutable is an alias for DiscoverExecutable.
+var FindExecutable = DiscoverExecutable
+
+// defaultPathsFunc returns the default candidates for the current OS. It is a
+// package variable so unit tests can override it without touching host filesystems.
+var defaultPathsFunc = defaultPaths
+
 // DiscoverExecutable resolves the soffice executable following design.md §6.2:
 // explicit path → environment → PATH → OS default install locations. It only
 // probes existing installations; it never downloads or installs LibreOffice.
@@ -41,7 +51,7 @@ func DiscoverExecutable(explicit string) (string, error) {
 		return p, nil
 	}
 
-	for _, p := range defaultPaths() {
+	for _, p := range defaultPathsFunc() {
 		if err := checkExecutable(p); err == nil {
 			return p, nil
 		}
