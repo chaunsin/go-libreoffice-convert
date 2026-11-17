@@ -79,14 +79,7 @@ Follow the Conventional Commits specification (e.g. `feat(cli): ...`, `fix(urp):
 
 ## GitHub Issues & AI Protocol
 
-When creating or updating GitHub Issues via GitHub CLI (`gh`) or GitHub MCP tools (`issue_write`):
-
-1. **Read Guidelines First**: You MUST read `.github/ISSUE_GUIDELINES.md` before calling `gh issue create` or MCP `issue_write`.
-2. **Deduplication Check**: Always run `gh issue list --search "..."` or use MCP search tools before creating an issue to prevent duplicates.
-3. **Template Conformance**:
-   - If using `gh`: prefer `gh issue create --template <template-file>` (e.g. `1-bug-report.yml`, `2-feature-request.yml`) or supply structured Markdown via `--body-file`.
-   - If using MCP `issue_write`: you MUST read the corresponding template under `.github/ISSUE_TEMPLATE/` (e.g. `1-bug-report.yml` for bugs, `2-feature-request.yml` for features) and format the markdown `body` according to its required sections.
-4. Never submit blank, vague, or unverified issues without actual environment details and reproduction steps (for bugs) or clear motivation and acceptance criteria (for features).
+When creating, updating, or triaging GitHub Issues via GitHub CLI (`gh`) or GitHub MCP tools (`issue_write`), follow the mandatory protocol in [.github/ISSUE_GUIDELINES.md](.github/ISSUE_GUIDELINES.md). All rules, pre-flight deduplication checks, environment collection, template conformance, and formatting standards are centralized there.
 
 ## Architecture & Runtime Constraints
 

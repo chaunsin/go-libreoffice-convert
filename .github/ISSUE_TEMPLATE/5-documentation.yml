@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: "📖 Documentation & Examples / 文档与示例"
-description: "Report missing docs, incorrect examples, or suggest documentation improvements / 报告文档缺失、示例错误或改进建议"
+description: "Report missing docs, incorrect examples, or suggest documentation improvements for SDK or CLI / 报告 SDK 或 CLI 的文档缺失、示例错误或改进建议"
 title: "[Docs]: "
 labels: ["kind/documentation"]
 
@@ -11,34 +11,18 @@ body:
     attributes:
       value: |
         ### Help us improve our documentation! / 协助我们完善项目文档与示例！
-
-        <details>
-        <summary><b>🌐 Multi-language Submission Guide / 多语言提交指南 (EN / ZH / JA / KO / DE / FR / RU)</b></summary>
-
-        - 🇬🇧 **English**: Tell us which documentation page, tutorial, or example needs improvement.
-        - 🇨🇳 **简体中文**: 告诉我们哪个文档页面、部署指南或代码示例需要修订或补充。
-        - 🇯🇵 **日本語**: 修正または追加が必要なドキュメントやサンプルコードについて教えてください。
-        - 🇰🇷 **한국어**: 수정 또는 보완이 필요한 문서나 예제 코드에 대해 알려주세요.
-        - 🇩🇪 **Deutsch**: Bitte teilen Sie uns mit, welche Dokumentation oder Beispiele verbessert werden sollten.
-        - 🇫🇷 **Français**: Indiquez-nous quelle page de documentation ou exemple nécessite une amélioration.
-        - 🇷🇺 **Русский**: Сообщите, какую документацию или примеры необходимо исправить или дополнить.
-
-        </details>
+        Please tell us which documentation page, guide, or example needs improvement.
+        请指出哪个文档页面、部署指南或示例代码需要勘误或补充。欢迎使用中文或英文提交。
 
   - type: dropdown
-    id: language
+    id: component
     attributes:
-      label: "Language / 提交语言"
-      description: "Select the language you are using / 请选择您本次提交所使用的主要语言"
+      label: "Component / 涉及领域"
+      description: "Which area does this documentation request belong to? / 该文档需求属于 SDK 还是 CLI 命令行工具？"
       options:
-        - "English (en)"
-        - "简体中文 (zh-CN)"
-        - "日本語 (ja)"
-        - "한국어 (ko)"
-        - "Deutsch (de)"
-        - "Français (fr)"
-        - "Русский (ru)"
-        - "Other"
+        - "SDK (Go API / Architecture / UNO Protocol)"
+        - "CLI (Command Line Usage / Deployment / Flags)"
+        - "Both / General Docs (两者皆有 / 通用文档/README)"
     validations:
       required: true
 
@@ -56,7 +40,7 @@ body:
     attributes:
       label: "Description of the Issue / 文档问题详述"
       description: "What is incorrect, missing, out of date, or unclear? / 具体存在哪些陈旧、错误、遗漏或表述不清之处？"
-      placeholder: "e.g., The example for configuring the SSH tunnel does not specify the required host key callback..."
+      placeholder: "e.g., The example for configuring the CLI remote SSH runtime does not specify how host keys are checked..."
     validations:
       required: true
 

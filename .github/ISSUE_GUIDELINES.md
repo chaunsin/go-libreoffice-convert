@@ -57,7 +57,7 @@ SPDX-License-Identifier: Apache-2.0
 ### 2.2 针对 GitHub MCP (`issue_write`)
 GitHub MCP 工具只接收纯文本参数（`title`, `body`, `labels`），**不会自动加载仓库的表单模板**。
 因此在调用 `issue_write` 工具前：
-1. **第一步**：使用 `read_file` 工具读取 [.github/ISSUE_TEMPLATE/](file:///.github/ISSUE_TEMPLATE/) 下对应的模板定义（例如 Bug 读 `1-bug-report.yml`，Feature 读 `2-feature-request.yml`）；
+1. **第一步**：使用 `read_file` 工具读取 [ISSUE_TEMPLATE/](ISSUE_TEMPLATE/) 下对应的模板定义（例如 Bug 读 `1-bug-report.yml`，Feature 读 `2-feature-request.yml`）；
 2. **第二步**：提取模板中定义的字段段落与必填要求，按照结构化小节组织 Markdown 内容；
 3. **第三步**：将拼接完成的结构化 Markdown 字符串作为 `body` 参数传递给 `issue_write`。
 
@@ -65,39 +65,51 @@ GitHub MCP 工具只接收纯文本参数（`title`, `body`, `labels`），**不
 
 ## 3. 标准 Issue 内容结构 (Standard Issue Body Format)
 
-通过 AI 发起的所有 Bug 报告，其 `body` 必须包含以下 Markdown 小节：
+通过 AI 发起的所有 Bug 报告，其 `body` 必须包含以下 Markdown 小节（对应 `1-bug-report.yml` 表单结构）：
 
 ```markdown
-### 提交语言 / Language
-- 简体中文 (zh-CN) / English (en)
+### 涉及领域 / Component
+- SDK (Go Library / loconvert) 或 CLI (lo-convert binary) 或 Both / Core Engine
 
 ### 错误描述 / Bug Description
 [简明扼要地说明遇到了什么问题、在什么操作流程下触发]
 
-### 运行环境 / Environment
-- **Go Version**: `go1.26.x ...`
-- **Commit / Tag**: `<git-hash>`
-- **OS / Arch**: `darwin/arm64` / `linux/amd64`
-- **LibreOffice Version**: `LibreOffice 26.8.x ...` (如适用)
-- **Runtime Mode**: `Standalone` / `Remote (SSH)`
+### 重现步骤 / Steps to Reproduce
+1. 初始化 SDK / 准备转换命令 ...
+2. 执行转换输入文件 'test.docx' ...
+3. 发生错误或崩溃 ...
 
-### 复现步骤与代码 / Reproduction Steps & Code
-1. 初始化配置 ...
-2. 执行转换 ...
-3. 发生错误 ...
-
+### 最小复现代码或命令 / Minimal Reproduction
+<!-- 对于 SDK 场景提供最小 Go 代码 -->
 ```go
-// 最小可运行复现代码
+package main
+
+import (
+    "context"
+    "log"
+    loconvert "github.com/chaunsin/go-libreoffice-convert"
+)
+
 func main() {
-    // ...
+    c, err := loconvert.New()
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer c.Close()
+    // 最小复现代码
 }
 ```
 
-### 预期结果 / Expected Behavior
+<!-- 对于 CLI 场景提供最小执行命令 -->
+```bash
+lo-convert convert --format pdf input.docx output.pdf
+```
+
+### 期望行为 / Expected Behavior
 [说明正常的期望输出或表现]
 
-### 实际结果与日志 / Actual Behavior & Logs
-[说明实际出现的错误输出]
+### 实际行为与日志 / Actual Behavior & Logs
+[说明实际出现的错误输出或异常现象]
 
 <details>
 <summary><b>查看详细堆栈与日志 / View Stack Trace & Logs</b></summary>
@@ -107,7 +119,14 @@ func main() {
 ```
 </details>
 
-### 初步排查与上下文 / Preliminary Analysis (可选)
+### 环境信息 / Environment Information
+- **Component Version**: `loconvert <commit-hash>` 或 `lo-convert version <version>`
+- **Go Version**: `go1.26.x ...`
+- **OS & Arch**: `darwin/arm64` / `linux/amd64`
+- **LibreOffice Version**: `LibreOffice 26.8.x ...`
+- **Runtime Mode**: `Standalone` / `Remote (SSH)`
+
+### 初步排查与补充信息 / Additional Context (可选)
 [指出可能相关的内部包，例如 internal/urp, internal/worker, internal/runtime 等]
 ```
 

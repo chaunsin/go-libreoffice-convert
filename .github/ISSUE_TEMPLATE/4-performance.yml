@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: "⚡ Performance & Benchmark / 性能与基准测试"
-description: "Report a performance bottleneck, memory leak, or benchmark anomaly / 反馈性能瓶颈、内存泄漏、高延迟或压测异常"
+description: "Report a performance bottleneck, memory leak, or benchmark anomaly in SDK or CLI / 反馈 SDK 或 CLI 的性能瓶颈、内存泄漏、高延迟或压测异常"
 title: "[Perf]: "
 labels: ["kind/performance"]
 
@@ -11,34 +11,18 @@ body:
     attributes:
       value: |
         ### Report a Performance Issue / 性能与资源消耗问题反馈
-
-        <details>
-        <summary><b>🌐 Multi-language Submission Guide / 多语言提交指南 (EN / ZH / JA / KO / DE / FR / RU)</b></summary>
-
-        - 🇬🇧 **English**: Please provide document characteristics, benchmark data, pprof profiles, and hardware specs.
-        - 🇨🇳 **简体中文**: 请尽可能提供测试文档特征、压测指标数据、pprof 采样分析以及硬件环境信息。
-        - 🇯🇵 **日本語**: パフォーマンスの問題について、測定データやプロファイル情報を添えて報告してください。
-        - 🇰🇷 **한국어**: 성능 병목 현상에 대해 벤치마크 결과 및 환경 정보를 포함하여 작성해 주세요.
-        - 🇩🇪 **Deutsch**: Bitte teilen Sie Benchmark-Daten, pprof-Profile und Hardware-Spezifikationen mit.
-        - 🇫🇷 **Français**: Veuillez fournir des données de benchmark, des profils pprof et les spécifications matérielles.
-        - 🇷🇺 **Русский**: Пожалуйста, укажите данные бенчмарков, профили pprof и характеристики оборудования.
-
-        </details>
+        Please provide benchmark data, workload details, and environment specifications.
+        请尽可能提供压测指标数据、负载文档特征以及硬件运行环境信息。
 
   - type: dropdown
-    id: language
+    id: component
     attributes:
-      label: "Language / 提交语言"
-      description: "Select the language you are using / 请选择您本次提交所使用的主要语言"
+      label: "Component / 涉及领域"
+      description: "Which component is affected? / 出现性能问题的组件是 SDK 还是 CLI 命令行工具？"
       options:
-        - "English (en)"
-        - "简体中文 (zh-CN)"
-        - "日本語 (ja)"
-        - "한국어 (ko)"
-        - "Deutsch (de)"
-        - "Français (fr)"
-        - "Русский (ru)"
-        - "Other"
+        - "SDK (Go Library / loconvert)"
+        - "CLI (lo-convert binary)"
+        - "Both / Core Engine (两者皆有 / 核心引擎)"
     validations:
       required: true
 
@@ -86,6 +70,7 @@ body:
       label: "Hardware & Environment / 机器与环境规格"
       description: "CPU cores, RAM, OS, Go version, LibreOffice version / CPU 核心数、内存大小、系统及软件版本"
       value: |
+        - **Component Version**: (SDK version/commit or `lo-convert --version`)
         - **CPU & Cores**: 
         - **RAM (Total & Allocated)**: 
         - **OS & Arch**: 

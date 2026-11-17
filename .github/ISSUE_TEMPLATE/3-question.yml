@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: "❓ Question & Support / 求助与疑问"
-description: "Ask a question about usage, API, configuration, or best practices / 询问 SDK 用法、配置疑难或最佳实践"
+description: "Ask a question about SDK or CLI usage, configuration, or best practices / 询问 SDK 或 CLI 的用法、配置疑难或最佳实践"
 title: "[Question]: "
 labels: ["kind/question"]
 
@@ -16,33 +16,15 @@ body:
         > If you have an open-ended discussion or general usage question, you can also join our **[GitHub Discussions](https://github.com/chaunsin/go-libreoffice-convert/discussions)**.
         > 如果是开放式的通用讨论或使用咨询，也欢迎前往 GitHub Discussions 交流。
 
-        <details>
-        <summary><b>🌐 Multi-language Submission Guide / 多语言提交指南 (EN / ZH / JA / KO / DE / FR / RU)</b></summary>
-
-        - 🇬🇧 **English**: Feel free to ask questions here. Please include code examples and your goal.
-        - 🇨🇳 **简体中文**: 欢迎提出疑问与求助。请尽量附带具体代码示例与您希望达成的目标。
-        - 🇯🇵 **日本語**: 使い方や設定に関する質問はこちらに記載してください。サンプルコードがあると助かります。
-        - 🇰🇷 **한국어**: 사용법이나 구성에 관한 질문을 자유롭게 남겨주세요. 코드 예시를 첨부해주시면 좋습니다.
-        - 🇩🇪 **Deutsch**: Fragen zur Nutzung oder Konfiguration können Sie gerne hier stellen.
-        - 🇫🇷 **Français**: Posez vos questions d'utilisation ou de configuration ici avec des exemples de code si possible.
-        - 🇷🇺 **Русский**: Задавайте вопросы по использованию и настройке здесь, желательно с примерами кода.
-
-        </details>
-
   - type: dropdown
-    id: language
+    id: component
     attributes:
-      label: "Language / 提交语言"
-      description: "Select the language you are using / 请选择您本次提交所使用的主要语言"
+      label: "Component / 涉及领域"
+      description: "Which component is your question about? / 您的疑问涉及 SDK 还是 CLI 命令行工具？"
       options:
-        - "English (en)"
-        - "简体中文 (zh-CN)"
-        - "日本語 (ja)"
-        - "한국어 (ko)"
-        - "Deutsch (de)"
-        - "Français (fr)"
-        - "Русский (ru)"
-        - "Other"
+        - "SDK (Go Library / loconvert)"
+        - "CLI (lo-convert binary)"
+        - "Both / General (两者皆有 / 通用)"
     validations:
       required: true
 
@@ -51,7 +33,7 @@ body:
     attributes:
       label: "Question Description / 问题与疑问描述"
       description: "What are you trying to achieve and what is confusing? / 您希望达成什么目标，目前遇到了什么困惑或障碍？"
-      placeholder: "e.g., How to configure a remote LibreOffice worker pool over SSH with automatic failover?"
+      placeholder: "e.g., How to configure a remote LibreOffice worker pool over SSH with automatic failover in the SDK?"
     validations:
       required: true
 
@@ -59,8 +41,8 @@ body:
     id: code-config
     attributes:
       label: "Related Code or Configuration / 相关代码或配置"
-      description: "Provide relevant code snippets, configuration files, or command lines / 提供相关的代码片段、配置或运行命令"
-      render: go
+      description: "Provide relevant code snippets, CLI flags, or configuration files / 提供相关的代码片段、CLI 执行参数或配置文件"
+      render: text
     validations:
       required: false
 

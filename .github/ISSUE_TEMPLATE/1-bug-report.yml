@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: "🐛 Bug Report / 错误报告"
-description: "Report a reproducible bug or unexpected behavior / 报告错误、异常崩溃或意外行为"
+description: "Report a reproducible bug or unexpected behavior in SDK or CLI / 报告 SDK 或 CLI 的错误、异常崩溃或意外行为"
 title: "[Bug]: "
 labels: ["kind/bug"]
 
@@ -11,34 +11,18 @@ body:
     attributes:
       value: |
         ### Thank you for reporting a problem! / 感谢您的反馈！
-
-        <details>
-        <summary><b>🌐 Multi-language Submission Guide / 多语言提交指南 (EN / ZH / JA / KO / DE / FR / RU)</b></summary>
-
-        - 🇬🇧 **English**: Please fill out this form clearly. You may submit in any language, though English helps the broader community collaborate faster.
-        - 🇨🇳 **简体中文**: 请尽可能详细完整地填写表单。您可以使用中文提交，维护者与社区会积极响应。
-        - 🇯🇵 **日本語**: フォームの内容をできるだけ詳細に入力してください。母国語での報告も歓迎します。
-        - 🇰🇷 **한국어**: 양식에 따라 명확하게 작성해 주세요. 모国어(한국어)로 작성하셔도 좋습니다.
-        - 🇩🇪 **Deutsch**: Bitte füllen Sie das Formular möglichst genau aus. Sie können das Problem gerne in Ihrer Muttersprache beschreiben.
-        - 🇫🇷 **Français**: Veuillez remplir ce formulaire avec précision. Vous pouvez rédiger votre demande dans votre langue maternelle.
-        - 🇷🇺 **Русский**: Пожалуйста, заполните форму максимально подробно. Вы можете писать на своём родном языке.
-
-        </details>
+        Please fill out this form as completely as possible. You may submit in English or Chinese.
+        请尽可能详细完整地填写表单。欢迎使用中文或英文提交。
 
   - type: dropdown
-    id: language
+    id: component
     attributes:
-      label: "Language / 提交语言"
-      description: "Select the language you are using / 请选择您本次提交所使用的主要语言"
+      label: "Component / 涉及领域"
+      description: "Which component is affected? / 出现问题的组件是 SDK 还是 CLI 命令行工具？"
       options:
-        - "English (en)"
-        - "简体中文 (zh-CN)"
-        - "日本語 (ja)"
-        - "한국어 (ko)"
-        - "Deutsch (de)"
-        - "Français (fr)"
-        - "Русский (ru)"
-        - "Other"
+        - "SDK (Go Library / loconvert)"
+        - "CLI (lo-convert binary)"
+        - "Both / Core Engine (两者皆有 / 核心引擎)"
     validations:
       required: true
 
@@ -57,9 +41,9 @@ body:
       label: "Steps to Reproduce / 重现步骤"
       description: "Step-by-step instructions to reproduce the issue / 详细复现步骤"
       placeholder: |
-        1. Initialize standalone converter with config ...
-        2. Call Convert() with document 'test.docx'
-        3. See error ...
+        1. For SDK: Call loconvert.Convert() with ...
+           For CLI: Run `lo-convert convert -i input.docx -o output.pdf ...`
+        2. See error ...
     validations:
       required: true
 
@@ -75,10 +59,11 @@ body:
   - type: textarea
     id: reproduction-code
     attributes:
-      label: "Minimal Reproduction / 最小复现代码或示例"
-      description: "Please provide a minimal reproducible code snippet or describe the input document / 提供最小可复现的代码片段或脱敏后的样例文档特征"
-      render: go
+      label: "Minimal Reproduction / 最小复现代码或命令"
+      description: "Please provide a minimal reproducible code snippet (for SDK) or CLI command line / 提供最小可复现的代码片段或 CLI 执行命令"
+      render: text
       placeholder: |
+        // For SDK (Go):
         package main
 
         import (
@@ -89,6 +74,29 @@ body:
         func main() {
             // Your minimal reproduction code here
         }
+
+        # Or for CLI:
+        lo-convert convert --input document.docx --output document.pdf --runtime standalone
+    validations:
+      required: false
+
+  - type: textarea
+    id: sample-file
+    attributes:
+      label: "Test Document / Sample File (Optional) / 测试样例文档附件（可选）"
+      description: |
+        Providing a minimal sample file that triggers the bug greatly helps us reproduce and fix it. You can drag & drop files (.docx, .xlsx, .pptx, .pdf, or .zip) directly into this box.
+
+        > [!CAUTION]
+        > **⚠️ Security & Privacy Notice / 安全与隐私安全提示**
+        > 1. All uploaded attachments on GitHub are **publicly accessible** to anyone on the internet.
+        > 2. **DO NOT** upload files containing sensitive data, including but not limited to: personal identifiable information (PII), proprietary business data, financial records, internal contracts, passwords, credentials, or sensitive metadata (author names, revision history).
+        > 3. **Please sanitize your document**: We strongly recommend creating a minimal dummy document from scratch that only preserves the specific formatting/table/image/macro necessary to reproduce the failure.
+        >
+        > 1. 所有上传到 GitHub 的附件均**全网公开可见**。
+        > 2. **切勿上传**包含个人隐私（PII）、商业机密、财务报表、合同文本、密码密钥或敏感元数据（作者信息、修订历史）的文件！
+        > 3. **务必充分脱敏**：强烈建议新建空白文档，仅保留能触发该 Bug 的最简格式、表格、图表或异常内容。
+      placeholder: "Drag and drop your sanitized test document or paste a public link here... / 将脱敏后的测试文档直接拖拽至此处，或粘贴可公开访问的下载链接..."
     validations:
       required: false
 
@@ -98,10 +106,10 @@ body:
       label: "Environment Information / 环境信息"
       description: "Please provide detailed environment information / 请提供详细的运行环境信息"
       value: |
-        - **OS & Arch** (e.g. Linux amd64, macOS arm64, Windows x64): 
-        - **Go Version** (e.g. `go version`): 
-        - **LibreOffice Version** (e.g. `soffice --version`): 
-        - **SDK Version / Commit** (e.g. `v1.0.0` or git commit hash): 
+        - **Component Version**: (SDK version/commit or `lo-convert --version`)
+        - **OS & Arch**: (e.g. Linux amd64, macOS arm64, Windows x64)
+        - **Go Version**: (e.g. `go version`, if using SDK)
+        - **LibreOffice Version**: (e.g. `soffice --version`)
         - **Runtime Mode**: [Standalone / Remote SSH]
     validations:
       required: true
@@ -124,6 +132,8 @@ body:
         - label: "I have searched existing issues to ensure this is not a duplicate. / 我已搜索过现有的 Issue，确认没有重复报告。"
           required: true
         - label: "I have removed all sensitive information (passwords, tokens, private document content) from logs and snippets. / 我已从日志和代码中移除了所有敏感信息（密码、私钥、保密文档内容等）。"
+          required: true
+        - label: "If I uploaded a sample document, I confirm that it is thoroughly sanitized and contains NO proprietary, company, or personal confidential data. / 若上传了测试附件，我确认已做充分脱敏，绝不包含任何公司机密、个人隐私或未授权披露的信息。"
           required: true
         - label: "This is NOT a security vulnerability (report security issues via Security Advisory instead). / 这不是安全漏洞（安全问题请通过 Security Advisory 私密上报）。"
           required: true
