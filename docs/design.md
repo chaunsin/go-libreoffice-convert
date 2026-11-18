@@ -1153,8 +1153,12 @@ type Result struct {
     WorkerID string
 
     LibreOfficeVersion VersionInfo
+
+    Status TaskStatus
 }
 ```
+
+`Status` 为任务终态（§11.3，D19 落地）：成功必为 `TaskSucceeded`；`TaskUnknown` 表示自导出即将派发（标志在调用前置位，偏保守）起远端效果无法确认，处置建议见 §11.3。
 
 ---
 
@@ -1366,27 +1370,36 @@ stateDiagram-v2
 
 ## 11.3 Task
 
+> **实现现状（2026-11-18，D19）**：终态枚举已落地为根包 `loconvert.TaskStatus`（`Result.Status`，见 `status.go`），引擎侧 `engine.Status` 与之 1:1 映射（根包 `taskStatusOf`）。原设计的 `TaskState`（含 Queued/Running）收敛为**只暴露终态**：同步 Convert/Batch/Stream 语义下 Queued/Running 不可观测，不实现，也没有回调/任务查询 API；v1.0 无任务重试（FR-13 延后 v1.1）。
+
 ```go
-type TaskState uint8
+type TaskStatus uint8
 
 const (
-    TaskQueued TaskState = iota
-
-    TaskRunning
+    TaskUnknown TaskStatus = iota // 零值：未分类结果保持保守
 
     TaskSucceeded
 
     TaskFailed
 
     TaskCanceled
-
-    TaskUnknown
 )
 ```
 
-Remote 模式下尤其需要 `TaskUnknown`。
+`String()` 返回 `"unknown"`/`"succeeded"`/`"failed"`/`"canceled"`，非法值一律 `"unknown"`。成功（无错误）必为 `TaskSucceeded`。
 
-如果转换请求已经发送，但 SSH 或 UNO 连接中途断开，Go 端无法确认远程执行结果时，不允许盲目重试。
+**Unknown 判定口径**（引擎 `taskStatus`，`internal/engine/task.go`）：
+
+| 条件 | 终态 |
+| --- | --- |
+| 无错误 | Succeeded |
+| `storeToURL` **即将派发**（标志在调用前置位；连接已断导致请求未发出即失败也计入，方向偏保守），op ∈ {export, close, finalize} 且引擎码 ∈ {TIMEOUT, CONNECTION, PROTOCOL, CLEANUP_FAILED} | **Unknown**（优先级高于 Canceled/Failed：即使 `ctx` 取消，远端导出也可能已生效） |
+| 其余情形中错误链含 `context.Canceled` | Canceled |
+| 其余失败（派发前失败、IO/输出校验等确定性失败） | Failed |
+
+Unknown 表示远端效果无法确认——输出文件可能已生成或部分生成，调用方**不应盲目重试**，应先检查目标路径再决定后续动作。Remote 模式下尤其如此：转换请求已经发送，但 SSH 或 UNO 连接中途断开时，Go 端无法确认远程执行结果。其中 `finalize` 阶段的 Unknown 语义是**本地目标写入不确定**：此时远端导出已成功确认（输出文件已生成并通过校验），不确定来源是 `ctx` 取消及 `DestinationWriter` 返回的 EOF/网络等连接类错误，与 `export`/`close` 阶段的「远端效果不确定」相区分。引擎对不确定失败仍按 FR-08 排空/回收 Worker，交健康检查仲裁。
+
+观测：`Metrics.TasksUnknown` 统计 Unknown 任务，是 `TasksFailed` 的**子集**（不确定结果仍计为失败，既有计数语义不变）；任务结果日志含 `task_status` 字段（值为上述 `String()`）。
 
 ---
 
@@ -1462,9 +1475,13 @@ const (
 
     ErrExecutionUnknown ErrorCode = "EXECUTION_UNKNOWN"
 
+    ErrInternal ErrorCode = "INTERNAL_ERROR"
+
     ErrClosed ErrorCode = "SDK_CLOSED"
 )
 ```
+
+> **实现现状（2026-11-18，D19）**：公共码共 **21 个**，既有 20 个码的字符串值一律不变；新增 `INTERNAL_ERROR` 接管「非引擎错误 / 未识别引擎码」的兜底。`EXECUTION_UNKNOWN` 语义**收窄**为引擎无法分类的执行结果，即引擎 `CodeIO` 落在 load/export/finalize 之外的 op（如 stage/acquire）；`CodeIO` 在 OpLoad → `DOCUMENT_LOAD_FAILED`、OpExport/OpFinalize → `DOCUMENT_EXPORT_FAILED` 的映射保留。「远端效果不确定」由 `Result.Status == TaskUnknown`（§11.3）表达，不由 `EXECUTION_UNKNOWN` 表达。
 
 统一错误结构：
 

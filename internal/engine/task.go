@@ -43,11 +43,16 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	// keep the worker reusable immediately, while protocol/connection/
 	// timeout/cleanup failures drain it for health-check arbitration.
 	drained := false
+	// exportDispatched flips right before storeToURL is sent; failures from
+	// that point on may have taken effect remotely (StatusUnknown).
+	exportDispatched := false
+
 	fail := func(op string, err error) Result {
 		res.Duration = time.Since(start)
 
 		classified := classify(op, req.Source, err)
 		res.Err = classified
+		res.Status = taskStatus(op, exportDispatched, classified)
 		drained = !reusableFailure(classified)
 
 		c.logResult(res)
@@ -202,6 +207,8 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 		return fail(OpExport, err)
 	}
 
+	exportDispatched = true
+
 	// LibreOffice writes the export remotely; the watchdog polls the temp file
 	// and cancels exportCtx when it breaches MaxOutputSize or the staging quota,
 	// so an amplified export aborts before filling the disk.
@@ -251,8 +258,51 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	// 12. Success. Staged input and (already renamed or copied) export temp
 	// file disappear via the defers above.
 	res.Duration = time.Since(start)
+	res.Status = StatusSucceeded
 	c.logResult(res)
 	return res
+}
+
+// taskStatus maps a classified failure to the terminal Status. Unknown wins
+// over Canceled/Failed from the storeToURL dispatch point on: even a ctx cancel may
+// have left the remote export in effect. Deterministic failures (output
+// invalid, IO, request-level codes) stay Failed at every stage.
+func taskStatus(op string, exportDispatched bool, err *Error) Status {
+	if err == nil {
+		return StatusSucceeded
+	}
+
+	if exportDispatched && uncertainStage(op) && uncertainCode(err.Code) {
+		return StatusUnknown
+	}
+
+	if errors.Is(err, context.Canceled) {
+		return StatusCanceled
+	}
+	return StatusFailed
+}
+
+// uncertainStage lists the stages at or after the dispatched export where a
+// transport-level failure leaves the remote outcome unknown.
+func uncertainStage(op string) bool {
+	switch op {
+	case OpExport, OpClose, OpFinalize:
+		return true
+	default:
+		return false
+	}
+}
+
+// uncertainCode lists the categories that say nothing about whether the
+// remote side completed its work. CodeIO and CodeOutputInvalid are excluded:
+// they are deterministic failures.
+func uncertainCode(code Code) bool {
+	switch code {
+	case CodeTimeout, CodeConnection, CodeProtocol, CodeCleanupFailed:
+		return true
+	default:
+		return false
+	}
 }
 
 // reusableFailure implements the FR-08 failure-closure table: a failure that
@@ -433,6 +483,7 @@ func (c *Converter) logResult(res Result) {
 			"filter", res.FilterName,
 			"duration", res.Duration,
 			"error_code", "",
+			"task_status", res.Status.String(),
 		)
 		return
 	}
@@ -450,5 +501,6 @@ func (c *Converter) logResult(res Result) {
 		"duration", res.Duration,
 		"error_code", cerr.Code,
 		"error", res.Err,
+		"task_status", res.Status.String(),
 	)
 }

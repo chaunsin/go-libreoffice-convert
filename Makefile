@@ -6,6 +6,9 @@ GOLANGCI_LINT ?= golangci-lint
 LINT_CONFIG := .golangci.yaml
 VERSION ?= dev
 BUILD_DIR ?= dist/bin
+# examples/ is a runnable demo program that needs a live LibreOffice instance,
+# so it is excluded from the coverage metric.
+COVER_PKGS := $(filter-out %/examples,$(shell $(GO) list ./...))
 .DEFAULT_GOAL := help
 
 .PHONY: help
@@ -29,8 +32,8 @@ race: ## 竞态检测（需要启用 cgo 的工具链）
 	$(GO) test -race ./...
 
 .PHONY: cover
-cover: ## 生成覆盖率报告 coverage.out
-	$(GO) test -coverprofile=coverage.out ./...
+cover: ## 生成覆盖率报告 coverage.out（不含 examples 演示程序）
+	$(GO) test -coverprofile=coverage.out $(COVER_PKGS)
 	$(GO) tool cover -func=coverage.out | tail -1
 
 .PHONY: lint-config

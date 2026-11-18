@@ -155,7 +155,7 @@ func cmdConvert(args []string, cfg func() []loconvert.Option, parent context.Con
 		LoadOptions: lopts,
 	})
 	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: convert %s: %s: %v\n", src, errorCode(err), err)
+		_, _ = fmt.Fprint(os.Stderr, convertFailureLine(src, res, err))
 
 		if isRequestError(err) {
 			return exitUsage
@@ -208,6 +208,17 @@ func resolveConvertPassword(flagValue, filePath string) (string, error) {
 	}
 
 	return strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"), nil
+}
+
+// convertFailureLine renders the stderr line for a failed convert task. An
+// unknown terminal status is marked so callers do not blindly retry a task
+// whose remote effect cannot be confirmed.
+func convertFailureLine(src string, res *loconvert.Result, err error) string {
+	statusSuffix := ""
+	if res != nil && res.Status == loconvert.TaskUnknown {
+		statusSuffix = " (status=unknown)"
+	}
+	return fmt.Sprintf("lo-convert: convert %s: %s: %v%s\n", src, errorCode(err), err, statusSuffix)
 }
 
 // isRequestError reports whether the exit code should be the argument/config

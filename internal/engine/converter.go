@@ -264,11 +264,13 @@ func taskContext(ctx context.Context, req Request, workerTimeout time.Duration) 
 }
 
 // failedResult builds the error result for a task that never started work.
+// Nothing was dispatched, so the outcome is Canceled or Failed, never Unknown.
 func failedResult(req Request, err *Error) Result {
 	return Result{
 		Source:      req.Source,
 		Destination: req.Destination,
 		Format:      uno.NormalizeFormat(req.Format),
 		Err:         err,
+		Status:      taskStatus(err.Op, false, err),
 	}
 }

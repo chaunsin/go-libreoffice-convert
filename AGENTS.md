@@ -29,7 +29,7 @@ Use Go 1.26+ while preserving Go 1.26 compatibility, and golangci-lint v2. Valid
 - `make lintfix` — run linter with auto-fix enabled (`golangci-lint run --config .golangci.yaml --fix ./...`). Fixes most style and formatting issues automatically.
 - `make lint` — check code quality without modifying code (`golangci-lint run --config .golangci.yaml ./...`).
 - `make fmt` — apply configured formatting (`golangci-lint fmt --config .golangci.yaml`).
-- `make cover` — generate coverage report `coverage.out` and report total statement coverage.
+- `make cover` — generate coverage report `coverage.out` and report total statement coverage (the `examples/` demo program is excluded because it needs a live LibreOffice instance).
 - `golangci-lint config verify --config .golangci.yaml` (or `make lint-config`) — validate configuration.
 - `CGO_ENABLED=0 go build ./...` (or `make build`) — verify the pure-Go build.
 - `go vet ./...` (or `make vet`) — run Go static analyzer.
@@ -56,7 +56,7 @@ When developing, testing, verifying, or preparing code for delivery, follow this
 
 Every code submission, PR, and delivery must strictly satisfy the following four non-negotiable quality gates:
 
-1. **Overall Test Coverage >= 85%:** Total statement coverage across the codebase must reach at least 85% (`make cover`). Tests should cover happy paths, edge cases, error handling, cancellation, cleanup, and concurrency.
+1. **Overall Test Coverage >= 85%:** Total statement coverage across all packages except the `examples/` demo program (it needs a live LibreOffice instance) must reach at least 85% (`make cover`). Tests should cover happy paths, edge cases, error handling, cancellation, cleanup, and concurrency.
 2. **Pure Go / Zero CGO:** Code must be 100% pure Go with zero CGO dependencies or bindings (`CGO_ENABLED=0`). Must pass `make purego` and `make cross` verification without any C symbols or unauthorized external imports.
 3. **0 Lint Errors and 0 Warnings:** Zero lint errors and zero warnings under `golangci-lint run --config .golangci.yaml ./...` (`make lint`). All issues must be completely resolved.
 4. **Zero Data Races:** Must pass data race detection (`make race` / `go test -race ./...`) cleanly without any race warnings or deadlocks.
@@ -71,7 +71,7 @@ Use standard-library `testing`, `*_test.go` files, and `TestXxx` functions witho
 
 - **Unit Tests:** Must be self-contained and run without LibreOffice installed or running (`go test ./...`). Use mock streams, protocol vectors, and in-memory test doubles.
 - **Integration Tests:** Document runtime prerequisites for integration tests that interact with live LibreOffice instances. Verify URP against official reference vectors or real LibreOffice, beyond encoder/decoder round trips.
-- **Coverage & Robustness:** Overall test coverage must reach at least 85% (`make cover`). Tests must cover cancellation (`context.Context`), resource cleanup, reconnection, edge cases, and concurrency safety. Map tests to relevant FR/AC identifiers and record unverified scenarios.
+- **Coverage & Robustness:** Overall test coverage must reach at least 85% (`make cover`), excluding the `examples/` demo program. Tests must cover cancellation (`context.Context`), resource cleanup, reconnection, edge cases, and concurrency safety. Map tests to relevant FR/AC identifiers and record unverified scenarios.
 
 ## Commit & Pull Request Guidelines
 

@@ -90,14 +90,14 @@ loconvert（根包）      公共 SDK：Mode/Config/Request/Result/Error、
 
 ## 5. 错误分类（FR-07 / A13）
 
-`engine.Error{Op, Code, Source, Err}` 与 15 个 `Code` / 14 个哨兵 1:1（`CodeInternal` 为仅日志兜底、无业务哨兵）；底层 `internal/uno` 哨兵、`internal/urp` 异常、`*net.OpError` / `*os.PathError`、`ctx` 超时按固定优先级映射。用 `errors.Is` 判断，`Error()` 保留完整 cause 链。根包 `loconvert` 将其映射为 20 个字符串 `ErrorCode`（design.md §13），CLI 也只输出这 20 个公共码。完整映射表见 [SDK 开发指南](sdk-guide.md#错误码)。
+`engine.Error{Op, Code, Source, Err}` 与 15 个 `Code` / 14 个哨兵 1:1（`CodeInternal` 为仅日志兜底、无业务哨兵）；底层 `internal/uno` 哨兵、`internal/urp` 异常、`*net.OpError` / `*os.PathError`、`ctx` 超时按固定优先级映射。用 `errors.Is` 判断，`Error()` 保留完整 cause 链。根包 `loconvert` 将其映射为 21 个字符串 `ErrorCode`（design.md §13，D19 新增 `INTERNAL_ERROR` 兜底「非引擎错误 / 未识别引擎码」，`EXECUTION_UNKNOWN` 收窄为引擎无法分类的执行结果），CLI 也只输出这 21 个公共码。任务终态经 `Result.Status`（`TaskStatus`：Unknown 零值/Succeeded/Failed/Canceled）暴露，Unknown 表示导出派发点之后效果未确认、不盲目重试；`Metrics.TasksUnknown` 为 `TasksFailed` 的子集。完整映射表见 [SDK 开发指南](sdk-guide.md#错误码)。
 
 ## 6. 关键设计约束
 
 - **H2/H3（D14 修订）**：纯 Go、cgo-free；转换路径从不启动 `soffice`，Standalone Runtime 可管理自有 LO 进程（仅 loopback）；`scripts/check-purego.sh` 检查转换路径无 `os/exec`。
 - **D3/D5**：LO 只接受 `file://` URL，字节流输入必须先 staging；「流式」指调用方数据与结果逐项产出，**不等于 LO 内部零落地**。
 - **A5（D14 修订）**：第三方依赖仅限 `golang.org/x/crypto`（SSH transport），测试只用标准库 `testing`。
-- **FR-15**：`log/slog` 由 `WithLogger` 注入，关键字段含 `op/source/destination/filter/duration/error_code`；底层协议包不直接打印日志。Standalone 进程监管事件（重启失败/次数耗尽）同样走注入的 logger。
+- **FR-15**：`log/slog` 由 `WithLogger` 注入，关键字段含 `op/source/destination/filter/duration/error_code/task_status`；底层协议包不直接打印日志。Standalone 进程监管事件（重启失败/次数耗尽）同样走注入的 logger。
 - **FR-12**：SDK 提供限制开关（根包 `WithLimits`/`StreamConfig` 等），部署侧负责容器/OS 级资源隔离（见 [部署契约](deployment.md)）。
 
 ### 6.1 安全加固（代码审查修复落地）

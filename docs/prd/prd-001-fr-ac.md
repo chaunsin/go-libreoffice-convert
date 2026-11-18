@@ -547,3 +547,14 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 | AC-030（Metrics 可观测） | **根公共 API 已满足**：`Converter.Metrics()` 返回纯值 `loconvert.Metrics`，`Close` 后仍可读 |
 | FR-13（任务级重试） | **保持 v1.1 延期**：引擎 `RetryPolicy` fail-fast——非零值在 `New` 报 "task retry not implemented in v1.0"，不静默忽略；根 Config 不暴露重试字段。AC-026「未启用任务级重试」由该行为满足 |
 | design §19 RSS/`MaxMemoryBytes` | **延期未实现**（D16）：回收仅次数/生命周期两阈值（`PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime`） |
+
+### C.2 实现状态补记（2026-11-18，任务终态枚举与第 21 个错误码）
+
+> PRD 正文保留为决策时基线；本补记只登记实现状态，不改写既有 FR/AC 编号与原始验收文本。决策依据见 `docs/decisions-and-open-questions.md` D19。
+
+| 项 | 状态 |
+| --- | --- |
+| FR-03 状态说明（`queued → running → succeeded \| failed \| timed_out`） | **终态枚举已落地**：根包 `loconvert.TaskStatus`（`Result.Status`）——`TaskUnknown`（零值）/`TaskSucceeded`/`TaskFailed`/`TaskCanceled`，`Err == nil` 必为 `TaskSucceeded`。只暴露终态：Queued/Running 在同步 Convert/Batch/Stream 语义下不可观测，不实现，无回调/任务查询 API。原 `timed_out` 由 `CONVERSION_TIMEOUT` 错误码表达；`storeToURL` 派发点之后未确认的超时/连接/协议/清理失败终态为 Unknown（优先于 Canceled/Failed），Worker 仍一律摘除（FR-08 不变） |
+| FR-07 / A13（错误分类） | **公共码 20 → 21**：新增 `INTERNAL_ERROR`（`ErrInternal`）接管「非引擎错误 / 未识别引擎码」兜底，既有 20 个码字符串值不变；`EXECUTION_UNKNOWN` 收窄为引擎无法分类的执行结果（`CodeIO` 落在 load/export/finalize 之外的 op，如 stage/acquire）。「远端效果不确定」由 `Result.Status == TaskUnknown` 表达，调用方不应盲目重试，应先检查目标路径 |
+| FR-15 / AC-030（可观测性） | `Metrics.TasksUnknown` 新增，为 `TasksFailed` 的**子集**（既有计数语义不变）；任务结果日志新增 `task_status` 字段（`unknown`/`succeeded`/`failed`/`canceled`） |
+| FR-13（任务级重试） | **保持 v1.1 延期**（与 C.1 一致）：终态枚举不引入重试 API；Unknown 任务明确不建议盲目重试 |

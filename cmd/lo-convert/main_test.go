@@ -37,6 +37,7 @@ func TestErrorCodePublicVocabulary(t *testing.T) {
 		loconvert.ErrOutputInvalid,
 		loconvert.ErrWorkerUnhealthy,
 		loconvert.ErrExecutionUnknown,
+		loconvert.ErrInternal,
 		loconvert.ErrClosed,
 	}
 	for _, code := range codes {
@@ -46,8 +47,8 @@ func TestErrorCodePublicVocabulary(t *testing.T) {
 		}
 	}
 
-	if got := errorCode(errors.New("plain failure")); got != string(loconvert.ErrExecutionUnknown) {
-		t.Errorf("errorCode(plain) = %q, want EXECUTION_UNKNOWN", got)
+	if got := errorCode(errors.New("plain failure")); got != string(loconvert.ErrInternal) {
+		t.Errorf("errorCode(plain) = %q, want INTERNAL_ERROR", got)
 	}
 }
 

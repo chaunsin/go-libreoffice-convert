@@ -45,6 +45,25 @@ func TestMetricsTaskOutcome(t *testing.T) {
 	}
 }
 
+func TestMetricsTasksUnknownSubsetOfFailed(t *testing.T) {
+	m := metricsCounters{}
+
+	m.taskDone(Result{})
+	m.taskDone(Result{Err: ErrIO, Status: StatusFailed})
+	m.taskDone(Result{Err: ErrTimeout, Status: StatusUnknown})
+	m.taskDone(Result{Err: ErrConnection, Status: StatusUnknown})
+
+	snap := m.snapshot(newTempSpace(t.TempDir(), 1<<20))
+
+	if snap.TasksSucceeded != 1 || snap.TasksFailed != 3 || snap.TasksUnknown != 2 {
+		t.Fatalf("unknown subset counters: %+v", snap)
+	}
+
+	if snap.TasksUnknown > snap.TasksFailed {
+		t.Fatalf("TasksUnknown (%d) must stay a subset of TasksFailed (%d)", snap.TasksUnknown, snap.TasksFailed)
+	}
+}
+
 func TestMetricsTempSpaceLive(t *testing.T) {
 	ts := newTempSpace(t.TempDir(), 1000)
 

@@ -83,6 +83,10 @@ func TestConvertStreamValidationErrorsVisible(t *testing.T) {
 		if res.Err == nil {
 			t.Errorf("result %d Err = nil, want a failure", i)
 		}
+
+		if res.Status != TaskFailed {
+			t.Errorf("result %d Status = %s, want failed (pre-dispatch failure)", i, res.Status)
+		}
 	}
 
 	if !strings.Contains(results[0].Err.Error(), "OutputFormat or Options") {

@@ -95,7 +95,7 @@ func New(opts ...Option) (*Converter, error) {
 	if err != nil {
 		_ = eng.Close()
 		_ = rt.Close()
-		return nil, mapConverterError(err, "")
+		return nil, mapConverterError(err, "capabilities", "")
 	}
 
 	return &Converter{
@@ -122,7 +122,7 @@ func (c *Converter) Convert(ctx context.Context, req *Request) (*Result, error) 
 
 	res := c.mapResult(req, cres)
 	if cerr != nil {
-		return res, mapConverterError(cerr, cres.Worker)
+		return res, mapConverterError(cerr, "convert", cres.Worker)
 	}
 	return res, nil
 }
@@ -143,7 +143,7 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []*Request) ([]*R
 	for i, req := range requests {
 		creq, err := toConverterRequest(req)
 		if err != nil {
-			results[i] = &Result{InputPath: inputPathOf(req), Err: err}
+			results[i] = &Result{InputPath: inputPathOf(req), Err: err, Status: TaskFailed}
 
 			continue
 		}
@@ -164,7 +164,7 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []*Request) ([]*R
 	}
 
 	if aggErr != nil {
-		return results, mapConverterError(aggErr, "")
+		return results, mapConverterError(aggErr, "batch", "")
 	}
 
 	return results, nil
@@ -180,7 +180,7 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []*Request) ([]*R
 func (c *Converter) ConvertStream(ctx context.Context, in <-chan *Request) <-chan *Result {
 	if c.closed.Load() {
 		out := make(chan *Result, 1)
-		out <- &Result{Err: newError(ErrClosed, "stream", "", engine.ErrClosed)}
+		out <- &Result{Err: newError(ErrClosed, "stream", "", engine.ErrClosed), Status: TaskFailed}
 
 		close(out)
 
@@ -236,6 +236,7 @@ func (c *Converter) ConvertStream(ctx context.Context, in <-chan *Request) <-cha
 			res := c.mapResult(slot.req, cres)
 			if slot.err != nil {
 				res.Err = slot.err
+				res.Status = TaskFailed
 			}
 
 			select {
@@ -323,7 +324,7 @@ func (c *Converter) HealthCheck(ctx context.Context) error {
 	}
 
 	if _, err := c.engine.Capabilities(ctx); err != nil {
-		return mapConverterError(err, "")
+		return mapConverterError(err, "health", "")
 	}
 	return nil
 }
@@ -339,7 +340,7 @@ func (c *Converter) Capabilities(ctx context.Context) (*Capabilities, error) {
 
 	caps, err := c.engine.Capabilities(ctx)
 	if err != nil {
-		return nil, mapConverterError(err, "")
+		return nil, mapConverterError(err, "capabilities", "")
 	}
 	return caps, nil
 }
@@ -352,7 +353,7 @@ func (c *Converter) Runtime(ctx context.Context) (*RuntimeInfo, error) {
 
 	info, err := c.engine.Runtime(ctx)
 	if err != nil {
-		return nil, mapConverterError(err, "")
+		return nil, mapConverterError(err, "runtime", "")
 	}
 	return info, nil
 }
@@ -365,7 +366,7 @@ func (c *Converter) RefreshCapabilities(ctx context.Context) error {
 	}
 
 	if err := c.engine.RefreshCapabilities(ctx); err != nil {
-		return mapConverterError(err, "")
+		return mapConverterError(err, "capabilities", "")
 	}
 	return nil
 }
@@ -414,8 +415,10 @@ func (c *Converter) mapResult(req *Request, cres engine.Result) *Result {
 	}
 
 	if cres.Err != nil {
-		res.Err = mapConverterError(cres.Err, cres.Worker)
+		res.Err = mapConverterError(cres.Err, "convert", cres.Worker)
 	}
+
+	res.Status = taskStatusOf(cres.Status)
 
 	return res
 }

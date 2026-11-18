@@ -38,7 +38,11 @@ const (
 	ErrOutputInvalid       ErrorCode = "OUTPUT_INVALID"
 	ErrWorkerUnhealthy     ErrorCode = "WORKER_UNHEALTHY"
 	ErrExecutionUnknown    ErrorCode = "EXECUTION_UNKNOWN"
-	ErrClosed              ErrorCode = "SDK_CLOSED"
+	// ErrInternal is the fallback for unexpected or unrecognized errors
+	// (non-engine errors, unknown engine codes). EXECUTION_UNKNOWN stays
+	// reserved for execution outcomes the engine could not classify.
+	ErrInternal ErrorCode = "INTERNAL_ERROR"
+	ErrClosed   ErrorCode = "SDK_CLOSED"
 )
 
 // Error is the public error type (design.md §13). It keeps the original cause
@@ -77,11 +81,12 @@ func newError(code ErrorCode, op, workerID string, cause error) *Error {
 }
 
 // mapConverterError translates an engine *engine.Error into the public
-// error system, preserving the cause chain and the failing Worker.
-func mapConverterError(err error, workerID string) *Error {
+// error system, preserving the cause chain and the failing Worker. Errors
+// that are not engine errors fall back to INTERNAL_ERROR under the caller's op.
+func mapConverterError(err error, op, workerID string) *Error {
 	var cerr *engine.Error
 	if !errors.As(err, &cerr) {
-		return newError(ErrExecutionUnknown, "convert", workerID, err)
+		return newError(ErrInternal, op, workerID, err)
 	}
 
 	code := converterCode(cerr.Code, cerr.Op, cerr.Err)
@@ -123,7 +128,7 @@ func converterCode(code engine.Code, op string, cause error) ErrorCode {
 			return ErrExecutionUnknown
 		}
 	default:
-		return ErrExecutionUnknown
+		return ErrInternal
 	}
 }
 

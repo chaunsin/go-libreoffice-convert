@@ -15,8 +15,13 @@ type Metrics struct {
 	TasksStarted uint64
 	// TasksSucceeded counts tasks that returned a Result with Err == nil.
 	TasksSucceeded uint64
-	// TasksFailed counts tasks that returned a classified failure.
+	// TasksFailed counts tasks that returned a classified failure. It includes
+	// the TasksUnknown subset: an uncertain outcome is still a failure.
 	TasksFailed uint64
+	// TasksUnknown counts tasks whose result is uncertain (StatusUnknown):
+	// the storeToURL dispatch point was reached but the effect cannot be confirmed.
+	// Always a subset of TasksFailed.
+	TasksUnknown uint64
 	// LoadsFailed counts failures in the OpLoad stage (AC-020 asks LO-side
 	// failures to be classified separately from SDK failures).
 	LoadsFailed uint64
@@ -43,6 +48,7 @@ type metricsCounters struct {
 	started     atomic.Uint64
 	succeeded   atomic.Uint64
 	failed      atomic.Uint64
+	unknown     atomic.Uint64
 	loadsFailed atomic.Uint64
 
 	stagedBytes   atomic.Uint64
@@ -53,7 +59,9 @@ type metricsCounters struct {
 // taskStart records a task entering the pipeline.
 func (m *metricsCounters) taskStart() { m.started.Add(1) }
 
-// taskDone records the outcome of one task.
+// taskDone records the outcome of one task. Unknown results increment both
+// failed and unknown: TasksFailed keeps counting every failure, with
+// TasksUnknown as its uncertain subset.
 func (m *metricsCounters) taskDone(res Result) {
 	if res.Err == nil {
 		m.succeeded.Add(1)
@@ -61,6 +69,10 @@ func (m *metricsCounters) taskDone(res Result) {
 	}
 
 	m.failed.Add(1)
+
+	if res.Status == StatusUnknown {
+		m.unknown.Add(1)
+	}
 }
 
 // loadFailed records an OpLoad stage failure.
@@ -86,6 +98,7 @@ func (m *metricsCounters) snapshot(t *tempSpace) Metrics {
 		TasksStarted:   m.started.Load(),
 		TasksSucceeded: m.succeeded.Load(),
 		TasksFailed:    m.failed.Load(),
+		TasksUnknown:   m.unknown.Load(),
 		LoadsFailed:    m.loadsFailed.Load(),
 
 		StagedBytes:    m.stagedBytes.Load(),

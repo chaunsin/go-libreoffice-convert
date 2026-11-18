@@ -98,7 +98,7 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `"overwrite"` | `bool` | 为 spec 兼容而接受，**当前无实际效果**（目标总是被原子替换） |
 | `"timeout"` | `time.Duration` | 每任务期限（L2） |
 
-`Result`：`InputPath/OutputPath/InputFormat/OutputFormat`、`FilterName`（引擎实际解析使用的内部过滤器）、`Size`、`Duration`（端到端墙钟）、`LoadDuration`/`ExportDuration`（加载/导出阶段耗时，FR-06 基准用）、`OutputValidated`（静态签名表是否校验了输出；未注册格式降级为存在+非空并标 false，A10）、`WorkerID`、`LibreOfficeVersion`、`Err`（批量/流式/迭代器的单项失败，nil 即成功）。`Convert` 同时把失败作为第二个返回值。
+`Result`：`InputPath/OutputPath/InputFormat/OutputFormat`、`FilterName`（引擎实际解析使用的内部过滤器）、`Size`、`Duration`（端到端墙钟）、`LoadDuration`/`ExportDuration`（加载/导出阶段耗时，FR-06 基准用）、`OutputValidated`（静态签名表是否校验了输出；未注册格式降级为存在+非空并标 false，A10）、`WorkerID`、`LibreOfficeVersion`、`Err`（批量/流式/迭代器的单项失败，nil 即成功）、`Status`（终态 `TaskStatus`，见 §3.2）。`Convert` 同时把失败作为第二个返回值。
 
 ### 3.1 按文档类型的个性化参数
 
@@ -120,6 +120,14 @@ req := &loconvert.Request{
 ```
 
 `PDFExportOptions` 覆盖 `PageRange`/`Quality`/`MaxImageResolution`/`ExportBookmarks`/`ExportNotesPages`/`UseTaggedPDF`/`ExportFormFields`/`PDFUACompliance`/`ReduceImageResolution`/`SinglePageSheets`/`IsSkipEmptyPages`/`ExportPlaceholders`（依据 `filter/source/pdf/pdfexport.cxx`，references commit `34554daa75201720d66f503661ab6a6ea558eb73`）。其它过滤器直接设 `FilterData`。CLI 对应 `--filter-data JSON` / `--load-options JSON`（JSON 数字按范围映射为 long/hyper/double）。
+
+### 3.2 任务终态 `Result.Status`（design.md §11.3，D19）
+
+`TaskStatus`（uint8）只暴露**终态**四个值：`TaskUnknown`（**零值**）/ `TaskSucceeded` / `TaskFailed` / `TaskCanceled`；`String()` 返回 `"unknown"`/`"succeeded"`/`"failed"`/`"canceled"`，非法值一律 `"unknown"`。`Err == nil` 必为 `TaskSucceeded`。Queued/Running 在同步 Convert/Batch/Stream 语义下不可观测，**不实现**，也没有回调/任务查询 API；v1.0 无任务重试（FR-13 延后 v1.1）。
+
+`TaskUnknown` 的判定口径（引擎 `taskStatus`）：**`storeToURL` 即将派发**（标志在调用前置位；连接已断导致请求未发出即失败也计入，方向偏保守），在 `export`/`close`/`finalize` 阶段发生超时/连接/协议/清理失败（引擎 `CodeTimeout`/`CodeConnection`/`CodeProtocol`/`CodeCleanupFailed`）→ Unknown，**优先级高于 Canceled/Failed**（即使 `ctx` 取消，远端导出也可能已生效）；派发前失败 → Failed/Canceled；`context.Canceled` → Canceled；其余（IO、输出校验失败等确定性失败）→ Failed。
+
+**Unknown 处置建议**：Unknown 表示远端效果无法确认——输出文件可能已生成或部分生成。其中 `finalize` 阶段的 Unknown 是**本地目标写入不确定**（远端导出已成功确认，输出文件已生成并通过校验；不确定来源是 `ctx` 取消及 `DestinationWriter` 返回的连接类错误）。**调用方不应盲目重试**，应先检查目标路径（存在性/大小/签名）再决定后续动作。引擎对不确定失败仍按 FR-08 排空/回收 Worker，交健康检查仲裁。`Metrics().TasksUnknown` 统计这类任务，是 `TasksFailed` 的**子集**（不确定结果仍计为失败，既有计数语义不变）。
 
 ## 4. API 一览
 
@@ -191,10 +199,11 @@ CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--pas
 | `DOCUMENT_EXPORT_FAILED` | `ErrDocumentExport` | 导出/落盘失败 |
 | `OUTPUT_INVALID` | `ErrOutputInvalid` | 输出签名校验失败 |
 | `WORKER_UNHEALTHY` | `ErrWorkerUnhealthy` | 无可用 Worker / 重连耗尽 / 清理失败 |
-| `EXECUTION_UNKNOWN` | `ErrExecutionUnknown` | 执行结果不确定，**不盲目重试** |
+| `EXECUTION_UNKNOWN` | `ErrExecutionUnknown` | 引擎无法分类的执行结果：`IO` 失败落在 load/export/finalize 之外的阶段（如 stage/acquire）。远端效果不确定看 `Result.Status == TaskUnknown`（§3.2），**不盲目重试** |
+| `INTERNAL_ERROR` | `ErrInternal` | 兜底：非引擎错误 / 未识别的引擎内部码 |
 | `SDK_CLOSED` | `ErrClosed` | `Close()` 后调用 |
 
-引擎内部 `internal/engine.Error{Op, Code, Source, Err}` 用 15 个 `Code` / 14 个哨兵细分（`ENCRYPTED_DOCUMENT`/`IO`/`CONNECTION` 等，`INTERNAL` 为仅日志兜底、无业务哨兵），根包按固定优先级映射为上表 20 个公共码；`Op` 标识失败阶段（`stage/acquire/load/filter/export/close/validate/finalize/cleanup/reconnect/capabilities`）。映射实现见根包 `errors.go`。**CLI 与外部调用方只应匹配这 20 个公共码**，引擎内部码不是公共契约。
+引擎内部 `internal/engine.Error{Op, Code, Source, Err}` 用 15 个 `Code` / 14 个哨兵细分（`ENCRYPTED_DOCUMENT`/`IO`/`CONNECTION` 等，`INTERNAL` 为仅日志兜底、无业务哨兵），根包按固定优先级映射为上表 21 个公共码；`Op` 标识失败阶段（`stage/acquire/load/filter/export/close/validate/finalize/cleanup/reconnect/capabilities`）。`CodeIO` 在 `load` → `DOCUMENT_LOAD_FAILED`、`export`/`finalize` → `DOCUMENT_EXPORT_FAILED`，其余阶段 → `EXECUTION_UNKNOWN`；非引擎错误与未识别引擎码兜底为 `INTERNAL_ERROR`（Op 由调用方给出：convert/batch/capabilities/health/runtime）。映射实现见根包 `errors.go`。**CLI 与外部调用方只应匹配这 21 个公共码**，引擎内部码不是公共契约。
 
 ## 6. 超时（A9）
 

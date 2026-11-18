@@ -79,6 +79,11 @@ type Result struct {
 	// Err is the classified per-task failure for batch/stream/iter callers
 	// (nil = success). Convert also returns it directly.
 	Err error
+	// Status is the terminal outcome (design.md §11.3). Err == nil always
+	// means TaskSucceeded. TaskUnknown means the task failed at or after the
+	// storeToURL dispatch point and its effect cannot be confirmed; callers
+	// should not blindly retry such tasks.
+	Status TaskStatus
 }
 
 // toConverterRequest validates the public request and maps it onto the engine

@@ -5,6 +5,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -222,6 +223,54 @@ func TestIsRequestError(t *testing.T) {
 
 	if isRequestError(errors.New("plain error")) {
 		t.Error("isRequestError(plain error) must be false")
+	}
+}
+
+// TestConvertFailureLine checks the stderr failure line: only an unknown
+// terminal status appends the marker; nil results and Failed/Canceled keep
+// the original line (design.md §11.3).
+func TestConvertFailureLine(t *testing.T) {
+	typed := &loconvert.Error{Code: loconvert.ErrDocumentExport, Op: "export", Message: "export failed"}
+	plain := errors.New("boom")
+
+	cases := []struct {
+		name string
+		res  *loconvert.Result
+		err  error
+		want string
+	}{
+		{
+			name: "nil result keeps original line",
+			res:  nil,
+			err:  plain,
+			want: "lo-convert: convert in.docx: INTERNAL_ERROR: boom\n",
+		},
+		{
+			name: "failed keeps original line",
+			res:  &loconvert.Result{Status: loconvert.TaskFailed},
+			err:  typed,
+			want: fmt.Sprintf("lo-convert: convert in.docx: %s: %v\n", loconvert.ErrDocumentExport, typed),
+		},
+		{
+			name: "canceled keeps original line",
+			res:  &loconvert.Result{Status: loconvert.TaskCanceled},
+			err:  typed,
+			want: fmt.Sprintf("lo-convert: convert in.docx: %s: %v\n", loconvert.ErrDocumentExport, typed),
+		},
+		{
+			name: "unknown appends status marker",
+			res:  &loconvert.Result{Status: loconvert.TaskUnknown},
+			err:  typed,
+			want: fmt.Sprintf("lo-convert: convert in.docx: %s: %v (status=unknown)\n", loconvert.ErrDocumentExport, typed),
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := convertFailureLine("in.docx", c.res, c.err); got != c.want {
+				t.Errorf("convertFailureLine() = %q, want %q", got, c.want)
+			}
+		})
 	}
 }
 

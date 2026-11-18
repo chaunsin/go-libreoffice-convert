@@ -103,7 +103,7 @@ func main() {
       Quality: loconvert.Ptr(int32(90)),
   }.FilterData()
   ```
-- **结构化错误分类**：错误统一封装为 `*loconvert.Error`，保留完整的底层调用因果链，支持使用 `errors.Is` 按类型匹配（如 `loconvert.ErrDocumentLoad`、`loconvert.ErrFilterNotFound`）。
+- **结构化错误分类**：错误统一封装为 `*loconvert.Error`，保留完整的底层调用因果链，支持使用 `errors.Is` 按类型匹配（如 `loconvert.ErrDocumentLoad`、`loconvert.ErrUnsupportedFormat`）。
 - **批量与流式处理**：提供 `ConvertBatch`（并行批量转换）、`ConvertStream`（`io.Reader`/`io.Writer` 流式读写）与 `ConvertIter`（按需迭代通道）。
 
 > **完整代码示例**：[examples/](examples/README.md) 提供了 14 个可直接运行的场景代码（包含流式管道、批量多密码、能力探测、监控指标与 Worker 调优等）：
@@ -155,7 +155,7 @@ lo-convert --version
 
 - **输入输出与磁盘缓冲**：虽然 SDK 向上提供了基于 `io.Reader` / `io.Writer` 的流式接口，但在与 LibreOffice 交互层，LibreOffice 引擎本身依赖文件系统路径（`file://`）。SDK 会在受控的临时目录中自动处理落盘缓冲与事后原子清理，无需业务层手动维护中间文件。
 - **加密与损坏文档识别**：解密完全在 LibreOffice 进程内执行，若密码错误或文件损坏，SDK 会快速返回加载错误，不会弹出 GUI 交互窗口挂起进程。已知边界：极少数损坏的旧版二进制 `.doc`（OLE 复合文档）在加载失败时可能被误识别为加密文档。
-- **超时与连接管理**：若转换任务超时，SDK 将主动中断并剔除对应的 Worker 连接，防止异常进程挂起。业务层可根据错误码按需实现上层重试逻辑。
+- **超时与连接管理**：若转换任务超时，SDK 将主动中断并剔除对应的 Worker 连接，防止异常进程挂起。业务层可根据错误码按需实现上层重试逻辑；但 `Result.Status` 为 `TaskUnknown`（导出派发点之后效果无法确认）的任务**不应盲目重试**，应先检查目标路径。
 
 ## 文档索引
 

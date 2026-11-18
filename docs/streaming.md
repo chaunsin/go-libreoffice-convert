@@ -69,6 +69,7 @@ AC-030 新增的累计计数器快照，**根包公共 API**：`loconvert.Conver
 | 字段 | 含义 |
 | --- | --- |
 | `TasksStarted` / `TasksSucceeded` / `TasksFailed` | 任务进入/成功/分类失败累计 |
+| `TasksUnknown` | 结果不确定（`StatusUnknown`：storeToURL 派发点之后效果未确认）累计，**`TasksFailed` 的子集**（D19） |
 | `LoadsFailed` | OpLoad 阶段失败累计（LO 侧失败单独归类用） |
 | `StagedBytes` / `BufferedBytes` | 累计 staged 字节 / 其中 L2 部分 |
 | `Spills` | L3 spill 次数 |

@@ -159,6 +159,20 @@ func TestFailedResult(t *testing.T) {
 	if !errors.Is(res.Err, err) {
 		t.Fatalf("res.Err = %v, want %v", res.Err, err)
 	}
+
+	if res.Status != StatusFailed {
+		t.Fatalf("res.Status = %s, want failed", res.Status)
+	}
+
+	canceled := failedResult(req, classify(OpAcquire, req.Source, context.Canceled))
+	if canceled.Status != StatusCanceled {
+		t.Fatalf("canceled res.Status = %s, want canceled", canceled.Status)
+	}
+
+	deadline := failedResult(req, classify(OpAcquire, req.Source, context.DeadlineExceeded))
+	if deadline.Status != StatusFailed {
+		t.Fatalf("deadline res.Status = %s, want failed", deadline.Status)
+	}
 }
 
 func TestRunTaskQueueFull(t *testing.T) {
@@ -178,6 +192,10 @@ func TestRunTaskQueueFull(t *testing.T) {
 
 	if !errors.Is(res.Err, ErrQueueFull) {
 		t.Fatalf("res.Err = %v, want ErrQueueFull", res.Err)
+	}
+
+	if res.Status != StatusFailed {
+		t.Fatalf("res.Status = %s, want failed", res.Status)
 	}
 }
 
@@ -199,6 +217,10 @@ func TestRunTaskContextCanceledInQueue(t *testing.T) {
 
 	if !errors.Is(res.Err, context.Canceled) {
 		t.Fatalf("res.Err = %v, want context.Canceled", res.Err)
+	}
+
+	if res.Status != StatusCanceled {
+		t.Fatalf("res.Status = %s, want canceled", res.Status)
 	}
 
 	// The queue slot must have been released
@@ -224,5 +246,9 @@ func TestConverterConvertClosed(t *testing.T) {
 
 	if !errors.Is(res.Err, ErrClosed) {
 		t.Fatalf("res.Err = %v, want ErrClosed", res.Err)
+	}
+
+	if res.Status != StatusFailed {
+		t.Fatalf("res.Status = %s, want failed", res.Status)
 	}
 }

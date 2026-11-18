@@ -39,9 +39,9 @@
 | §8 | 公共 API | `Converter.New/Convert/HealthCheck/Version/Capabilities/Close`；`Mode`/`Config`/`StandaloneConfig`/`RemoteConfig`/`PoolConfig`/`TimeoutConfig`/`Request`/`Result`/`VersionInfo`/`Capabilities` | 已实现 |
 | §9 | 转换引擎 | `internal/engine`：XComponentLoader + XStorable；`internal/uno.FileURL` 标准库构建 file URL；FilterFactory 运行时发现；独立清理 Context 关闭文档 | 已实现 |
 | §10 | Worker Pool / 并发 | `internal/worker`：单 Worker 单任务、FIFO 有界队列、队列满 `ErrQueueFull`、故障隔离、`MaxTasksPerWorker`/`MaxWorkerLifetime` 回收 | 已实现 |
-| §11 | 生命周期状态机 | Runtime：New/Start/Close；Worker：`worker.State`（Idle/Busy/Unhealthy/Reconnecting/Removed）；Task：以错误码表达（见 §4 偏差） | 部分（命名/粒度适配） |
+| §11 | 生命周期状态机 | Runtime：New/Start/Close；Worker：`worker.State`（Idle/Busy/Unhealthy/Reconnecting/Removed）；Task：终态枚举 `loconvert.TaskStatus`/`engine.Status` 已落地（D19，只暴露终态，见 §4） | 部分（命名/粒度适配） |
 | §12 | 超时与取消 | 建立阶段 Context 取消；UNO 同步调用不保证中断；导出中超时断开并隔离 Worker；SSH 建立阶段取消不自动关闭已建立连接 | 已实现 |
-| §13 | 错误体系 | `errors.go`：20 个 `ErrorCode` 字符串值与设计一致；`Error{Code,Op,WorkerID,Message,Cause}` + `Is`/`Unwrap`；`ErrExecutionUnknown` 不盲目重试 | 已实现 |
+| §13 | 错误体系 | `errors.go`：21 个 `ErrorCode` 字符串值与设计一致（D19 新增 `INTERNAL_ERROR` 兜底，既有 20 码不变）；`Error{Code,Op,WorkerID,Message,Cause}` + `Is`/`Unwrap`；`ErrExecutionUnknown` 收窄为引擎无法分类的执行结果，远端效果不确定以 `Result.Status == TaskUnknown` 表达并据此**不盲目重试** | 已实现 |
 | §14 | 安全要求 | 文件 URL 标准库构建；Standalone 仅 loopback、仅自有进程；SSH known_hosts + 公钥；不记录敏感信息/文档内容 | 已实现 |
 | §15 | 兼容性 / 能力检测 | `internal/uno/capabilities.go` 运行时能力快照；`version.go` `parseVersion`；版本矩阵见 `docs/compatibility.md` | 已实现 |
 | §19 | 性能与资源回收 | `MaxTasksPerWorker`/`MaxWorkerLifetime` 回收（连接级，复用 reconnect singleflight）；`MaxMemoryBytes` 延期（见 §4） | 部分（可选项延期） |
@@ -55,7 +55,7 @@
 | --- | --- | --- | --- |
 | 可执行文件版本探测（§6.1-2 / §6.2） | 通过实际可执行文件探测版本 | 版本取自 UNO 能力快照（`caps.Version`/`BuildID`），未单独运行 `soffice --version` | UNO 上报的是**正在运行**实例的权威版本，比二进制自报更准确；避免为探测额外启动进程。`VersionInfo` 仍正确填充 |
 | 优雅关闭方式（§6.7） | 先「通过 UNO 请求 LO 退出」再等待，超时强杀 | `process.stop` 用 `GracefulSignal`（SIGTERM）+ 超时 `Kill`；UNO Client/连接已在 `Converter.Close` 中先关闭 | Runtime 拥有进程而非 UNO 会话；SIGTERM 触发 LO  graceful 退出，语义等价。未单独发 UNO terminate |
-| Task 状态枚举（§11.3） | `TaskState`（Queued/Running/Succeeded/Failed/Canceled/Unknown） | 未形式化该枚举；「执行结果不确定」以 `ErrExecutionUnknown` 错误码表达，并据此**不盲目重试** | 行为要求（不确定不重试）已满足；枚举为内部表达差异，不影响公共契约 |
+| Task 状态枚举（§11.3） | `TaskState`（Queued/Running/Succeeded/Failed/Canceled/Unknown） | **已落地（D19，2026-11-18）**：根包 `loconvert.TaskStatus`（`TaskUnknown` 零值/`TaskSucceeded`/`TaskFailed`/`TaskCanceled`）+ `Result.Status`，引擎 `engine.Status` 1:1 映射；Unknown 口径为「`storeToURL` 即将派发后未确认」（标志在调用前置位，偏保守），优先于 Canceled/Failed | 只暴露终态：Queued/Running 在同步 Convert/Batch/Stream 语义下不可观测，不实现（YAGNI）；无任务重试（FR-13 延后 v1.1）。`EXECUTION_UNKNOWN` 兜底拆分为 `INTERNAL_ERROR`（21 码）；`Metrics.TasksUnknown` 为 `TasksFailed` 子集。design.md §11.3/§13 已更新为落地基线，决策见 D19 |
 | RSS 内存回收（§19） | `RecyclingConfig.MaxMemoryBytes`，监控 LO 进程 RSS | 未实现；`MaxTasksPerWorker`/`MaxWorkerLifetime` 已实现 | §19 明确「建议支持」「初期可选配置，不预设未经压测参数」；RSS 监控延期，避免引入未经压测的阈值 |
 | Worker 接口/状态命名（§10.2 / §11.2） | `Worker` 接口 + `WorkerState` 细粒度状态 | `internal/worker.Worker` 为具体类型 + `State` 精简枚举（Idle/Busy/Unhealthy/Reconnecting/Removed） | 复用既有引擎（迁入 `internal/worker`）；状态机覆盖调度/故障/回收所需迁移，命名与粒度为适配差异 |
 

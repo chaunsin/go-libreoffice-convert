@@ -213,11 +213,11 @@ func failUsage(format string, args ...any) int {
 }
 
 // errorCode extracts the stable public SDK code from a conversion error. The
-// CLI reports the same 20-code vocabulary the SDK documents, never internal
+// CLI reports the same 21-code vocabulary the SDK documents, never internal
 // engine codes.
 func errorCode(err error) string {
 	if cerr, ok := errors.AsType[*loconvert.Error](err); ok {
 		return string(cerr.Code)
 	}
-	return string(loconvert.ErrExecutionUnknown)
+	return string(loconvert.ErrInternal)
 }

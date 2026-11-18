@@ -78,6 +78,30 @@ type Request struct {
 	LoadOptions map[string]any
 }
 
+// Status is the terminal outcome of one task. Unknown is the zero value so an
+// unclassified result stays conservative.
+type Status uint8
+
+const (
+	StatusUnknown Status = iota
+	StatusSucceeded
+	StatusFailed
+	StatusCanceled
+)
+
+func (s Status) String() string {
+	switch s {
+	case StatusSucceeded:
+		return "succeeded"
+	case StatusFailed:
+		return "failed"
+	case StatusCanceled:
+		return "canceled"
+	default:
+		return "unknown"
+	}
+}
+
 // Result is the per-task outcome. Result.Err is nil exactly when the task
 // succeeded (A6); Convert also returns the error directly.
 type Result struct {
@@ -105,6 +129,10 @@ type Result struct {
 
 	// Err is the classified failure for batch/stream callers (nil = success).
 	Err error
+	// Status is the terminal outcome. Err == nil always means StatusSucceeded;
+	// StatusUnknown marks a failure at or after the storeToURL dispatch point
+	// whose effect cannot be confirmed (design.md §11.3).
+	Status Status
 }
 
 // RuntimeInfo describes the connected LibreOffice Runtime (FR-14).

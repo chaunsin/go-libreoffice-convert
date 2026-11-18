@@ -4,10 +4,14 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	loconvert "github.com/chaunsin/go-libreoffice-convert"
 )
 
 func TestBatchDestination(t *testing.T) {
@@ -125,6 +129,68 @@ func TestBatchExitCode(t *testing.T) {
 			if got := batchExitCode(c.seen, c.failed, c.total); got != c.want {
 				t.Errorf("batchExitCode(seen=%d, failed=%d, total=%d) = %d, want %d",
 					c.seen, c.failed, c.total, got, c.want)
+			}
+		})
+	}
+}
+
+// TestBatchFailureLine checks the stdout FAIL line: the prefix stays FAIL for
+// every failure, and only an unknown terminal status appends the marker inside
+// the parentheses (design.md §11.3).
+func TestBatchFailureLine(t *testing.T) {
+	typed := &loconvert.Error{Code: loconvert.ErrTimeout, Op: "export", Message: "deadline exceeded"}
+
+	cases := []struct {
+		name string
+		res  *loconvert.Result
+		want string
+	}{
+		{
+			name: "failed keeps original line",
+			res: &loconvert.Result{
+				InputPath:  "a.docx",
+				OutputPath: "a.pdf",
+				Err:        typed,
+				Status:     loconvert.TaskFailed,
+			},
+			want: fmt.Sprintf("FAIL a.docx -> a.pdf (%s: %v)\n", loconvert.ErrTimeout, typed),
+		},
+		{
+			name: "canceled keeps original line",
+			res: &loconvert.Result{
+				InputPath:  "a.docx",
+				OutputPath: "a.pdf",
+				Err:        typed,
+				Status:     loconvert.TaskCanceled,
+			},
+			want: fmt.Sprintf("FAIL a.docx -> a.pdf (%s: %v)\n", loconvert.ErrTimeout, typed),
+		},
+		{
+			name: "unknown appends status marker",
+			res: &loconvert.Result{
+				InputPath:  "a.docx",
+				OutputPath: "a.pdf",
+				Err:        typed,
+				Status:     loconvert.TaskUnknown,
+			},
+			want: fmt.Sprintf("FAIL a.docx -> a.pdf (%s: %v, status=unknown)\n", loconvert.ErrTimeout, typed),
+		},
+		{
+			name: "plain error falls back to INTERNAL_ERROR",
+			res: &loconvert.Result{
+				InputPath:  "a.docx",
+				OutputPath: "a.pdf",
+				Err:        errors.New("boom"),
+				Status:     loconvert.TaskFailed,
+			},
+			want: "FAIL a.docx -> a.pdf (INTERNAL_ERROR: boom)\n",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := batchFailureLine(c.res); got != c.want {
+				t.Errorf("batchFailureLine() = %q, want %q", got, c.want)
 			}
 		})
 	}

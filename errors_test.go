@@ -33,7 +33,10 @@ func TestConverterCodeMapping(t *testing.T) {
 		{engine.CodeEncryptedDocument, "", ErrDocumentLoad},
 		{engine.CodeIO, engine.OpLoad, ErrDocumentLoad},
 		{engine.CodeIO, engine.OpExport, ErrDocumentExport},
-		{engine.CodeInternal, "", ErrExecutionUnknown},
+		{engine.CodeIO, engine.OpFinalize, ErrDocumentExport},
+		{engine.CodeIO, engine.OpStage, ErrExecutionUnknown},
+		{engine.CodeInternal, "", ErrInternal},
+		{engine.Code("UNRECOGNIZED"), "", ErrInternal},
 	}
 	for _, tc := range cases {
 		if got := converterCode(tc.code, tc.op, nil); got != tc.want {
@@ -88,6 +91,30 @@ func TestErrorIsAndUnwrap(t *testing.T) {
 	var target *Error
 	if !errors.As(e, &target) || target.WorkerID != "worker-001" {
 		t.Fatalf("errors.As = %+v", target)
+	}
+}
+
+func TestMapConverterErrorFallback(t *testing.T) {
+	cause := errors.New("plain failure")
+
+	got := mapConverterError(cause, "health", "worker-001")
+	if got.Code != ErrInternal || got.Op != "health" || got.WorkerID != "worker-001" {
+		t.Fatalf("non-engine error = %+v, want INTERNAL_ERROR under the caller's op", got)
+	}
+
+	if !errors.Is(got, cause) {
+		t.Fatalf("mapConverterError lost cause %v", cause)
+	}
+
+	cerr := &engine.Error{Op: engine.OpLoad, Code: engine.CodeIO, Err: cause}
+
+	got = mapConverterError(cerr, "convert", "worker-002")
+	if got.Code != ErrDocumentLoad || got.Op != engine.OpLoad || got.WorkerID != "worker-002" {
+		t.Fatalf("engine error = %+v, want DOCUMENT_LOAD_FAILED keeping the engine op", got)
+	}
+
+	if !errors.Is(got, cause) {
+		t.Fatalf("mapConverterError lost engine cause %v", cause)
 	}
 }
 

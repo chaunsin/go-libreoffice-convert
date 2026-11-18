@@ -49,7 +49,7 @@ make purego
 # 4. Full pre-commit test & verification suite (build, vet, unit tests, race detector, lint)
 make check
 
-# 5. Statement test coverage (must be >= 85%)
+# 5. Statement test coverage excluding examples/ (must be >= 85%)
 make cover
 ```
 

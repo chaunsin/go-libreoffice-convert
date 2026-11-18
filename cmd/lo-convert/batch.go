@@ -213,7 +213,7 @@ func cmdBatch(args []string, cfg func() []loconvert.Option, parent context.Conte
 		if res.Err != nil {
 			failed++
 
-			_, _ = fmt.Fprintf(os.Stdout, "FAIL %s -> %s (%s: %v)\n", res.InputPath, res.OutputPath, errorCode(res.Err), res.Err)
+			_, _ = fmt.Fprint(os.Stdout, batchFailureLine(res))
 			continue
 		}
 
@@ -221,6 +221,17 @@ func cmdBatch(args []string, cfg func() []loconvert.Option, parent context.Conte
 	}
 
 	return batchExitCode(seen, failed, len(files))
+}
+
+// batchFailureLine renders the stdout FAIL line for one failed batch task.
+// The FAIL prefix and counting stay unchanged; an unknown terminal status is
+// marked inside the parentheses so callers do not blindly retry it.
+func batchFailureLine(res *loconvert.Result) string {
+	statusSuffix := ""
+	if res.Status == loconvert.TaskUnknown {
+		statusSuffix = ", status=unknown"
+	}
+	return fmt.Sprintf("FAIL %s -> %s (%s: %v%s)\n", res.InputPath, res.OutputPath, errorCode(res.Err), res.Err, statusSuffix)
 }
 
 // batchExitCode maps stream completion counts to the CLI exit code.

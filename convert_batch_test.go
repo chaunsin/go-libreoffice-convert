@@ -35,6 +35,10 @@ func TestConvertStreamClosed(t *testing.T) {
 		t.Fatalf("ConvertStream after Close Err = %v, want SDK_CLOSED", res.Err)
 	}
 
+	if res.Status != TaskFailed {
+		t.Fatalf("ConvertStream after Close Status = %s, want failed", res.Status)
+	}
+
 	if _, ok := <-out; ok {
 		t.Fatal("ConvertStream after Close yielded a second result, want a closed channel")
 	}
@@ -79,6 +83,10 @@ func TestConvertBatchInvalidItems(t *testing.T) {
 	for i, res := range results {
 		if !isCode(res.Err, ErrInvalidConfig) {
 			t.Errorf("result %d Err = %v, want INVALID_CONFIG", i, res.Err)
+		}
+
+		if res.Status != TaskFailed {
+			t.Errorf("result %d Status = %s, want failed (never dispatched)", i, res.Status)
 		}
 	}
 }
@@ -131,6 +139,10 @@ func TestMapResultClassifiesErr(t *testing.T) {
 	if res.InputPath != "in" || !isCode(res.Err, ErrClosed) {
 		t.Fatalf("mapResult = %+v", res)
 	}
+
+	if res.Status != TaskUnknown {
+		t.Fatalf("mapResult Status = %s, want unknown (unclassified engine status)", res.Status)
+	}
 }
 
 // TestMapResultProjection checks the full engine→public Result projection,
@@ -144,6 +156,7 @@ func TestMapResultProjection(t *testing.T) {
 		Destination:     "out.pdf",
 		Format:          "pdf",
 		FilterName:      "writer_pdf_Export",
+		Status:          engine.StatusSucceeded,
 		Size:            42,
 		Duration:        3 * time.Second,
 		LoadDuration:    time.Second,
@@ -162,5 +175,9 @@ func TestMapResultProjection(t *testing.T) {
 
 	if res.InputFormat != "docx" || res.WorkerID != "127.0.0.1:2002" || res.LibreOfficeVersion.Major != 26 {
 		t.Fatalf("projection = %+v", res)
+	}
+
+	if res.Status != TaskSucceeded {
+		t.Fatalf("Status = %s, want succeeded (projected from engine status)", res.Status)
 	}
 }

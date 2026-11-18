@@ -236,6 +236,22 @@ FR-03 起的转换链路、池、流式、CLI 属 M2~M4，**尚未实现**，不
 
 **影响**: `internal/uno`/`internal/engine`/根包三层 `Platform` 一致留空；examples `capabilities` 场景与 sdk-guide/protocol/architecture 文档均显式说明「BuildID/Platform 恒空」的原因。
 
+### D19 [已定] Task 终态枚举落地（方案 C）+ 第 21 个错误码 INTERNAL_ERROR（2026-11-18）
+
+**背景**: design.md §11.3 原设计 `TaskState`（Queued/Running/Succeeded/Failed/Canceled/Unknown）此前未形式化，「执行结果不确定」仅以 `EXECUTION_UNKNOWN` 错误码表达（design-landing §4 偏差项）；且该码同时承担「非引擎错误/未识别引擎码」的兜底，语义混杂，调用方无法区分「远端效果未确认」与普通失败。
+
+**决策**（采纳方案 C：公共终态枚举）:
+- 根包新增 `loconvert.TaskStatus`（uint8）：`TaskUnknown`（**零值**，未分类结果保持保守）/ `TaskSucceeded` / `TaskFailed` / `TaskCanceled`；`String()` → `"unknown"`/`"succeeded"`/`"failed"`/`"canceled"`，非法值一律 `"unknown"`。`Result.Status` 携带；`Err == nil` 必为 `TaskSucceeded`。引擎侧 `engine.Status` 与公共枚举 1:1 映射（根包 `taskStatusOf`）。
+- **只暴露终态**：Queued/Running 在同步 Convert/Batch/Stream 语义下不可观测，不实现，也没有回调/任务查询 API；v1.0 无任务重试（YAGNI，FR-13 延后 v1.1）。
+- **Unknown 口径**（引擎 `taskStatus`）：`storeToURL` **已派发后**，在 export/close/finalize/cleanup 阶段发生 `CodeTimeout`/`CodeConnection`/`CodeProtocol`/`CodeCleanupFailed` → Unknown，**优先级高于 Canceled/Failed**（即使 ctx 取消，远端导出也可能已生效）；派发前失败 → Failed/Canceled；`context.Canceled` → Canceled；其余确定性失败 → Failed。Unknown 表示远端效果无法确认（输出文件可能已生成/部分生成），调用方**不应盲目重试**，应先检查目标路径；引擎对不确定失败仍按 FR-08 排空/回收 Worker。
+- **错误码 20 → 21**：新增 `ErrInternal = "INTERNAL_ERROR"` 接管「非引擎错误 / 未识别引擎码」兜底（`mapConverterError` 非 `*engine.Error` 分支、`converterCode` default 分支）；既有 20 个码的字符串值一律不变。`EXECUTION_UNKNOWN` 语义**收窄**为引擎无法分类的执行结果，即 `CodeIO` 落在 load/export/finalize 之外的 op（如 stage/acquire）；`CodeIO` 在 OpLoad → `DOCUMENT_LOAD_FAILED`、OpExport/OpFinalize → `DOCUMENT_EXPORT_FAILED` 的映射保留。`mapConverterError` 签名改为 `(err error, op, workerID string)`，Op 由调用方给出（convert/batch/capabilities/health/runtime），不再硬编码 "convert"。
+- **计数与日志**：`engine.Metrics.TasksUnknown`（根包 `loconvert.Metrics` 别名自动暴露）为 **`TasksFailed` 的子集**，既有 TasksStarted/TasksSucceeded/TasksFailed 等计数语义不变；任务结果日志新增 `task_status` 字段（值为 `String()`）。
+- **CLI 输出契约**：`errorCode` 兜底改为 `INTERNAL_ERROR`（CLI 与 SDK 共用 21 码词表）；convert 成功行不变（`<input> -> <output> (<filter>, <size> bytes)`），失败行 `lo-convert: convert <src>: <CODE>: <err>`，部分 Result 的 Status 为 Unknown 时行尾追加 ` (status=unknown)`；batch 成功行不变（`OK <input> -> <output> (<filter>, <size> bytes)`），失败行 `FAIL <input> -> <output> (<CODE>: <err>)`，Unknown 时括号内追加 `, status=unknown`（仍是 FAIL 前缀）；退出码 0/1/2/3 语义完全不变，Unknown 计入 failed。
+
+**影响**: design.md §8.7/§11.3/§13 更新为已落地基线（含判定口径表）；design-landing §3/§4 偏差项关闭；sdk-guide（§3.2/§5）、architecture、deployment、streaming、prd-001-fr-ac C.2 同步。
+
+**修订（2026-11-18，审查后）**：移除 `uncertainStage` 不可达的 `OpCleanup` 分支（op 集合收窄为 export/close/finalize）；删除根包 `mapResult` 的 `Err == nil` 强制覆盖分支（引擎不变量保证成功必为 `StatusSucceeded`，直接投影）；口径措辞修正为「`storeToURL` 即将派发」（标志调用前置位，偏保守），并明确 finalize 阶段 Unknown 为本地目标写入不确定（远端导出已确认）。决策语义不变。
+
 ---
 
 ## 2. 待用户确认 / 待实测问题
@@ -606,6 +622,8 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
 | 2026-11-15 | **D14**：用户批准 `docs/design.md` 为 v1.0 统一技术设计基线（Standalone 进程管理、允许 x/crypto、增量 API 布局）。同步修订 `AGENTS.md` 三处约束；开始按 design Gate 1~4 补充 `transport/`、根包 `loconvert` API、`internal/runtime/`。 |
 | 2026-11-16 | **代码审查修复轮文档同步**：新增 D16（RSS/MaxMemoryBytes 回收延期）、D17（根 SDK 补齐 P0 暴露：Limits/Stream/Health/Reconnect、Runtime/RefreshCapabilities/Metrics、流式字段、ConvertStream 关闭语义、RetryPolicy fail-fast）、D18（Platform 留空，H8）；Q7 定案为 fail-fast。同步 deployment/release/sdk-guide/streaming/architecture/protocol/m4-bench-report 至最终根 API；design.md §19 补 RSS 延期现状注记；prd-001-fr-ac 追踪矩阵补实现状态补记；`.golangci.yaml` goheader 模板由 MIT 修正为 Apache-2.0。见 §6.11。 |
 | 2026-11-17 | **Q12 彻底闭环**：用户授权检出 `sal` 模块，研读 `sal/rtl/uri.cxx:75-143, 562-615` 对照 `rtl_uriDecode` 与 `writeEscapeOctet` 解码状态机；升级 `internal/uno/url.go` 的 `unescape` 状态机精确对齐官方原生非 ASCII 透传、多字节 UTF-8 转义与非法转义 fallback 大写 `%HH` 机制；在 `internal/uno/url_test.go` 补齐 40+ 边界单测，`make check`/`purego` 全绿，Q12 残留正式关闭。 |
+| 2026-11-18 | **D19**：Task 终态枚举落地（方案 C）——根包 `loconvert.TaskStatus`（Unknown 零值/Succeeded/Failed/Canceled，只暴露终态）+ `Result.Status`；Unknown 口径为「storeToURL 派发后未确认」，优先于 Canceled/Failed，不盲目重试。错误码 20→21：新增 `INTERNAL_ERROR` 兜底，`EXECUTION_UNKNOWN` 收窄为引擎无法分类的执行结果；`Metrics.TasksUnknown` 为 `TasksFailed` 子集，日志新增 `task_status`。design.md §8.7/§11.3/§13、design-landing、sdk-guide、architecture、deployment、streaming、prd-001-fr-ac C.2 同步。 |
+| 2026-11-18 | **D19 审查修订**：移除 `uncertainStage` 不可达 `OpCleanup` 分支与 `mapResult` 不可能状态覆盖（`Err == nil` 强制 Succeeded）；Unknown 口径措辞修正为「即将派发」（标志调用前置位，偏保守），op 集合收窄为 export/close/finalize，补充 finalize 阶段本地写入不确定语义。design.md §8.7/§11.3、sdk-guide §3.2、design-landing §4 同步；CLI 失败行格式串消重（输出逐字节不变）。 |
 
 ---
 
