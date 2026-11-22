@@ -31,6 +31,8 @@ Flags:
   -P, --password-file F      file with one password per line, in FILE order ('-' for stdin)
       --filter-data JSON     per-filter export options applied to every FILE
       --load-options JSON    MediaDescriptor load properties applied to every FILE
+      --interaction-policy P interaction policy: observe|abort|password (default password)
+      --interaction-log F    write de-identified interaction events to F (only with --interaction-policy=observe)
   -h, --help                 help for batch
 
 Notes:
@@ -48,14 +50,16 @@ Exit Codes: 0 success, 1 usage error, 2 conversion failure, 3 partial batch fail
 }
 
 type batchFlags struct {
-	format       string
-	filterName   string
-	outdir       string
-	readOnly     bool
-	passwords    string
-	passwordFile string
-	filterData   string
-	loadOptions  string
+	format            string
+	filterName        string
+	outdir            string
+	readOnly          bool
+	passwords         string
+	passwordFile      string
+	filterData        string
+	loadOptions       string
+	interactionPolicy string
+	interactionLog    string
 }
 
 func newBatchFlagSet(flags *batchFlags) *flag.FlagSet {
@@ -83,6 +87,9 @@ func newBatchFlagSet(flags *batchFlags) *flag.FlagSet {
 
 	fs.StringVar(&flags.loadOptions, "load-options", "", "JSON object of MediaDescriptor load properties applied to every FILE")
 
+	fs.StringVar(&flags.interactionPolicy, "interaction-policy", "password", "interaction policy: observe|abort|password")
+	fs.StringVar(&flags.interactionLog, "interaction-log", "", "write de-identified interaction events to this file (only with --interaction-policy=observe)")
+
 	return fs
 }
 
@@ -92,7 +99,9 @@ func newBatchFlagSet(flags *batchFlags) *flag.FlagSet {
 // batch of differently encrypted documents works in one invocation. Output is
 // one line per file; exit 0 when all succeeded, 3 on any failure, 2 when the
 // whole pipeline is unavailable.
-func cmdBatch(args []string, cfg func() []loconvert.Option, parent context.Context) int {
+//
+//nolint:nonamedreturns // the deferred log write can upgrade the exit code.
+func cmdBatch(args []string, cfg func() []loconvert.Option, parent context.Context) (code int) {
 	var flags batchFlags
 
 	fs := newBatchFlagSet(&flags)
@@ -148,7 +157,7 @@ func cmdBatch(args []string, cfg func() []loconvert.Option, parent context.Conte
 
 	for _, file := range expandedFiles {
 		dest := batchDestination(file, outdir, flags.format)
-		if filepath.Clean(dest) == filepath.Clean(file) {
+		if sameFile(file, dest) {
 			return failUsage("output path would overwrite source file %q; specify --outdir or --format", file)
 		}
 	}
@@ -169,6 +178,12 @@ func cmdBatch(args []string, cfg func() []loconvert.Option, parent context.Conte
 		return failUsage("--load-options: %v", err)
 	}
 
+	if _, perr := interactionPolicy(flags.interactionPolicy, ""); perr != nil {
+		return failUsage("%v", perr)
+	}
+
+	warnUnusedInteractionLog(flags.interactionLog, flags.interactionPolicy)
+
 	c, err := loconvert.New(cfg()...)
 	if err != nil {
 		return failUsage("configuration error: %v", err)
@@ -178,19 +193,54 @@ func cmdBatch(args []string, cfg func() []loconvert.Option, parent context.Conte
 	ctx, cancel := defaultCtx(parent)
 	defer cancel()
 
+	// A single observer accumulates events across files for --interaction-log;
+	// other policies are built per file so each gets its own password.
+	var sharedObserver *loconvert.ObserveInteractionHandler
+	if flags.interactionPolicy == "observe" {
+		sharedObserver = &loconvert.ObserveInteractionHandler{}
+	}
+	defer func() {
+		if sharedObserver == nil {
+			return
+		}
+
+		if logErr := writeInteractionLog(flags.interactionLog, sharedObserver); logErr != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "lo-convert: interaction log: %v\n", logErr)
+
+			if flags.interactionLog != "" && code == exitOK {
+				code = exitFailed
+			}
+		}
+	}()
+
 	requests := make(chan *loconvert.Request)
 	go func() {
 		defer close(requests)
 
 		for i, file := range expandedFiles {
+			var (
+				policy loconvert.InteractionHandler
+				perr   error
+			)
+
+			if sharedObserver != nil {
+				policy = sharedObserver
+			} else {
+				policy, perr = interactionPolicy(flags.interactionPolicy, resolved[i])
+				if perr != nil {
+					return // already validated before the loop
+				}
+			}
+
 			req := &loconvert.Request{
 				InputPath:    file,
 				OutputPath:   batchDestination(file, outdir, flags.format),
 				OutputFormat: flags.format,
 				Options: map[string]any{
-					"filter":   flags.filterName,
-					"readOnly": flags.readOnly,
-					"password": resolved[i],
+					"filter":             flags.filterName,
+					"readOnly":           flags.readOnly,
+					"password":           resolved[i],
+					"interactionHandler": policy,
 				},
 				FilterData:  fdata,
 				LoadOptions: lopts,

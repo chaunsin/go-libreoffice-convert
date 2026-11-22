@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,6 +30,20 @@ const maxBlockSize = 64 << 20
 // maxQueueLen bounds the outbound queue so a stalled peer cannot let Release
 // floods grow memory without bound; callers get ErrQueueFull instead.
 const maxQueueLen = 1024
+
+// maxInboundQueueLen bounds the per-connection callback queue. Each task
+// exports at most one handler and a single load can raise only a handful of
+// interaction requests, so 64 leaves ample headroom while a misbehaving peer
+// cannot grow memory without bound (SPEC M6a §8.2: distinct from Conn.queue).
+const maxInboundQueueLen = 64
+
+// A MUSTREPLY callback must not be dropped just because the peer is briefly
+// not draining the outbound queue. replyRetryLimit/Interval bound that retry
+// (~40 ms total) before the error is surfaced to the caller (SPEC §5.4).
+const (
+	replyRetryLimit    = 5
+	replyRetryInterval = 10 * time.Millisecond
+)
 
 // pendingReplyTTL bounds how long a timed-out call keeps its pending entry so
 // a late reply can still be decoded. After it, the entry is swept and a late
@@ -58,29 +73,139 @@ type Conn struct {
 	hs      handshake
 	closed  bool
 	err     error
-	queue   [][]byte
+	queue   []*frameBuf
 	outCond *sync.Cond
 
 	rd   *reader
 	done chan struct{}
+
+	// exported holds client objects the peer can call back into, keyed by OID
+	// in the client namespace. It is guarded by c.mu together with the writer.
+	exported map[string]ExportedObject
+	// inbound is the callback task queue drained by dispatchLoop. It is
+	// deliberately separate from the outbound queue (SPEC M6a §8.2).
+	inbound chan *incomingCallTask
+	// inboundDropped counts callbacks dropped because the inbound queue was
+	// full; it feeds the M6 observability metrics without taking c.mu.
+	inboundDropped atomic.Uint64
+	// replyFailed counts replies still unwritable after bounded retry, so a
+	// MUSTREPLY drop is observable rather than silent (SPEC §5.4).
+	replyFailed atomic.Uint64
+}
+
+// InboundDropped reports how many callbacks were dropped because the inbound
+// queue was full. It is monotonic and safe to call concurrently.
+func (c *Conn) InboundDropped() uint64 { return c.inboundDropped.Load() }
+
+// ReplyFailed reports how many replies could not be written after bounded
+// retry. It is monotonic and safe to call concurrently.
+func (c *Conn) ReplyFailed() uint64 { return c.replyFailed.Load() }
+
+// SendReplyAsync writes a reply to a previously received callback from an
+// arbitrary goroutine. It is the deferred-reply escape hatch for exported
+// objects that need to issue their own Call (e.g. getRequest/select) before
+// answering: their Handle returns nil immediately (so it never blocks the
+// dispatcher nor re-enters Conn.Call), and the reply is written here once the
+// strategy completes. TID is supplied by the caller; the method table comes
+// from call.Method. Safe to call concurrently; a closed connection is a no-op.
+func (c *Conn) SendReplyAsync(tid string, m *Method, ret any, exception bool) error {
+	err := c.sendReplyWithRetry(&Reply{TID: tid, Method: m, Return: ret, Exception: exception})
+	if err != nil {
+		c.replyFailed.Add(1)
+	}
+	return err
+}
+
+// sendReplyWithRetry writes a reply, retrying a transiently full outbound queue
+// with a short backoff. It releases c.mu between attempts so writeLoop can
+// drain; a closed connection fails fast. The final error is returned rather
+// than silently dropped, so the capability layer can log/degrade (SPEC §5.4).
+func (c *Conn) sendReplyWithRetry(r *Reply) error { //nolint:funcorder // grouped with the SendReplyAsync fast path above
+	var err error
+
+	for attempt := range replyRetryLimit {
+		if attempt > 0 {
+			time.Sleep(replyRetryInterval)
+		}
+
+		c.mu.Lock()
+		if c.err != nil {
+			err = c.err
+			c.mu.Unlock()
+			return err
+		}
+
+		err = c.sendReply(r)
+		c.mu.Unlock()
+
+		if !errors.Is(err, ErrQueueFull) {
+			return err
+		}
+	}
+	return err
+}
+
+// incomingCallTask is one decoded callback handed to the dispatcher.
+type incomingCallTask struct {
+	obj  ExportedObject
+	call *IncomingCall
 }
 
 // NewConn starts serving an established connection. Call Handshake before Call.
-func NewConn(nc net.Conn, reg *Registry) *Conn {
+func NewConn(nc net.Conn, reg *Registry) *Conn { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
 	c := &Conn{
-		nc:      nc,
-		w:       newWriter(),
-		pending: make(map[string]*Request),
-		waiters: make(map[string]chan *incomingReply),
-		expired: make(map[string]time.Time),
-		rd:      newReader(reg),
-		done:    make(chan struct{}),
+		nc:       nc,
+		w:        newWriter(),
+		pending:  make(map[string]*Request),
+		waiters:  make(map[string]chan *incomingReply),
+		expired:  make(map[string]time.Time),
+		rd:       newReader(reg),
+		done:     make(chan struct{}),
+		exported: make(map[string]ExportedObject),
+		inbound:  make(chan *incomingCallTask, maxInboundQueueLen),
 	}
 
 	c.outCond = sync.NewCond(&c.mu)
 	go c.readLoop()
 	go c.writeLoop()
+	go c.dispatchLoop()
 	return c
+}
+
+// Export registers obj for peer callbacks and returns its OID. The object is
+// visible only on this Conn; the OID uses a dedicated namespace so it cannot
+// collide with runtime-generated OIDs (SPEC M6a §5.2).
+func (c *Conn) Export(obj ExportedObject) (string, error) {
+	if obj == nil {
+		return "", errors.New("urp: export nil object")
+	}
+
+	oid, err := newExportedOID()
+	if err != nil {
+		return "", err
+	}
+
+	c.mu.Lock()
+	if c.err != nil {
+		err = c.err
+	} else {
+		c.exported[oid] = obj
+	}
+	c.mu.Unlock()
+
+	if err != nil {
+		return "", err
+	}
+	return oid, nil
+}
+
+// Unexport removes a previously exported object. It is idempotent and must be
+// called when a task ends so in-flight callbacks cannot reach a stale object
+// after reconnect (SPEC M6a §5.3, R7).
+func (c *Conn) Unexport(oid string) {
+	c.mu.Lock()
+	delete(c.exported, oid)
+	c.mu.Unlock()
 }
 
 // Dial connects to a LibreOffice acceptor and completes protocol negotiation.
@@ -228,6 +353,15 @@ func (c *Conn) Close() error {
 	clear(c.pending)
 	clear(c.expired)
 	clear(c.waiters)
+	clear(c.exported)
+
+	// writeLoop exits on c.err without draining the queue, so return any
+	// frames still queued here instead of stranding their buffers.
+	for _, msg := range c.queue {
+		releaseFrame(msg)
+	}
+
+	c.queue = nil
 
 	c.outCond.Broadcast()
 	c.mu.Unlock()
@@ -280,11 +414,14 @@ func (c *Conn) writeLoop() {
 			return
 		}
 
-		body := c.queue[0]
+		msg := c.queue[0]
 		c.queue = c.queue[1:]
 		c.mu.Unlock()
 
-		if _, err := c.nc.Write(body); err != nil {
+		_, err := c.nc.Write(msg.data)
+		releaseFrame(msg)
+
+		if err != nil {
 			c.mu.Lock()
 			if c.err == nil {
 				c.err = fmt.Errorf("urp: write message: %w", err)
@@ -373,18 +510,125 @@ func (c *Conn) deliver(r *incomingReply) {
 	ch <- r
 }
 
-// serve answers the peer's own requests. The Go client exports no UNO object,
-// so only protocol negotiation is meaningful; release is accepted and ignored
-// (reader.cxx:321-322).
+// serve answers the peer's own requests. Protocol negotiation is handled
+// inline (it is part of the handshake state machine). Calls to exported
+// objects are decoded by readRequestArgs and enqueued for the dispatcher: serve
+// runs under c.mu, so it must never execute a strategy inline (SPEC R1). A full
+// inbound queue drops the task rather than block the read loop; the peer's
+// MUSTREPLY then times out at the connection level instead of deadlocking us.
 func (c *Conn) serve(req *incomingRequest) error {
 	if req.OID == ProtocolPropertiesOID && req.Iface.Name == TypeXProtocolProps.Name {
 		return c.hs.handleRequest(c, req)
 	}
 
+	obj, ok := c.exported[req.OID]
+	if !ok {
+		if req.FunctionID == FuncRelease {
+			// reader.cxx:321-322 — release of an unknown object is silently
+			// ignored, matching the pre-M6 behavior.
+			return nil
+		}
+		return fmt.Errorf("urp: no exported object for OID %q", req.OID)
+	}
+
+	// FuncRelease drops a peer reference; URP release is one-way with no reply
+	// and carries no arguments. Do not enqueue it as a business call.
 	if req.FunctionID == FuncRelease {
 		return nil
 	}
-	return fmt.Errorf("urp: no exported object for OID %q", req.OID)
+
+	// FuncQueryInterface is XInterface plumbing, not a business call. Answer
+	// inline: UNO requires an any carrying this object's reference typed as the
+	// requested interface. It is pure encoding under c.mu, never a strategy, so
+	// it cannot deadlock (SPEC §1.3 勘误: serve must implement queryInterface).
+	if req.FunctionID == FuncQueryInterface {
+		var want *Type
+		if len(req.Args) > 0 {
+			want, _ = req.Args[0].(*Type)
+		}
+
+		if want == nil {
+			want = req.Iface
+		}
+
+		// An object that declares which interfaces it supports answers void
+		// for the rest. Claiming every interface would let LO invoke a method
+		// we cannot decode, which tears down the bridge (SPEC §5.2).
+		if ie, ok := obj.(InterfaceExporter); ok && !ie.SupportsInterface(want) {
+			return c.sendReply(&Reply{TID: req.TID, Method: MethodQueryInterface, Return: Any{Type: TypeVoid}})
+		}
+
+		ret := Any{Type: want, Value: Interface{OID: req.OID, Type: want}}
+		return c.sendReply(&Reply{TID: req.TID, Method: MethodQueryInterface, Return: ret})
+	}
+
+	call := &IncomingCall{
+		TID:        req.TID,
+		OID:        req.OID,
+		Iface:      req.Iface,
+		Method:     req.Method,
+		FunctionID: req.FunctionID,
+		Args:       req.Args,
+		ReceivedAt: time.Now(),
+	}
+
+	task := &incomingCallTask{obj: obj, call: call}
+	select {
+	case c.inbound <- task:
+		return nil
+	default:
+		// Queue full: never block the read loop. The event is observable via
+		// Conn.InboundDropped(); try a void reply so a MUSTREPLY peer does not
+		// hang to the connection timeout (SPEC §5.4). serve() holds c.mu here,
+		// as sendReply requires; a full outbound queue degrades to no reply.
+		c.inboundDropped.Add(1)
+
+		if req.Method != nil {
+			// A degraded reply must be encoded with a void return type: using
+			// the real method fails for non-void returns, so nothing is queued
+			// and a MUSTREPLY peer hangs to the connection timeout.
+			voidMethod := *req.Method
+			voidMethod.Return = TypeVoid
+
+			voidMethod.Out = nil
+			if err := c.sendReply(&Reply{TID: req.TID, Method: &voidMethod}); err != nil {
+				c.replyFailed.Add(1)
+			}
+		}
+		return nil
+	}
+}
+
+// dispatchLoop executes exported-object strategies off the read loop. Handle
+// runs without c.mu so a slow or blocking strategy cannot stall message
+// decoding; the reply is written back under c.mu, which sendReply requires.
+func (c *Conn) dispatchLoop() {
+	for {
+		select {
+		case task := <-c.inbound:
+			c.dispatch(task)
+		case <-c.done:
+			return
+		}
+	}
+}
+
+func (c *Conn) dispatch(task *incomingCallTask) {
+	reply, err := task.obj.Handle(task.call)
+	if err != nil || reply == nil {
+		return
+	}
+
+	// Override identity fields from the decoded request so an implementation
+	// cannot misaddress its reply. export.go documents both TID and Method.
+	reply.TID = task.call.TID
+	reply.Method = task.call.Method
+
+	if err := c.sendReplyWithRetry(reply); err != nil {
+		// Best effort: surface the failure (ErrQueueFull / ErrClosed) so a
+		// MUSTREPLY drop is observable instead of silent.
+		c.replyFailed.Add(1)
+	}
 }
 
 func (c *Conn) sendRequest(req *Request) error {

@@ -100,24 +100,49 @@ func (c *Converter) resolveWhitelisted(path string) (string, error) {
 }
 
 // checkSourcePath validates a path-mode input before any URP call (FR-03 /
-// FR-12): it must exist, be a regular file and fit the optional size cap.
-func (c *Converter) checkSourcePath(path string) error {
+// FR-12): it must exist, be a regular file and fit the optional size cap. It
+// returns the os.FileInfo captured by the stat so the caller can pin the
+// source's inode identity for the pre-load re-check (B2 read-side TOCTOU).
+func (c *Converter) checkSourcePath(path string) (os.FileInfo, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%w: source %q does not exist", ErrInvalidRequest, path)
+			return nil, fmt.Errorf("%w: source %q does not exist", ErrInvalidRequest, path)
 		}
-		return fmt.Errorf("converter: stat source %q: %w", path, err)
+		return nil, fmt.Errorf("converter: stat source %q: %w", path, err)
 	}
 
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%w: source %q is not a regular file", ErrInvalidRequest, path)
+		return nil, fmt.Errorf("%w: source %q is not a regular file", ErrInvalidRequest, path)
 	}
 
 	if c.opts.Limits.MaxInputSize > 0 && info.Size() > c.opts.Limits.MaxInputSize {
-		return fmt.Errorf("%w: input exceeds %d bytes", ErrInvalidRequest, c.opts.Limits.MaxInputSize)
+		return nil, fmt.Errorf("%w: input exceeds %d bytes", ErrInvalidRequest, c.opts.Limits.MaxInputSize)
 	}
-	return nil
+	return info, nil
+}
+
+// sameFileOrPath reports whether two canonical (realPath-resolved) paths refer
+// to the same file. When both exist it uses os.SameFile, catching hard links and
+// symlinks to one inode; when dst does not exist yet it compares the canonical
+// locations, so a destination about to be created at the source's path is still
+// rejected. src must exist (checkSourcePath has already validated it).
+func sameFileOrPath(src, dst string) (bool, error) {
+	si, err := os.Stat(src)
+	if err != nil {
+		return false, fmt.Errorf("converter: stat source %q: %w", src, err)
+	}
+
+	di, err := os.Stat(dst)
+	if err == nil {
+		return os.SameFile(si, di), nil
+	}
+
+	if !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("converter: stat destination %q: %w", dst, err)
+	}
+
+	return src == dst, nil
 }
 
 // baseName / dirName split a path the way exportTemp needs them.

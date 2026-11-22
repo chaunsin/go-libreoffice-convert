@@ -144,7 +144,9 @@ func WithLogger(log *slog.Logger) Option {
 }
 
 // WithDial replaces the session factory. Production code uses the default
-// (*UnoSession over a real URP dial); tests substitute scripted sessions.
+// (*UnoSession over a real URP dial); tests substitute scripted sessions. Pool
+// startup dials every endpoint concurrently, so a custom factory must be safe
+// for concurrent calls.
 func WithDial(dial func(ctx context.Context, endpoint string, log *slog.Logger) (Session, error)) Option {
 	return func(c *Config) { c.Dial = dial }
 }

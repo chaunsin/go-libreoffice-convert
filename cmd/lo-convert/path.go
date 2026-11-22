@@ -68,3 +68,62 @@ func expandPathWithHome(path string, userHomeDir func() (string, error)) (string
 	// expanding other user accounts is strictly prohibited.
 	return "", fmt.Errorf("%w: %q (use ./%s for a relative path)", ErrUserExpansionForbidden, path, path)
 }
+
+// sameFile reports whether src and dst refer to the same file (or would once dst
+// is created), so the CLI can reject a self-overwriting conversion before
+// starting LibreOffice. The engine enforces the same rule authoritatively; this
+// is the fail-fast UX guard. Existing files are compared with os.SameFile (hard
+// links and symlinks to one inode); a not-yet-existing dst is compared by its
+// canonical location.
+func sameFile(src, dst string) bool {
+	// Canonical-location equality catches identical paths and symlinked
+	// directories even when the files do not exist yet.
+	if resolveLocation(src) == resolveLocation(dst) {
+		return true
+	}
+
+	// os.SameFile catches hard links and symlinks to one inode when both exist.
+	si, err := os.Stat(src)
+	if err != nil {
+		return false
+	}
+
+	di, err := os.Stat(dst)
+	if err != nil {
+		return false
+	}
+
+	return os.SameFile(si, di)
+}
+
+// resolveLocation resolves the symlinks of a path's deepest existing ancestor so
+// a missing path still compares by the canonical directory it would land in.
+func resolveLocation(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return filepath.Clean(path)
+	}
+
+	dir := abs
+	suffix := ""
+
+	for {
+		if _, statErr := os.Stat(dir); statErr == nil {
+			break
+		}
+
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+
+		suffix = filepath.Join(filepath.Base(dir), suffix)
+		dir = parent
+	}
+
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return abs
+	}
+	return filepath.Join(resolved, suffix)
+}

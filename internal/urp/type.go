@@ -103,19 +103,61 @@ const (
 // requires its description; unknown names are an error rather than a guess
 // (PRD H8: never invent fields the runtime has not confirmed).
 type Registry struct {
-	types map[string]*Type
+	types   map[string]*Type
+	methods map[methodKey]*Method
+}
+
+// methodKey identifies an incoming method by its interface and FunctionID.
+// FunctionIDs are only unique within one interface (they follow IDL member
+// order from XInterface), so the interface name is part of the key.
+type methodKey struct {
+	iface      string
+	functionID uint16
 }
 
 // NewRegistry returns a registry preloaded with the built-in types and the
 // types the URP handshake itself needs.
 func NewRegistry() *Registry {
-	r := &Registry{types: make(map[string]*Type)}
+	r := &Registry{
+		types:   make(map[string]*Type),
+		methods: make(map[methodKey]*Method),
+	}
 	maps.Copy(r.types, simpleTypesByName)
 
 	for _, t := range protocolTypes() {
 		r.Register(t)
 	}
+
+	// Incoming-call decoding resolves business methods through this table.
+	// XInterface special functions (queryInterface/release) and the protocol
+	// property OID are handled by FunctionID in readRequestArgs, so they need
+	// no entry here. Registration must finish before NewConn: the read loop's
+	// Lookup is lock-free.
 	return r
+}
+
+// RegisterMethod adds a method description for one interface. Like Register,
+// it is safe only before the Registry is handed to NewConn: Lookup is called
+// from the read loop without a lock and must not race with registration.
+func (r *Registry) RegisterMethod(iface *Type, m *Method) {
+	if r == nil || iface == nil || m == nil || iface.Name == "" {
+		return
+	}
+
+	r.methods[methodKey{iface: iface.Name, functionID: m.FunctionID}] = m
+}
+
+// LookupMethod resolves the method of an incoming call. It returns ok=false
+// for unknown methods so the caller can reject the call instead of guessing
+// an argument layout (PRD H8: never invent fields the runtime has not
+// confirmed).
+func (r *Registry) LookupMethod(ifaceName string, functionID uint16) (*Method, bool) {
+	if r == nil {
+		return nil, false
+	}
+
+	m, ok := r.methods[methodKey{iface: ifaceName, functionID: functionID}]
+	return m, ok
 }
 
 // Register adds t and, recursively, its base, component and member types.

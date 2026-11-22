@@ -61,14 +61,29 @@ func TestClassifyFullTable(t *testing.T) {
 			chainedError{sentinel: errEncryptedEvidence, cause: uno.ErrLoadAborted},
 			CodeEncryptedDocument,
 		},
+		// R2 layer 2 (SPEC §5.1(3)): even if a higher layer attached evidence,
+		// a network fault stays a connection failure.
+		{
+			"net error with evidence",
+			chainedError{sentinel: errEncryptedEvidence, cause: fmt.Errorf("urp: read: %w", netErr)},
+			CodeConnection,
+		},
+		{
+			"eof with evidence",
+			chainedError{sentinel: errEncryptedEvidence, cause: io.EOF},
+			CodeConnection,
+		},
 		// Converter-local sentinels attached by stage code decide the
 		// category even when a typed os error sits underneath.
 		{"local invalid request", fmt.Errorf("converter: source %q: %w", "x", ErrInvalidRequest), CodeInvalidRequest},
 		{"local output invalid", fmt.Errorf("converter: export: %w", ErrOutputInvalid), CodeOutputInvalid},
 		{"local io", fmt.Errorf("converter: staged input: %w", ErrIO), CodeIO},
-		{"urp decode", errors.New("urp: exception reply carries int, want any"), CodeProtocol},
-		{"uno shape", errors.New("uno: getComponents returned int, want an interface"), CodeProtocol},
+		{"urp decode", urp.MarkProtocol(errors.New("urp: exception reply carries int, want any")), CodeProtocol},
+		{"uno shape", urp.MarkProtocol(errors.New("uno: getComponents returned int, want an interface")), CodeProtocol},
 		{"unknown remote", remote("com.sun.star.uno.RuntimeException"), CodeProtocol},
+		// Classification is type-based: the message prefix alone must not
+		// turn an unmarked error into a protocol failure.
+		{"unmarked urp prefix", errors.New("urp: not a typed protocol error"), CodeInternal},
 		{"unknown", errors.New("mysterious"), CodeInternal},
 	}
 
@@ -129,6 +144,7 @@ func TestErrorSentinelsOnePerCode(t *testing.T) {
 		CodeOutputInvalid:     ErrOutputInvalid,
 		CodeIO:                ErrIO,
 		CodeEncryptedDocument: ErrEncryptedDocument,
+		CodeWrongPassword:     ErrWrongPassword,
 		CodeCleanupFailed:     ErrCleanupFailed,
 		CodeQueueFull:         ErrQueueFull,
 		// INTERNAL is the log-only fallback category with no sentinel (A13).

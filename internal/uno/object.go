@@ -35,7 +35,11 @@ func (o *Object) Interface() *urp.Type { return o.iface }
 
 // Call invokes a method on the object.
 func (o *Object) Call(ctx context.Context, m *urp.Method, args ...any) (any, []any, error) {
-	return o.session.conn.Call(ctx, o.oid, o.iface, m, args)
+	ret, out, err := o.session.conn.Call(ctx, o.oid, o.iface, m, args)
+	if err != nil {
+		return nil, nil, urp.MarkProtocol(err)
+	}
+	return ret, out, nil
 }
 
 // QueryInterface asks the object for another interface. A void any means the
@@ -48,7 +52,7 @@ func (o *Object) QueryInterface(ctx context.Context, iface *urp.Type) (*Object, 
 
 	ref, err := interfaceResult(ret, iface)
 	if err != nil {
-		return nil, err
+		return nil, urp.MarkProtocol(err)
 	}
 	return o.session.track(&Object{session: o.session, oid: ref.OID, iface: iface}), nil
 }

@@ -49,6 +49,38 @@ func TestFunctionIDs(t *testing.T) {
 	}
 }
 
+// TestInteractionRequestTypesRegistered guards the first-crop degrade path:
+// a getRequest() any carrying one of these types must decode, otherwise the
+// unregistered type fails readMessage and tears down the bridge (SPEC §3.2).
+func TestInteractionRequestTypesRegistered(t *testing.T) {
+	reg := NewRegistry()
+
+	wantMembers := map[string]int{
+		ErrorCodeRequest.Name:                 3, // Message, Context, ErrCode
+		ErrorCodeRequest2.Name:                6, // + Arg1, Arg2, DialogMask
+		DocumentMacroConfirmationRequest.Name: 7, // + URL, Storage, Version, Signature seq
+		InteractiveIOException.Name:           4, // + Code
+		InteractiveAugmentedIOException.Name:  5, // + Arguments
+	}
+	for _, typ := range requestExceptionTypes {
+		got, err := reg.Lookup(typ.Name)
+		if err != nil || got != typ {
+			t.Errorf("Lookup(%s) = %v, %v", typ.Name, got, err)
+			continue
+		}
+
+		if n := len(typ.MemberTypes()); n != wantMembers[typ.Name] {
+			t.Errorf("%s: %d members, want %d", typ.Name, n, wantMembers[typ.Name])
+		}
+	}
+
+	for _, typ := range []*urp.Type{XStorage, XCertificate, XGraphic, DocumentSignatureInformation, IOErrorCode} {
+		if _, err := reg.Lookup(typ.Name); err != nil {
+			t.Errorf("dependency %s not registered: %v", typ.Name, err)
+		}
+	}
+}
+
 func TestRegistryResolvesEveryMethodType(t *testing.T) {
 	reg := NewRegistry()
 	methods := []*urp.Method{
@@ -183,5 +215,23 @@ func TestExceptionInheritance(t *testing.T) {
 
 	if InteractionClassification.Values[0] != 0 || PasswordRequestMode.Values[2] != 2 {
 		t.Fatal("password request enum values disagree with the IDL")
+	}
+
+	// IOErrorCode must cover the full IDL range (ABORT=0 .. WRONG_VERSION=35).
+	// A truncated table makes decode.go reject legal I/O interaction Codes and
+	// drop the bridge; here we lock down the boundary and the tail constants.
+	if got := len(IOErrorCode.Values); got != 36 {
+		t.Fatalf("IOErrorCode has %d values, want 36", got)
+	}
+
+	for i, want := range IOErrorCode.Values {
+		if want != int32(i) {
+			t.Fatalf("IOErrorCode.Values[%d] = %d, want %d", i, want, i)
+		}
+	}
+
+	if IOErrorCode.Values[32] != 32 || IOErrorCode.Values[33] != 33 ||
+		IOErrorCode.Values[34] != 34 || IOErrorCode.Values[35] != 35 {
+		t.Fatalf("IOErrorCode tail = %v, want WRITE_PROTECTED=33, WRONG_FORMAT=34, WRONG_VERSION=35", IOErrorCode.Values[32:])
 	}
 }

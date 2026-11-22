@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net"
 	"testing"
+
+	"github.com/chaunsin/go-libreoffice-convert/transport"
 )
 
 // failingTransport stands in for a tunnel that cannot reach the remote UNO
@@ -64,6 +66,47 @@ func TestClosedConverter(t *testing.T) {
 
 	if _, err := c.Capabilities(ctx); !isCode(err, ErrClosed) {
 		t.Fatalf("Capabilities after Close = %v, want SDK_CLOSED", err)
+	}
+}
+
+// contextTransport fails with the caller's context error, standing in for a
+// dial that was canceled during startup.
+type contextTransport struct{}
+
+func (contextTransport) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+	return nil, ctx.Err()
+}
+
+func TestNewWithContextCanceled(t *testing.T) {
+	cfg := Config{
+		Mode: ModeRemote,
+		Remote: RemoteConfig{
+			Endpoints: []Endpoint{{ID: "w1", Address: "127.0.0.1:1"}},
+			Transport: contextTransport{},
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := NewWithContext(ctx, WithConfig(cfg))
+	if !isCode(err, ErrCanceled) {
+		t.Fatalf("NewWithContext error = %v, want CONVERSION_CANCELED", err)
+	}
+}
+
+func TestNewStartupTransportErrorKeepsCode(t *testing.T) {
+	cfg := Config{
+		Mode: ModeRemote,
+		Remote: RemoteConfig{
+			Endpoints: []Endpoint{{ID: "w1", Address: "127.0.0.1:1"}},
+			Transport: failingTransport{err: transport.ErrSSHHostKey},
+		},
+	}
+
+	_, err := NewWithContext(context.Background(), WithConfig(cfg))
+	if !isCode(err, ErrSSHHostKey) {
+		t.Fatalf("NewWithContext error = %v, want SSH_HOST_KEY_INVALID", err)
 	}
 }
 

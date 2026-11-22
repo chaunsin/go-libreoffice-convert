@@ -148,3 +148,62 @@ func TestConverterMetricsSnapshot(t *testing.T) {
 		t.Fatalf("Metrics() = %+v", snap)
 	}
 }
+
+func TestMetricsExportDuration(t *testing.T) {
+	m := metricsCounters{}
+
+	m.exported(100 * time.Millisecond)
+	m.exported(300 * time.Millisecond)
+	m.exported(200 * time.Millisecond)
+
+	snap := m.snapshot(newTempSpace(t.TempDir(), 1<<20))
+
+	if snap.ExportCount != 3 {
+		t.Fatalf("ExportCount = %d, want 3", snap.ExportCount)
+	}
+
+	if snap.ExportTotalNs != uint64(600*time.Millisecond) {
+		t.Fatalf("ExportTotalNs = %d, want %d", snap.ExportTotalNs, uint64(600*time.Millisecond))
+	}
+
+	if snap.ExportMaxNs != uint64(300*time.Millisecond) {
+		t.Fatalf("ExportMaxNs = %d, want %d", snap.ExportMaxNs, uint64(300*time.Millisecond))
+	}
+}
+
+func TestConverterMetricsWorkerDimensions(t *testing.T) {
+	c := newPoolConverter(t, &scriptedSession{caps: scriptedCaps()})
+	c.temp = newTempSpace(t.TempDir(), 1<<20)
+
+	c.queue = make(chan struct{}, 4)
+	c.queue <- struct{}{}
+
+	c.m.taskStart()
+	c.m.taskStart()
+
+	m := c.Metrics()
+
+	if m.QueueDepth != 1 || m.ActiveTasks != 2 {
+		t.Fatalf("admission = (%d, %d), want (1, 2)", m.QueueDepth, m.ActiveTasks)
+	}
+
+	c.m.taskDone(Result{})
+	c.m.taskDone(Result{})
+
+	if got := c.Metrics().ActiveTasks; got != 0 {
+		t.Fatalf("ActiveTasks = %d after completion, want 0", got)
+	}
+
+	if m.WorkersIdle != 1 {
+		t.Fatalf("WorkersIdle = %d, want 1", m.WorkersIdle)
+	}
+
+	if len(m.Workers) != 1 {
+		t.Fatalf("Workers len = %d, want 1", len(m.Workers))
+	}
+
+	w := m.Workers[0]
+	if w.Endpoint != "127.0.0.1:2002" || w.State != "idle" || w.ConnectedAt.IsZero() {
+		t.Fatalf("worker = %+v, want the scripted idle endpoint", w)
+	}
+}

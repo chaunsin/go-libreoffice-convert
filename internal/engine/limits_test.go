@@ -124,24 +124,30 @@ func TestCheckSourcePath(t *testing.T) {
 	}
 
 	c := &Converter{opts: defaultOptions()}
-	if err := c.checkSourcePath(file); err != nil {
+
+	info, err := c.checkSourcePath(file)
+	if err != nil {
 		t.Fatalf("regular file rejected: %v", err)
 	}
 
-	if err := c.checkSourcePath(filepath.Join(dir, "gone.docx")); err == nil {
+	if info == nil || info.Size() != 5 {
+		t.Fatalf("checkSourcePath info = %v, want a regular 5-byte file stat", info)
+	}
+
+	if _, err := c.checkSourcePath(filepath.Join(dir, "gone.docx")); err == nil {
 		t.Fatal("missing source accepted")
 	}
 
-	if err := c.checkSourcePath(dir); err == nil {
+	if _, err := c.checkSourcePath(dir); err == nil {
 		t.Fatal("directory accepted as source")
 	}
 
 	c.opts.Limits.MaxInputSize = 4
-	if err := c.checkSourcePath(file); err == nil {
+	if _, err := c.checkSourcePath(file); err == nil {
 		t.Fatal("oversized input accepted")
 	}
 
-	if err := c.checkSourcePath(file); !errors.Is(err, ErrInvalidRequest) {
+	if _, err := c.checkSourcePath(file); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("size rejection classified as %v, want ErrInvalidRequest chain", err)
 	}
 }
@@ -513,7 +519,7 @@ func TestExportDestinationTOCTOU(t *testing.T) {
 		t.Fatalf("re-symlink: %v", err)
 	}
 
-	err = c.finalizeOutput(context.Background(), tmp, dest, nil)
+	err = c.finalizeOutput(context.Background(), tmp, dest, nil, true)
 	if !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("swapped destination err = %v, want ErrInvalidRequest", err)
 	}
@@ -547,5 +553,167 @@ func TestResolveWhitelistedOffStillResolves(t *testing.T) {
 
 	if got != filepath.Join(resolvedDir, "out.pdf") {
 		t.Fatalf("resolved = %q, want %q", got, filepath.Join(resolvedDir, "out.pdf"))
+	}
+}
+
+func TestSameFileOrPath(t *testing.T) {
+	dir := t.TempDir()
+
+	src := filepath.Join(dir, "src.docx")
+	if err := os.WriteFile(src, []byte("data"), 0o600); err != nil {
+		t.Fatalf("write src: %v", err)
+	}
+
+	t.Run("identical path", func(t *testing.T) {
+		same, err := sameFileOrPath(src, src)
+		if err != nil || !same {
+			t.Fatalf("sameFileOrPath(identical) = (%v, %v), want (true, nil)", same, err)
+		}
+	})
+
+	t.Run("hard link", func(t *testing.T) {
+		hard := filepath.Join(dir, "hard.pdf")
+		if err := os.Link(src, hard); err != nil {
+			t.Fatalf("link: %v", err)
+		}
+
+		same, err := sameFileOrPath(src, hard)
+		if err != nil || !same {
+			t.Fatalf("sameFileOrPath(hard link) = (%v, %v), want (true, nil)", same, err)
+		}
+	})
+
+	t.Run("distinct missing destination", func(t *testing.T) {
+		same, err := sameFileOrPath(src, filepath.Join(dir, "dst.pdf"))
+		if err != nil || same {
+			t.Fatalf("sameFileOrPath(distinct) = (%v, %v), want (false, nil)", same, err)
+		}
+	})
+
+	t.Run("missing source errors", func(t *testing.T) {
+		if _, err := sameFileOrPath(filepath.Join(dir, "gone.docx"), src); err == nil {
+			t.Fatal("missing source accepted")
+		}
+	})
+}
+
+// TestValidateRequestSelfOverwrite verifies the P0 data-loss guard: a path-mode
+// source and destination that resolve to one file (identical path, hard link,
+// symlink, or symlinked directory) are rejected before any export can replace
+// the source.
+func TestValidateRequestSelfOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	c := &Converter{opts: defaultOptions()}
+
+	src := filepath.Join(dir, "input.docx")
+	if err := os.WriteFile(src, []byte("hello"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	base := Request{Source: src, Format: "pdf", AutoDetectFilter: true}
+
+	t.Run("same path rejected", func(t *testing.T) {
+		req := base
+		req.Destination = src
+
+		if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("same path err = %v, want ErrInvalidRequest", err)
+		}
+	})
+
+	t.Run("hard link rejected", func(t *testing.T) {
+		hard := filepath.Join(dir, "hard.pdf")
+		if err := os.Link(src, hard); err != nil {
+			t.Fatalf("link: %v", err)
+		}
+
+		req := base
+		req.Destination = hard
+
+		if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("hard link err = %v, want ErrInvalidRequest", err)
+		}
+	})
+
+	t.Run("symlink rejected", func(t *testing.T) {
+		sym := filepath.Join(dir, "sym.pdf")
+		if err := os.Symlink(src, sym); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+
+		req := base
+		req.Destination = sym
+
+		if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("symlink err = %v, want ErrInvalidRequest", err)
+		}
+	})
+
+	t.Run("symlinked directory rejected", func(t *testing.T) {
+		alias := filepath.Join(dir, "alias")
+		if err := os.Symlink(dir, alias); err != nil {
+			t.Fatalf("symlink dir: %v", err)
+		}
+
+		req := base
+		req.Destination = filepath.Join(alias, "input.docx")
+
+		if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("symlinked dir err = %v, want ErrInvalidRequest", err)
+		}
+	})
+
+	t.Run("source symlink to destination rejected", func(t *testing.T) {
+		target := filepath.Join(dir, "real.pdf")
+		if err := os.WriteFile(target, []byte("x"), 0o600); err != nil {
+			t.Fatalf("write real: %v", err)
+		}
+
+		srcLink := filepath.Join(dir, "src-link.docx")
+		if err := os.Symlink(target, srcLink); err != nil {
+			t.Fatalf("symlink src: %v", err)
+		}
+
+		req := Request{Source: srcLink, Destination: target, Format: "pdf", AutoDetectFilter: true}
+		if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("source symlink err = %v, want ErrInvalidRequest", err)
+		}
+	})
+
+	t.Run("distinct destination accepted", func(t *testing.T) {
+		req := base
+		req.Destination = filepath.Join(dir, "output.pdf")
+
+		if err := c.validateRequest(req); err != nil {
+			t.Fatalf("distinct destination rejected: %v", err)
+		}
+	})
+}
+
+// TestValidateRequestOverwrite verifies the fail-fast half of A3: an existing
+// destination is rejected at validation when Overwrite is false, and accepted
+// when true.
+func TestValidateRequestOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	c := &Converter{opts: defaultOptions()}
+
+	src := filepath.Join(dir, "in.docx")
+	if err := os.WriteFile(src, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write src: %v", err)
+	}
+
+	dest := filepath.Join(dir, "out.pdf")
+	if err := os.WriteFile(dest, []byte("old"), 0o600); err != nil {
+		t.Fatalf("write dest: %v", err)
+	}
+
+	req := Request{Source: src, Destination: dest, Format: "pdf", AutoDetectFilter: true}
+	if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("existing dest with Overwrite=false err = %v, want ErrInvalidRequest", err)
+	}
+
+	req.Overwrite = true
+	if err := c.validateRequest(req); err != nil {
+		t.Fatalf("existing dest with Overwrite=true rejected: %v", err)
 	}
 }

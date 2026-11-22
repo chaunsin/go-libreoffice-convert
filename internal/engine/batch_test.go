@@ -149,6 +149,38 @@ func TestConvertBatchCancelMarksUndelivered(t *testing.T) {
 	}
 }
 
+// TestConvertBatchCallerDeadlineBoundsInFlight verifies B3: in-flight tasks are
+// detached from batch cancellation, but the caller's deadline still bounds them.
+// With no Request.Timeout or WorkerTimeout, a task whose work outlasts the caller
+// deadline must fail with DeadlineExceeded instead of running to completion.
+func TestConvertBatchCallerDeadlineBoundsInFlight(t *testing.T) {
+	script := &scriptedExec{delay: 300 * time.Millisecond}
+	c := fakeConverter(1, script.run)
+	c.opts.WorkerTimeout = 0 // isolate the caller deadline as the only budget
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+
+	results, err := c.ConvertBatch(ctx, reqs("only"))
+	if err != nil {
+		t.Fatalf("deadline must not surface a wholesale error: %v", err)
+	}
+
+	if elapsed := time.Since(start); elapsed >= 300*time.Millisecond {
+		t.Fatalf("batch ran %v; caller deadline did not bound the in-flight task", elapsed)
+	}
+
+	if len(results) != 1 {
+		t.Fatalf("len = %d", len(results))
+	}
+
+	if !errors.Is(results[0].Err, context.DeadlineExceeded) {
+		t.Fatalf("in-flight task err = %v, want context.DeadlineExceeded (caller deadline lost)", results[0].Err)
+	}
+}
+
 func TestConvertBatchOverallUnavailable(t *testing.T) {
 	script := &scriptedExec{failures: map[string]error{
 		"a": fmt.Errorf("%w: gone", ErrWorkerUnavailable),
@@ -377,6 +409,34 @@ func TestValidateRequest(t *testing.T) {
 	bad2 := Request{Source: "/etc/passwd", Destination: dir + "/out", Format: "pdf", AutoDetectFilter: true}
 	if err := c.validateRequest(bad2); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("outside whitelist err = %v", err)
+	}
+}
+
+// TestConvertBatchSkipsInvalidTaskContexts guards the process-killing panic
+// where a request rejected by the pre-loop was still dispatched with a nil
+// context. It must use the production executor; a scripted exec that ignores
+// its context would mask the bug.
+func TestConvertBatchSkipsInvalidTaskContexts(t *testing.T) {
+	c := newPoolConverter(t, &scriptedSession{caps: scriptedCaps()})
+	c.temp = newTempSpace(t.TempDir(), 1<<20)
+	c.exec = c.runAdmitted
+
+	results, err := c.ConvertBatch(context.Background(), []Request{
+		{Source: "expired-a", Timeout: time.Nanosecond},
+		{Source: "expired-b", Timeout: time.Nanosecond},
+	})
+	if err != nil {
+		t.Fatalf("ConvertBatch: %v", err)
+	}
+
+	if len(results) != 2 {
+		t.Fatalf("results len = %d, want 2", len(results))
+	}
+
+	for i, res := range results {
+		if res.Err == nil {
+			t.Fatalf("result %d: got success, want a per-item deadline failure", i)
+		}
 	}
 }
 

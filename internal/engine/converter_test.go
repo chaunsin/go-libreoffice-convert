@@ -6,8 +6,11 @@ package engine
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/worker"
 )
 
 func TestCheckOpenAndClosed(t *testing.T) {
@@ -251,4 +254,53 @@ func TestConverterConvertClosed(t *testing.T) {
 	if res.Status != StatusFailed {
 		t.Fatalf("res.Status = %s, want failed", res.Status)
 	}
+}
+
+// TestNewWithContextCancelsStartup verifies A1: a caller-supplied context bounds
+// and cancels startup. With a dial that blocks until ctx.Done, an already
+// canceled context and a short deadline both abort NewWithContext promptly
+// instead of hanging on the default DialTimeout.
+func TestNewWithContextCancelsStartup(t *testing.T) {
+	dial := func(ctx context.Context, _ string, _ *slog.Logger) (worker.Session, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	opts := []Option{
+		WithEndpoints([]string{"127.0.0.1:2002"}),
+		WithPoolDial(dial),
+		WithLogger(slog.New(slog.DiscardHandler)),
+	}
+
+	t.Run("already canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		start := time.Now()
+
+		_, err := NewWithContext(ctx, opts...)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("NewWithContext err = %v, want context.Canceled", err)
+		}
+
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("startup took %v despite a canceled context", elapsed)
+		}
+	})
+
+	t.Run("deadline bounds startup", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer cancel()
+
+		start := time.Now()
+
+		_, err := NewWithContext(ctx, opts...)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("NewWithContext err = %v, want context.DeadlineExceeded", err)
+		}
+
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("startup took %v despite a 40ms caller deadline", elapsed)
+		}
+	})
 }

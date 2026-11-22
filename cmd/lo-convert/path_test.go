@@ -172,6 +172,57 @@ func TestExpandPathRealHome(t *testing.T) {
 	}
 }
 
+func TestSameFile(t *testing.T) {
+	dir := t.TempDir()
+
+	src := filepath.Join(dir, "src.docx")
+	if err := os.WriteFile(src, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write src: %v", err)
+	}
+
+	if !sameFile(src, src) {
+		t.Error("identical path not detected")
+	}
+
+	if sameFile(src, filepath.Join(dir, "dst.pdf")) {
+		t.Error("distinct files detected as same")
+	}
+
+	hard := filepath.Join(dir, "hard.pdf")
+	if err := os.Link(src, hard); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+
+	if !sameFile(src, hard) {
+		t.Error("hard link not detected")
+	}
+
+	sym := filepath.Join(dir, "sym.pdf")
+	if err := os.Symlink(src, sym); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	if !sameFile(src, sym) {
+		t.Error("symlink not detected")
+	}
+
+	// A missing source with an identical destination string (batch filter-only).
+	missing := filepath.Join(dir, "rawdata")
+	if !sameFile(missing, missing) {
+		t.Error("identical missing path not detected")
+	}
+
+	// A symlinked directory with a missing leaf resolves to the same location.
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatalf("symlink dir: %v", err)
+	}
+
+	if !sameFile(missing, filepath.Join(alias, "rawdata")) {
+		t.Error("symlinked directory not detected for missing leaf")
+	}
+}
+
 func makeMockHome(home string, err error) func() (string, error) {
 	return func() (string, error) {
 		return home, err

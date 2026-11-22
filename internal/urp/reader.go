@@ -13,6 +13,7 @@ type incomingRequest struct {
 	TID              string
 	OID              string
 	Iface            *Type
+	Method           *Method // resolved from (Iface, FunctionID) during arg decode
 	FunctionID       uint16
 	ForceSynchronous bool
 	Args             []any
@@ -172,37 +173,57 @@ func (r *reader) readRequest(flags uint8, currentContextOn bool) (*incomingReque
 	return req, nil
 }
 
-// readRequestArgs decodes the in arguments of an incoming request.
+// readRequestArgs decodes the in arguments of an incoming request by looking
+// up its (interface, FunctionID) in the method registry. This replaces the
+// original three-case special-casing: a client-exported UNO object can receive
+// arbitrary registered methods, and an unregistered method is a protocol error
+// rather than a guess about an argument layout (PRD H8 / SPEC M6a W2).
 //
-// The Go client exports no UNO service object, so the only requests it can
-// legitimately receive are the protocol property negotiation and the XInterface
-// special functions. Anything else is a protocol error rather than a guess
-// about an interface we have no description for.
+// The protocol-property OID keeps its own dispatch because those function IDs
+// are shared across interfaces; XInterface's special functions are registered
+// under com.sun.star.uno.XInterface and resolved through the same table.
 func (r *reader) readRequestArgs(req *incomingRequest) ([]any, error) {
-	var types []*Type
-
-	switch {
-	case req.OID == ProtocolPropertiesOID && req.Iface.Name == TypeXProtocolProps.Name:
-		switch req.FunctionID {
-		case FuncRequestChange:
-			types = MethodRequestChange.In
-		case FuncCommitChange:
-			types = MethodCommitChange.In
-		default:
-			return nil, fmt.Errorf("urp: unknown protocol property function ID %d", req.FunctionID)
-		}
-	case req.FunctionID == FuncQueryInterface:
-		types = MethodQueryInterface.In
-	case req.FunctionID == FuncRelease:
-		types = nil
-	case req.FunctionID == funcReserved:
+	if req.FunctionID == funcReserved {
 		return nil, errors.New("urp: reserved function ID 1 received")
-	default:
-		return nil, fmt.Errorf("urp: unexpected incoming call %s on OID %q (function ID %d)", req.Iface.Name, req.OID, req.FunctionID)
 	}
 
-	args := make([]any, 0, len(types))
-	for _, t := range types {
+	var m *Method
+
+	switch req.FunctionID {
+	case FuncQueryInterface:
+		// XInterface special functions are global by FunctionID
+		// (specialfunctionids.hxx) and may arrive on any interface, not just
+		// com.sun.star.uno.XInterface.
+		m = MethodQueryInterface
+	case FuncRelease:
+		m = MethodRelease
+	default:
+		if req.OID == ProtocolPropertiesOID && req.Iface.Name == TypeXProtocolProps.Name {
+			switch req.FunctionID {
+			case FuncRequestChange:
+				m = MethodRequestChange
+			case FuncCommitChange:
+				m = MethodCommitChange
+			default:
+				return nil, fmt.Errorf("urp: unknown protocol property function ID %d", req.FunctionID)
+			}
+		} else {
+			var ok bool
+
+			m, ok = r.reg.LookupMethod(req.Iface.Name, req.FunctionID)
+			if !ok {
+				return nil, fmt.Errorf(
+					"urp: no method registered for %s function ID %d on OID %q",
+					req.Iface.Name, req.FunctionID, req.OID,
+				)
+			}
+		}
+	}
+
+	req.Method = m
+
+	args := make([]any, 0, len(m.In))
+	for _, t := range m.In {
 		v, err := r.dec.readValue(t)
 		if err != nil {
 			return nil, err

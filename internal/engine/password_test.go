@@ -85,7 +85,8 @@ func TestEncryptedEvidenceClassification(t *testing.T) {
 func TestReusableFailureTable(t *testing.T) {
 	reusable := []Code{
 		CodeInvalidRequest, CodeUnsupportedFormat, CodeFilterNotFound,
-		CodeAmbiguousFilter, CodeEncryptedDocument, CodeIO, CodeOutputInvalid,
+		CodeAmbiguousFilter, CodeEncryptedDocument, CodeWrongPassword,
+		CodeIO, CodeOutputInvalid,
 	}
 	draining := []Code{
 		CodeProtocol, CodeConnection, CodeTimeout, CodeCleanupFailed,

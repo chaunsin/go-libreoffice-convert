@@ -22,30 +22,197 @@ func TestSourcePath(t *testing.T) {
 
 	t.Run("staged file takes precedence", func(t *testing.T) {
 		sf := &stagedFile{path: "/tmp/staged.docx"}
-		req := Request{Source: "/other/source.docx"}
 
-		path, err := c.sourcePath(req, sf)
+		path, err := c.sourcePath(sf, nil)
 		if err != nil || path != "/tmp/staged.docx" {
 			t.Fatalf("sourcePath = (%q, %v), want (/tmp/staged.docx, nil)", path, err)
 		}
 	})
 
-	t.Run("source path fallback", func(t *testing.T) {
-		req := Request{Source: "/path/to/doc.docx"}
+	t.Run("regular file path passes unchanged", func(t *testing.T) {
+		dir := t.TempDir()
 
-		path, err := c.sourcePath(req, nil)
-		if err != nil || path != "/path/to/doc.docx" {
-			t.Fatalf("sourcePath = (%q, %v), want (/path/to/doc.docx, nil)", path, err)
+		src := filepath.Join(dir, "doc.docx")
+		if err := os.WriteFile(src, []byte("data"), 0o600); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+
+		resolved, err := c.resolveWhitelisted(src)
+		if err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+
+		info, err := c.checkSourcePath(resolved)
+		if err != nil {
+			t.Fatalf("check: %v", err)
+		}
+
+		ref := &sourceRef{path: resolved, info: info}
+
+		path, err := c.sourcePath(nil, ref)
+		if err != nil || path != resolved {
+			t.Fatalf("sourcePath = (%q, %v), want (%q, nil)", path, err, resolved)
+		}
+		// Re-checking an unchanged inode must keep succeeding.
+		if _, err := c.sourcePath(nil, ref); err != nil {
+			t.Fatalf("second sourcePath on unchanged file: %v", err)
 		}
 	})
 
 	t.Run("missing both returns error", func(t *testing.T) {
-		req := Request{}
-
-		_, err := c.sourcePath(req, nil)
+		_, err := c.sourcePath(nil, nil)
 		if !errors.Is(err, ErrInvalidRequest) {
 			t.Fatalf("sourcePath without source err = %v, want ErrInvalidRequest", err)
 		}
+	})
+}
+
+// TestSourceSwapRejected exercises B2: after a path is validated, a swap before
+// the load must be rejected — symlink to another file, inode replacement, a
+// non-regular replacement, and a symlink escaping the whitelist.
+func TestSourceSwapRejected(t *testing.T) {
+	newReq := func(src, dst string) Request {
+		return Request{Source: src, Destination: dst, Format: "pdf", AutoDetectFilter: true}
+	}
+	pin := func(t *testing.T, c *Converter, req Request) *sourceRef {
+		t.Helper()
+
+		ref, err := c.validateRequestWithSource(req)
+		if err != nil {
+			t.Fatalf("validateRequestWithSource: %v", err)
+		}
+		return ref
+	}
+	assertRejected := func(t *testing.T, err error, msg string) {
+		t.Helper()
+
+		if err == nil {
+			t.Fatalf("%s: swap was accepted", msg)
+		}
+
+		if !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("%s: err = %v, want ErrInvalidRequest chain", msg, err)
+		}
+
+		if !strings.Contains(err.Error(), msg) {
+			t.Fatalf("%s: err = %v, want message containing %q", msg, err, msg)
+		}
+	}
+
+	t.Run("symlink to another file", func(t *testing.T) {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "in.docx")
+		repl := filepath.Join(dir, "replacement.docx")
+
+		if err := os.WriteFile(src, []byte("validated"), 0o600); err != nil {
+			t.Fatalf("seed src: %v", err)
+		}
+
+		if err := os.WriteFile(repl, []byte("swapped in with different length"), 0o600); err != nil {
+			t.Fatalf("seed repl: %v", err)
+		}
+
+		c := &Converter{opts: defaultOptions()}
+		req := newReq(src, filepath.Join(dir, "out.pdf"))
+		ref := pin(t, c, req)
+
+		if err := os.Remove(src); err != nil {
+			t.Fatalf("remove src: %v", err)
+		}
+
+		if err := os.Symlink(repl, src); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+
+		_, err := c.sourcePath(nil, ref)
+		assertRejected(t, err, "redirected")
+	})
+
+	t.Run("replaced by a different inode", func(t *testing.T) {
+		dir := t.TempDir()
+
+		src := filepath.Join(dir, "in.docx")
+		if err := os.WriteFile(src, []byte("validated"), 0o600); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+
+		c := &Converter{opts: defaultOptions()}
+		req := newReq(src, filepath.Join(dir, "out.pdf"))
+		ref := pin(t, c, req)
+
+		// Keep the original inode alive so the replacement cannot reuse it.
+		keep, openErr := os.Open(src)
+		if openErr != nil {
+			t.Fatalf("open: %v", openErr)
+		}
+		defer func() { _ = keep.Close() }()
+
+		if err := os.Remove(src); err != nil {
+			t.Fatalf("remove: %v", err)
+		}
+
+		if err := os.WriteFile(src, []byte("a different file with a different inode"), 0o600); err != nil {
+			t.Fatalf("replace: %v", err)
+		}
+
+		_, err := c.sourcePath(nil, ref)
+		assertRejected(t, err, "was replaced")
+	})
+
+	t.Run("replaced by a directory", func(t *testing.T) {
+		dir := t.TempDir()
+
+		src := filepath.Join(dir, "in.docx")
+		if err := os.WriteFile(src, []byte("validated"), 0o600); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+
+		c := &Converter{opts: defaultOptions()}
+		req := newReq(src, filepath.Join(dir, "out.pdf"))
+		ref := pin(t, c, req)
+
+		if err := os.Remove(src); err != nil {
+			t.Fatalf("remove: %v", err)
+		}
+
+		if err := os.Mkdir(src, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+
+		_, err := c.sourcePath(nil, ref)
+		assertRejected(t, err, "no longer a regular file")
+	})
+
+	t.Run("symlink escaping the whitelist", func(t *testing.T) {
+		allowed := t.TempDir()
+		outside := t.TempDir()
+		src := filepath.Join(allowed, "in.docx")
+		repl := filepath.Join(outside, "secret.docx")
+
+		if err := os.WriteFile(src, []byte("validated"), 0o600); err != nil {
+			t.Fatalf("seed src: %v", err)
+		}
+
+		if err := os.WriteFile(repl, []byte("outside the whitelist"), 0o600); err != nil {
+			t.Fatalf("seed repl: %v", err)
+		}
+
+		c := &Converter{opts: defaultOptions()}
+		c.opts.Limits.AllowedDirs = []string{allowed}
+		c.allowedDirs = resolveAllowedDirs(c.opts.Limits.AllowedDirs)
+		req := newReq(src, filepath.Join(allowed, "out.pdf"))
+		ref := pin(t, c, req)
+
+		if err := os.Remove(src); err != nil {
+			t.Fatalf("remove: %v", err)
+		}
+
+		if err := os.Symlink(repl, src); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+
+		_, err := c.sourcePath(nil, ref)
+		assertRejected(t, err, "outside the allowed directories")
 	})
 }
 

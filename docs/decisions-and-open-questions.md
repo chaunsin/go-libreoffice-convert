@@ -623,7 +623,14 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
 | 2026-11-16 | **代码审查修复轮文档同步**：新增 D16（RSS/MaxMemoryBytes 回收延期）、D17（根 SDK 补齐 P0 暴露：Limits/Stream/Health/Reconnect、Runtime/RefreshCapabilities/Metrics、流式字段、ConvertStream 关闭语义、RetryPolicy fail-fast）、D18（Platform 留空，H8）；Q7 定案为 fail-fast。同步 deployment/release/sdk-guide/streaming/architecture/protocol/m4-bench-report 至最终根 API；design.md §19 补 RSS 延期现状注记；prd-001-fr-ac 追踪矩阵补实现状态补记；`.golangci.yaml` goheader 模板由 MIT 修正为 Apache-2.0。见 §6.11。 |
 | 2026-11-17 | **Q12 彻底闭环**：用户授权检出 `sal` 模块，研读 `sal/rtl/uri.cxx:75-143, 562-615` 对照 `rtl_uriDecode` 与 `writeEscapeOctet` 解码状态机；升级 `internal/uno/url.go` 的 `unescape` 状态机精确对齐官方原生非 ASCII 透传、多字节 UTF-8 转义与非法转义 fallback 大写 `%HH` 机制；在 `internal/uno/url_test.go` 补齐 40+ 边界单测，`make check`/`purego` 全绿，Q12 残留正式关闭。 |
 | 2026-11-18 | **D19**：Task 终态枚举落地（方案 C）——根包 `loconvert.TaskStatus`（Unknown 零值/Succeeded/Failed/Canceled，只暴露终态）+ `Result.Status`；Unknown 口径为「storeToURL 派发后未确认」，优先于 Canceled/Failed，不盲目重试。错误码 20→21：新增 `INTERNAL_ERROR` 兜底，`EXECUTION_UNKNOWN` 收窄为引擎无法分类的执行结果；`Metrics.TasksUnknown` 为 `TasksFailed` 子集，日志新增 `task_status`。design.md §8.7/§11.3/§13、design-landing、sdk-guide、architecture、deployment、streaming、prd-001-fr-ac C.2 同步。 |
+| 2026-11-20 | **M6 交互处理器完成**：W0 协议 spike 实测回填（§6.12）、W8 CFB 兜底正式基准（§6.13）；落地 URP 双向基础设施、`internal/interaction`、SDK/CLI 策略注入与 `WRONG_PASSWORD` 公共码；修复 `codeOf` 优先级与 legacy `.doc` 误判。显式登记对 A13 1:1 契约与「不新增 Code/哨兵」的偏离，以及 85% 覆盖率门槛的历史未达标现状。`make check` / `make cross` 全绿，覆盖率 78.6%（与 M5 基线持平），详见 `docs/reports/m6-interaction-report.md`。 |
 | 2026-11-18 | **D19 审查修订**：移除 `uncertainStage` 不可达 `OpCleanup` 分支与 `mapResult` 不可能状态覆盖（`Err == nil` 强制 Succeeded）；Unknown 口径措辞修正为「即将派发」（标志调用前置位，偏保守），op 集合收窄为 export/close/finalize，补充 finalize 阶段本地写入不确定语义。design.md §8.7/§11.3、sdk-guide §3.2、design-landing §4 同步；CLI 失败行格式串消重（输出逐字节不变）。 |
+| 2026-11-21 | **架构复核 Phase 0/1 修复完成**：源=目标保护、读侧 TOCTOU、批次 deadline、`NewWithContext` 四项阻断修复验证落地；新增脚本化 URP 传输测试将覆盖率提升至 86.4%（≥85% 门禁）；落地 `replaceFile` fsync、类型化协议错误分类、`Pool.Close` errors.Join、并发拨号 + 明确全有或全无启动语义。`make check` / `make purego` / `make cross` 全绿，详见 §6.14。 |
+| 2026-11-22 | **Phase 1 收尾 + Phase 2 完成**：`runIO` 泄漏可观测（Metrics.IOLeaks）、根 Request 类型化字段、并发准入单层化与 prefetch 解耦、root 去除 worker/platform 直接依赖、删除 remote 死字段并统一默认值来源、`architecture.md` 重写。`make check` / `make purego` / `make cross` 全绿，覆盖率 86.3%，详见 §6.15。 |
+| 2026-11-22 | **审查问题修复**：修复 8 项审查发现（prefetch 根包校验、启动错误码、目录 fsync 降级、URP 兜底回复、交互日志权限/错误处理、策略校验顺序、测试断言），`make check` / `make cover` / `make purego` / `make cross` 全绿，详见 §6.16。 |
+| 2026-11-22 | **架构复核 Phase 3 完成**：导出看门狗退避 + URP `frame` 缓冲池复用；worker 级 Metrics（准入/Worker/导出耗时维度）与日志级别调整；能力刷新并发化；SSH 连接复用评估结论为保持每 Worker 独立连接并文档化容量口径。`make check` / `make cover` / `make purego` / `make cross` 全绿，详见 §6.17。 |
+| 2026-11-22 | **第二轮代码审查修复**：修复 `ConvertBatch` 派发 nil 任务 context 导致的进程级 panic（HIGH），并修正 `ActiveTasks` 批量路径统计、启动期错误码文档、日志文件权限收紧、URP 关闭时帧归还、交互日志 flag 提示；新增回归测试，`make check` / `make cover`（86.4%）/ `make purego` / `make cross` 全绿，详见 §6.18。 |
+| 2026-11-22 | **B2 读侧 TOCTOU 加固**：校验时捕获的规范路径与文件身份（`sourceRef`）贯穿到加载前，`verifySource` 用 `Lstat/Stat/SameFile` + 白名单再解析复核符号链接/inode 替换，复核点下移到 `LoadComponent` 前一刻；新增交换回归测试，详见 §6.19（含无法完全消除的窗口说明）。 |
 
 ---
 
@@ -780,6 +787,8 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 - `uno` 底层错误 → `converter.Error` 的映射在 M3 统一，不另建第二套错误体系。
 ### 6.5 M3 转换链路验证报告（AC-011~023）
 
+> **M6 偏差登记（2026-11-20）**：本节所述错误码/哨兵 1:1 契约（A13）在 M6 新增 `CodeWrongPassword`/`ErrWrongPassword` 后不再严格 1:1，已按 PRD-002 §7.1 在 `errors_test.go` 的 `TestErrorSentinelsOnePerCode` 表中登记新码，偏离理由与影响范围见 §6.13。
+
 - 日期: 2026-11-15
 - 结论: **通过（M3 范围内）**。`converter` SDK、`pool` 调度层、`cmd/lo-convert` CLI、
   批量/流式、重连生命周期均对真实 LibreOffice 26.8.3.1 验证通过；10/10 集成测试全绿。
@@ -892,6 +901,8 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 
 ### 6.10 加密文档支持调研与实现（M5 后续）
 
+> **M6 修订登记（2026-11-20）**：本节「不新增 Code/哨兵」「以容器嗅探区分加密与损坏」「无 InteractionHandler」三项陈述已被 M6 取代——现新增 `WRONG_PASSWORD` 公共码、以交互通道三态证据为主判据、删除 OLE2 8 字节 magic 判定并支持导出对象。CFB 流名 / ODF manifest 探测降级为兜底且已实测（§6.13）。本保留作历史决策留档，不作为当前实现依据。
+
 - 日期：2026-11-15　|　需求：确认是否支持「解密 + 转换」，若不支持则适配；调研 LO 底层能力与是否需应用层解密；考虑多文件不同密码。
 - **结论：改造前不支持（只报 `ErrEncryptedDocument`）；LO 底层原生支持按文档密码加载，无需 SDK 应用层解密。已适配为每请求密码透传。**
 
@@ -946,3 +957,143 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 - ~~上述 11 个 lint 告警~~：已在验证轮全部修复，全量 lint 0 issues。
 - ~~`examples/README.md:13`「默认从 converter/testdata 读取」~~：已改为 `internal/engine/testdata`。
 - ~~`examples/README.md:32` errors 场景写 `CANCELED`~~：已改为精确公共码 `CONVERSION_CANCELED`（`errors.go:34`）。
+
+### 6.12 M6a W0 协议 spike 实测回填（2026-11-19）
+
+- 需求：SPEC `spec-005-m6-interaction-handler.md` §10.1 W0 门禁——FunctionID、字段顺序、wire 形态须以官方源码 + IDL + 真实 wire 实测确认，禁止猜测；回填前 M6a 不得宣称完成。
+- **结论：门禁解除。真实 LibreOffice 26.8.3.1 stable（861effc5289d539f15c4c18d1ba8579ffd78728b）可稳定回调 Go 导出的 XInteractionHandler，FR-21 双向通道可行。**
+
+**官方源码证据（本次重新拉取核对）**
+- `binaryurp/source/specialfunctionids.hxx`：SPECIAL 函数 ID = queryInterface 0 / reserved 1 / release 2 / requestChange 4 / commitChange 5，与 `internal/urp/message.go` 常量**完全一致**。special 函数按 FunctionID 全局匹配，可出现在任意接口上（安全测试 `TestFailedRequestDoesNotPolluteCaches` 即在 `XCurrentContext` 上收到 FID=0），故 `readRequestArgs` 先按 FunctionID 特判再查 Method 表。
+- `udkapi/com/sun/star/task/XInteractionHandler.idl`：`void handle([in] XInteractionRequest)`——唯一自有成员，按 D4 typelib 规则（XInterface 贡献 0/1/2）得 FunctionID **3**。
+- `udkapi/.../XInteractionRequest.idl`：`any getRequest()`（**3**）、`sequence<XInteractionContinuation> getContinuations()`（**4**）。
+- `udkapi/.../XInteractionContinuation.idl`：`void select()`（**3**）。`XInteractionApprove/Disapprove/Abort/Retry/Password` 均继承它且不新增更早成员，select 恒为 3。
+- `offapi/.../ErrorCodeRequest.idl`：`ErrorCodeRequest : uno::Exception { long ErrCode; }`；`ErrorCodeRequest2 : ErrorCodeRequest { string Arg1; string Arg2; short DialogMask; }`。
+
+**真实 wire 实测（`internal/uno/interaction_spike_test.go`，`LO_TEST_ENDPOINT=127.0.0.1:2002`）**
+- 导出一个实现 `urp.ExportedObject` 的 handler → 作为 `PropertyValue("InteractionHandler", any{XInteractionHandler, Interface{OID,Type}})` 传入 `loadComponentFromURL` → 加载无密码加密 ODT。
+- 结果：LO **确实回调** `XInteractionHandler.handle`（FID=3 解码成功），不再是无 handler 时的空引用 / IllegalArgumentException。
+- `getRequest()`（FID=3）返回 `urp.Any`，实际类型 `com.sun.star.task.DocumentPasswordRequest2`；结构值 6 个成员按 base 优先顺序为 `[Message, Context, Classification, Mode, Name, IsRequestPasswordToModify]`，实测 `[Context="", Classification=3(QUERY), Mode=1(PASSWORD_ENTER), Name=<file url>, IsRequestPasswordToModify=false]`，与 `uno.DocumentPasswordRequest2.MemberTypes()` 顺序**完全吻合**（Message 未在日志展开但存在）。
+- `getContinuations()`（FID=4）返回 2 个 `urp.Interface`，wire 上类型名统一为 `com.sun.star.task.XInteractionContinuation`（子接口须 queryInterface 确认）。
+- 回调在独立 dispatcher goroutine 执行、`Handle` 内不调 `Conn.Call`，无自锁（R1 设计成立）。
+
+**据此定稿的 M6a 实现**
+- `internal/urp/export.go`：`ExportedObject` 接口 + `IncomingCall` + `crypto/rand` OID（前缀 `.loconvert-export-`）。
+- `internal/urp/conn.go`：`Conn.exported`/`Export`/`Unexport`/`InboundDropped`；`serve()` 持锁仅解码入队；`dispatchLoop` 无锁执行策略、持锁 `sendReply`；入站队列上界 64（区别于出站 `Conn.queue` 1024）。
+- `internal/urp/type.go`/`reader.go`：`Registry` 增 Method 表（`RegisterMethod`/`LookupMethod`，与类型同在 `NewConn` 前注册）；`readRequestArgs` 改为按 `(Iface, FID)` 查表解码，未知方法报协议错误不 panic。
+- `internal/uno/interaction.go` + `session.go`：交互接口/方法表注册；`Session.Export/Unexport` 经可选 `exporter` 接口转发。
+
+**后续 wire 实测补记（2026-11-20，端到端联调）**
+- `queryInterface` 的「不支持」用 **void any（`Any{Value: nil}`）** 表达，不是异常；`handle()` 回调复用 `loadComponentFromURL` 的 TID（binaryurp 同步回调语义）。
+- 初版只检查 `err == nil` 即误判 Abort continuation 支持 `XInteractionPassword`，向它发送 `setPassword`(FID=4) 后 binaryurp 拒绝未知方法并**关闭整条 bridge**（`urp: connection closed`）。修复：`queryPassword` 校验 `Any.Value` 为非空 `urp.Interface`，并遍历所有 continuation；回归用例 `TestQueryInterfaceVoidAnySkipsSetPassword`。
+- 导出对象须实现 `XInterface.queryInterface`；`serve()` 内联回 `Any{Type: want, Value: Interface{...}}`（纯编码、持锁内不执行策略，符合 R1）。
+- 错密码时真实 wire 序列为 `PASSWORD_ENTER → PASSWORD_REENTER`，是 `WRONG_PASSWORD` 的实测判据。
+
+**门禁状态**：FunctionID / 字段顺序 / MUSTREPLY 语义 / Method 表 / 入站队列均已在 M6a 定稿并有实测支撑。CFB 兜底 perf 数据（FR-26.4）已于 2026-11-20 正式实测并回填 §6.13。26.2.x 维持"未验证/待 CI"。
+
+### 6.13 M6 交付登记（2026-11-20）
+
+- 完整实测、基准与验收对照见 `docs/reports/m6-interaction-report.md`；以下只登记与既有决策的**偏离**和门禁结论。
+
+**对 A13 / §6.5 / §6.10 的显式偏离**
+| 项 | 原约定 | M6 实际 | 理由 |
+| --- | --- | --- | --- |
+| 错误码契约（A13 / R8） | 公共码集合固定 21 个，每个 `Code` 对应同名哨兵 | **显式偏离**：公共码集合 21→22，新增 `CodeWrongPassword` / `ErrWrongPassword`（引擎 16 Code / 15 哨兵） | PRD-002 FR-25 / Q2 要求密码错误可区分；1:1 哨兵对应关系本身保持，`errors_test.go::TestErrorSentinelsOnePerCode` 已登记新码 |
+| 「不新增 Code / 哨兵」 | §6.10 决策 | 已新增 1 个 | 同上；§6.10 已加 M6 修订注记 |
+| OLE2 8 字节 magic 判定 | §6.10 | 删除，改 CFB 目录流名 + ODF manifest 有界探测 | legacy `.doc` 与加密 OOXML 共享 magic，是误判根因（AC-038） |
+| 「无 InteractionHandler」 | §6.10 / sdk-guide §9 | 支持导出对象与程序化策略注入 | FR-21；零注入时行为与 v1.0 一致（AC-036） |
+| `codeOf` 优先级 | `errEncryptedEvidence` 在 ctx/连接类之前 | 显式故障（ctx/连接/net/EOF/已识别密码异常）全部前移 | R2 两层修复；`op==OpLoad && ErrLoadAborted` 仍在证据之后，保留「带证据 null load → ENCRYPTED_DOCUMENT」 |
+
+**W8 / FR-26.4 实测回填**：CFB 路径 **984 B/op**、ODF zip 路径最坏 **7273 B/op（≈7.1 KiB）**、耗时上界约 80 µs/op（正式 Go benchmark `-benchmem -count=3`）；每任务 handler 2280 B/op（目标 ≤16 KiB）；回调分派 p99 **20.458 µs**（目标 <10 ms）；导出表 256 次 Export→Unexport 归零。真实 LO 容器矩阵中，**加密 legacy `.doc` 不含 `EncryptionInfo` 流，CFB 兜底不覆盖**，须由交互通道识别——这是兜底定位为「降级」而非主判据的实测依据。
+
+**质量门结论**：`make check`（lint-config/build/vet/test/**race**/lint）0 issues；`make cross` 六平台 `CGO_ENABLED=0` PASS；`make cover` total **78.6%**。经在干净 HEAD 上另建 worktree 复测，**M5 基线同为 78.6%**，即 M6 未降低覆盖率；但 AGENTS.md 的 ≥85% 门槛在基线即未达标（大量需真实 LO 的集成路径不计入单元测试覆盖），此处如实登记，**不宣称达标**。
+
+**未决与边界**：旧 Runtime 不支持导出对象协商的版本区间（R4）未实测，不得宣称兼容；26.2.x 维持观测态待首次 CI 结果；AC-040 在此前提下为「有条件通过」。git tag / push / Release 仍需维护者触发。
+
+### 6.14 架构复核 Phase 0/1 修复登记（2026-11-21）
+
+依据 `docs/reports/architecture-review-2026-11-21.md` §12 的路线图，完成以下修复并同步文档：
+
+| 项 | 落地方式 | 语义 / 理由 |
+| --- | --- | --- |
+| 源=目标保护 | `internal/engine/limits.go` 的 `sameFileOrPath` + `refuseExistingDest`，CLI 与 batch 同步 | `os.SameFile` 加解析后路径比较，覆盖硬链与符号链接目录 |
+| 读侧 TOCTOU | `validateRequest` 与 `sourcePath` 共用 `resolveWhitelisted`；加载前 `verifySource` 再以校验时 `sourceRef` 复核 | 校验与打开使用同一解析后绝对路径；符号链接/inode 替换被拒绝（残留窗口与限制见 §6.19） |
+| 批次 deadline | `ConvertBatch` 在 `context.WithoutCancel` 后重新挂接调用方剩余 deadline | 明确「不传播取消但保留期限」的产品语义 |
+| 启动可取消 | 新增 `NewWithContext`（`New` 委托 Background） | 调用方可绑定或取消 runtime 启动、拨号与能力探测 |
+| 覆盖率门槛 | `internal/engine` 增加脚本化 URP 传输测试，补齐 CLI / 根 SDK / worker / urp 错误路径 | 总覆盖率从 78.6% 提升到 86.4%（除 `examples/`），Agents.md ≥85% 达标 |
+| 落盘持久性 | `replaceFile` 先 `fsync` 临时文件，`rename` 后 `fsync` 父目录 | Windows 无法打开目录，仅文件层同步（A4 编译校验） |
+| 错误分类 | `urp.ErrProtocol` / `urp.MarkProtocol` 类型标记，uno 边界统一标记；`codeOf` 删除字符串前缀判断 | 分类只看错误类型与哨兵，消息前缀不再是契约 |
+| `Pool.Close` | `errors.Join` 汇总所有会话关闭错误 | 不再丢失除最后一个之外的错误 |
+| 启动拨号 | 并发拨号 + **全有或全无**（明确产品语义） | 上限为一次 `DialTimeout`，部分可用不予启动；`errors.Join` 返回全部拨号错误 |
+
+**质量门**：`make check`、`make purego`、`make cross` 全绿；`go tool cover` total 86.4%。`internal/runtime/remote` 的「lazy dial」注释已同步为实际的启动期并发拨号语义；`docs/deployment.md` 与 `docs/sdk-guide.md` 已补充启动与 fsync 说明。
+
+### 6.15 架构复核 Phase 1 收尾与 Phase 2 落地（2026-11-22）
+
+在 §6.14 基础上完成路线图剩余项：
+
+| 项 | 落地方式 | 语义 / 理由 |
+| --- | --- | --- |
+| Phase 1-6 `Overwrite` / Options 类型化 | `Overwrite=false` 双重拒绝（validation + finalize）已在 §6.14 落地；根 `Request` 新增 `Password` / `FilterName` / `Timeout` / `ReadOnly` / `Overwrite` / `InteractionHandler` 类型化字段，非零值覆盖同名 `Options` 键，未知键继续严格拒绝 | 保持 map 兼容，新代码获得编译期类型与 IDE 提示；布尔用指针区分未设置与显式 false |
+| Phase 1-7 `runIO` 泄漏防护 | `runIO` 在 ctx 到期且 `fn` 仍在运行时调用上报回调；`Metrics.IOLeaks` 计数 + `slog` 告警 | Go 无法强制终止阻塞中的 `Read`/`Write`，将违约从静默泄漏变为可观测指标（`io.Reader`/`io.Writer` 仍须快速返回或自行检查 ctx） |
+| Phase 2-9 并发准入单层化 | `Convert` 走 `sem` + 有界 `queue`；`ConvertBatch` / `ConvertStream` 的执行池（`workerLimit` 个 goroutine）调用 `runAdmitted`，不再二次经过 `sem`；`prefetch()` 默认常量 2，与 `MaxWorkers` 解耦并取消上限校验 | 每条任务只经过一个准入点；预取是队列深度而非并发度 |
+| Phase 2-10 root 去 internal 依赖 | `engine.WithTransportDial` 接收公共 `transport.Transport`；`engine.ReconnectPolicy` 别名；`runtime.IsNotFound` 收口 `platform.ErrNotFound` | root 生产代码不再导入 `internal/worker` / `internal/platform`（C2） |
+| Phase 2-11 死字段 / 默认值统一 | 删除 `remote.Endpoint.Network`、`remote.Config.ConnectTimeout`；引擎导出 `Default*` 常量，root 校验改引用，不再双份维护 | 删除只保留不用的字段；单一默认值来源（C4/C5） |
+| Phase 2-12 架构文档 | `docs/architecture.md` 重写为 `design.md` 的落地视图：包职责、启动/单次转换时序、并发准入与 Worker 状态机、能力快照、错误分类、设计约束与决策索引 | 从 115 行概要扩为可维护的落地文档（C6） |
+
+**质量门**：`make check`、`make purego`、`make cross` 全绿；`make cover` total 86.3%（≥85%）。
+
+### 6.16 代码审查问题修复（2026-11-22）
+
+针对未提交改动的独立审查发现，逐项修复并补测试：
+
+| 严重度 | 问题 | 修复 |
+| --- | --- | --- |
+| 高 | 根包 `validateTuning` 仍拒绝 `Prefetch > MaxWorkers`，与引擎解耦语义和文档冲突 | 删除上限校验（仅保留 `< 0`），同步注释与测试；单 worker 显式设置默认预取 2 不再报 `INVALID_CONFIG` |
+| 中 | `NewWithContext` 启动取消/传输错误被压平为 `ErrProcessStart`/`ErrUNOConnect` | 新增 `startupCode`：取消→`CONVERSION_CANCELED`、超时→`CONVERSION_TIMEOUT`、传输哨兵保留专属码；补根包测试 |
+| 中 | `replaceFile` 在 rename 成功后把不支持的目录 `fsync` 错误当作转换失败 | `syncDir` 对 `EINVAL`/`EOPNOTSUPP`/`ENOTSUP` 降级，补 `unsupportedSync` 单测 |
+| 中 | URP 入站队列满的兜底回复按真实方法返回类型编码 nil，非 void 方法实际未发出回复 | 改用合成的 void 方法副本并统计 `replyFailed`，补非 void 方法测试 |
+| 低～中 | `--interaction-log` 以默认 umask 创建，可能全局可读 | 改为 `0600` |
+| 低～中 | `--interaction-log` 写入错误被静默忽略 | CLI 改为具名返回值，捕获错误、stderr 告警并在成功路径升级为非零退出码 |
+| 低 | `cmdConvert` 在创建 Converter 之后才校验交互策略，掩盖真实用法错误 | 校验前置到 `loconvert.New` 之前，与 `cmdBatch` 一致 |
+| 低（测试） | `MarkProtocol` 双重包装断言用 `errors.Is`，无法检出双重包装 | 改为指针身份比较 |
+
+`make lintfix`、`make check`、`make cover`、`make purego`、`make cross` 全绿。
+
+### 6.17 架构复核 Phase 3 落地（2026-11-22）
+
+完成路线图 §12 的性能与可观测性三项（13~15）：
+
+| 路线图 | 落地 | 决策/权衡 |
+| --- | --- | --- |
+| 13 `watchExport` 退避 + `frame` 缓冲复用 | 导出看门狗由固定 100ms ticker 改为「增长期保持 100ms、稳定期指数退避至 1s」的 timer；退避调度抽成 `nextExportWatchInterval` 纯函数便于测试。URP `frame` 改用 `sync.Pool` 复用缓冲区，`writeLoop` 写完即归还 | 退避只降低稳态 `Stat` 频率，不取消每任务 goroutine（Go 无法强制回收阻塞 IO）；共享 ticker 的复杂度收益不抵风险。缓冲池以 `sync.Pool`（GC 可丢弃条目）保证复用只是优化、不影响正确性；帧在写入前被队列独占，归还后不得再引用 |
+| 14 worker 级 Metrics + 日志级别 | `Metrics` 新增 `QueueDepth`/`ActiveTasks`、`Workers*` 状态计数、`Reconnects`、逐 Worker `Workers[]`、`ExportCount/TotalNs/MaxNs`；`logResult` 成功改 Debug、失败改 Warn | 累计计数器与时点快照不保证跨字段同一瞬间一致（文档已说明），`Workers[]` 无池时为 nil；导出耗时统计含失败尝试，保留全部信息而不过度设计直方图。日志级别调整不改变 FR-15 字段集合，成功信息仍可从 `Result`/`Metrics` 获取 |
+| 15 SSH 复用评估 + 刷新并发 | `RefreshCapabilities` 并发遍历未移除 Worker，用 `errors.Join` 汇总失败；SSH 连接复用经评估后**不实现** | 并发刷新把 N 轮 UNO 往返压成 1 轮，每个 goroutine 写独立 errors 槽，无共享变量竞争。SSH 共享 client 会把一个 Worker 的断连/回收耦合到其他 Worker，破坏 FR-08 摘除边界；改为在 `docs/deployment.md` §1.1 记录容量口径（N Worker = N 握手/N keepalive/N channel，SSH 服务端 `MaxSessions`/`MaxStartups` 须相应配置），未来若复用须作为独立设计变更定义引用计数与失效协议 |
+
+### 6.18 第二轮代码审查修复（2026-11-22）
+
+| 严重度 | 问题 | 修复 |
+| --- | --- | --- |
+| HIGH | `ConvertBatch` 预循环对 deadline 失效的请求写入失败结果后 `continue`，`taskCtxs[i]` 为 nil；pump 仍派发该索引，生产 `exec`（`runAdmitted`）在 `taskContext(nil, …)` 解引用 nil，进程 SIGSEGV。Phase 3 的调用方 deadline 重新挂接新增了「批量执行中调用方 deadline 到期」这一触发路径 | pump 跳过 `taskCtxs[i] == nil` 的索引（已被预循环标记失败）；新增用生产 `exec` + 过期 `Request.Timeout` 的回归测试 `TestConvertBatchSkipsInvalidTaskContexts` |
+| 低～中 | `Metrics.ActiveTasks = len(c.sem)` 只覆盖单次 `Convert`，批量/流式恒为 0；注释误称覆盖 batch/stream；`deployment.md` §1.1 据此建议扩容 | `metricsCounters` 新增 `inFlight atomic.Int64`（`taskStart` 加、`taskDone` 减），`ActiveTasks` 取该值；`QueueDepth` 明确为单次 `Convert only`；修正注释、SDK 指南与部署文档；测试改为通过 `taskStart`/`taskDone` 驱动并校验归零 |
+| 低 | `sdk-guide.md` 声称启动期保留 `TRANSPORT_DIAL_FAILED`，但 `startupCode()` 只映射 context 与 SSH/Config 哨兵，该码仅由转换期 `connectionCode()` 产出 | 文档改为实际保留的码，并明确 `TRANSPORT_DIAL_FAILED` 仅转换期产生（不改公共错误码行为） |
+| 低 | `os.OpenFile(..., 0600)` 的 mode 仅新建时生效，已存在的 world-readable 日志继续以旧权限写入文档路径 | 打开后 `f.Chmod(0o600)`，失败即报错（对预置文件 fail closed）；新增预置 0644 文件收紧测试 |
+| 低 | `Conn.Close()` 时 `writeLoop` 直接退出未排空 `c.queue`，池化后的 `*frameBuf` 未归还 | `Close()` 持锁 drain `c.queue` 并 `releaseFrame`，随后置 nil；新增 `TestCloseDrainsQueuedFrames` |
+| 低（UX） | `--interaction-log` 对默认 `password` / `abort` 策略静默 no-op，帮助文本却称会写日志 | 新增 `warnUnusedInteractionLog`：显式传 flag 且非 `observe` 时 stderr 告警（退出码不变）；帮助文本注明仅 `observe` 生效；新增告警测试 |
+
+`make lintfix`、`make check`、`make cover`（86.4%）、`make purego`、`make cross` 全绿。另观察到 `internal/worker` 的 `TestRecycleAfterMaxTasks` 为时序型测试，在首次覆盖率运行中偶发超时（`make cover` 重跑即通过），与本次改动无关。
+
+### 6.19 B2 读侧 TOCTOU 加固（2026-11-22）
+
+架构复核 §6 / 附录 B2（P1）的读侧残余窗口：此前 `validateRequest` 解析出的源路径被丢弃，`sourcePath` 虽已改为 `resolveWhitelisted(req.Source)`（写侧对齐），但加载前没有用校验时捕获的文件身份复核，校验与 LO 打开之间若发生符号链接或 inode 替换不会被发现。
+
+**机制（可移植、零新依赖）**：
+
+- `validateRequest` 拆为薄包装与 `validateRequestWithSource`：后者把校验时解析出的规范路径与 `checkSourcePath` 捕获的 `os.FileInfo`（dev+inode+size）封成 `sourceRef`，从校验一路贯穿到加载。
+- `convert` 把 `sourcePath` 的调用从获取 worker 之前下移到 `LoadComponent` 之前（交互处理器导出、`loadProps` 之后）——这是最后一个无阻塞 I/O 的时点，使窗口收窄到「最终复核 → LO 打开文件」一跳。
+- `sourcePath` 内部调用 `verifySource`：再次 `resolveWhitelisted(ref.path)` 并要求结果等于校验时的规范路径（捕获祖先目录被换成符号链接或末段变成符号链接），`os.Lstat` 确认仍为普通文件（非符号链接/目录），`os.Stat` + `os.SameFile` 比对 inode，`Size` 比对大小；任一不符即以 `ErrInvalidRequest` 链失败。
+- 没有使用 `O_NOFOLLOW`：LO 自己打开 `file://` URL，SDK 无法强制 LO 使用该标志；`Lstat/Stat/SameFile` 在所有目标平台（含 Windows）可用，避免按平台拆构建标签。`sourceRef == nil` 的字节流输入走 staging 私有目录，不适用此检查。
+
+**残留窗口（如实登记）**：无法彻底消除。`verifySource` 返回后到 LO 真正 `open(2)` 之间仍有一小段间隔；同 inode 的原地内容改写也不会被 stat 类检查发现（除非读取并哈希整个文件，而 LO 自行读取）。该加固检测的是**路径/符号链接/inode 替换**这一类攻击，不承诺检测原地内容改动。多租户/共享目录场景仍应配合 OS/容器级隔离与 `WithLimits` 白名单（见 `sdk-guide.md`、`deployment.md`）。
+
+**测试**：`TestSourcePath`（正常路径与不变 inode 复检通过）、`TestSourceSwapRejected`（符号链接替换、inode 替换、替换为目录、逃逸白名单四种交换均被拒绝并给出明确错误）；`-race` 通过。

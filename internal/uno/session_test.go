@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -433,6 +434,51 @@ func TestDialHonoursContextCancellation(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want context.Canceled", err)
 	}
+}
+
+type noopExportedObject struct{}
+
+func (noopExportedObject) Handle(call *urp.IncomingCall) (*urp.Reply, error) {
+	return &urp.Reply{TID: call.TID, Method: call.Method}, nil
+}
+
+func TestSessionExportUnsupportedTransport(t *testing.T) {
+	ft := &fakeTransport{handle: func(fakeCall) (any, []any, error) { return nil, nil, nil }}
+	s := &Session{conn: ft}
+
+	if s.RawConn() != nil {
+		t.Fatal("a scripted transport must not expose a raw *urp.Conn")
+	}
+
+	if _, err := s.Export(noopExportedObject{}); err == nil {
+		t.Fatal("Export on a non-exporting transport must fail")
+	}
+
+	s.Unexport("ignored") // cleanup must be a no-op, never panic
+}
+
+func TestSessionExportOverRealConn(t *testing.T) {
+	client, server := net.Pipe()
+	defer func() { _ = server.Close() }()
+
+	c := urp.NewConn(client, urp.NewRegistry())
+	defer func() { _ = c.Close() }()
+
+	s := &Session{conn: c}
+	if s.RawConn() != c {
+		t.Fatal("RawConn did not return the underlying connection")
+	}
+
+	oid, err := s.Export(noopExportedObject{})
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+
+	if oid == "" {
+		t.Fatal("empty exported OID")
+	}
+
+	s.Unexport(oid)
 }
 
 func anyOf(t *urp.Type, oid string) urp.Any {

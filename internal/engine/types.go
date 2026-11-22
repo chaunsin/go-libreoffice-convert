@@ -7,6 +7,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/chaunsin/go-libreoffice-convert/internal/interaction"
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
 )
 
@@ -51,11 +52,12 @@ type Request struct {
 	// password leaves the property out (encrypted inputs then fail with
 	// ErrEncryptedDocument). The SDK does not log, persist or cache it.
 	Password string
-	// Overwrite is declared by spec §3.1 but currently has no effect on the
-	// pipeline: the export always replaces the converter-owned temporary file
-	// and the destination is replaced atomically afterwards (spec §2 steps
-	// 8/11). Semantics for refusing to replace an existing destination are an
-	// open question left to a later spec revision.
+	// Overwrite permits replacing an existing destination (spec §3.1). When
+	// false, a path-mode destination that already exists is refused with
+	// ErrInvalidRequest instead of being replaced; the converter-owned export
+	// temp file is always replaced regardless. The root SDK defaults this to
+	// true when Options["overwrite"] is absent. DestinationWriter mode has no
+	// destination path, so the flag does not apply there.
 	Overwrite bool
 	// Timeout is the L2 per-request deadline; the effective deadline is the
 	// strictest of L1 ctx, L2 Timeout and L3 WorkerTimeout (A9). Zero
@@ -76,6 +78,12 @@ type Request struct {
 	// since loadProps already emits them from Request.Password / Request.ReadOnly
 	// and a duplicate key would conflict on the wire; set those Request fields.
 	LoadOptions map[string]any
+
+	// InteractionHandler is the per-task interaction policy (SPEC M6b Q1). When
+	// non-nil it overrides the Config-level default and causes the engine to
+	// export a fresh XInteractionHandler for this task. nil means "use the
+	// config default" (which itself defaults to no export = v1.0 behavior).
+	InteractionHandler interaction.Policy
 }
 
 // Status is the terminal outcome of one task. Unknown is the zero value so an

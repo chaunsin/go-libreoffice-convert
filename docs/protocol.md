@@ -17,7 +17,8 @@
 | `encode.go` / `decode.go` | 标量、`Any`、`Struct`、`Sequence`、接口引用、异常回复的编解码 |
 | `type.go` / `typeclass.go` | 类型描述、注册表、内置类型、序列类型构造 |
 | `cache.go` | 类型/对象缓存，避免重复解析 |
-| `conn.go` / `handshake.go` | 连接生命周期、握手、请求分发 |
+| `conn.go` / `handshake.go` | 连接生命周期、握手、请求分发；`conn.go` 另含导出对象表、入站回调队列与延迟回复 |
+| `export.go` | `ExportedObject` / `IncomingCall` / 客户端命名空间 OID（M6 双向能力） |
 
 编解码规则：复合类型的字段按 **基类成员在前、自身成员按 IDL 声明顺序**（`marshal.cxx:272-296`、`unmarshal.cxx:463-484`）排列；未知类型名**报错而非猜测**（PRD H8）。协议层不打印日志、不理解业务语义。
 
@@ -92,7 +93,8 @@ TypeDetection.getByName(Type) → Extensions 关联 → 规范化后并入 Filte
 
 | 事实 | 结论 |
 | --- | --- |
-| 无 `InteractionHandler` 的 headless 加载加密文档 / 损坏文件 | `loadComponentFromURL` 都返回**空引用**，不抛密码异常族；`internal/engine/sniff.go` 用 CFB 头 / ODF manifest `encryption-data` 嗅探区分 `ENCRYPTED_DOCUMENT` 与 `IO` |
+| 无 `InteractionHandler` 的 headless 加载加密文档 / 损坏文件 | `loadComponentFromURL` 都返回**空引用**，不抛密码异常族；M6 起 `internal/engine/sniff.go` 只作兼容适配，判定交给 `interaction.ProbeEncrypted`（CFB 目录流名 / ODF manifest `encryption-data`），不再用 OLE2 8 字节 magic |
+| 导出对象与反向回调（M6，26.8.3.1 实测） | Go 可导出 `XInteractionHandler` 并把 OID 放进 `MediaDescriptor`；LO 在 load 期间以**同一 TID** 回调 `handle`(FID=3)。`queryInterface` 的「不支持」用 **void any（nil 值）** 表示而非异常，误判后向 Abort continuation 发 `setPassword`(FID=4) 会让 binaryurp 断开 bridge。细节见 [M6 报告](reports/m6-interaction-report.md) |
 | 垃圾字节/空 `.docx` | LO 文本回退会**成功导入**，不能作为失败素材；确定性失败素材 = 合法 zip 含非文档条目 |
 | `BuildID` / `Platform` | 无稳定远程 UNO 来源（references 裁剪树不含 officecfg/Setup.xcs），`RuntimeInfo.BuildID` 与 `RuntimeInfo.Platform` 恒空，不用本地 `version.ini` / 客户端 OS 冒充（PRD H8） |
 | 「可接受新加载」探针 | 必须通过 `XDesktop.getComponents()` 枚举计数为 0；早期用 `createEnumeration` 直接探测曾误伤 bridge，已修复（决策文档 §6） |

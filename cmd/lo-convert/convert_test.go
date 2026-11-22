@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -322,5 +323,57 @@ func TestConvertHomePathSupported(t *testing.T) {
 
 	if pw != "secret" {
 		t.Fatalf("resolveConvertPassword() = %q, want %q", pw, "secret")
+	}
+}
+
+// TestConvertSelfOverwriteRejected verifies the CLI fails fast (before contacting
+// LibreOffice) when SRC and DST resolve to the same file.
+func TestConvertSelfOverwriteRejected(t *testing.T) {
+	dir := t.TempDir()
+
+	src := filepath.Join(dir, "input.docx")
+	if err := os.WriteFile(src, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	stderr := captureStderr(t, func() {
+		code := run([]string{"convert", "--format", "pdf", src, src})
+		if code != exitUsage {
+			t.Errorf("run(convert self-overwrite) = %d, want %d", code, exitUsage)
+		}
+	})
+
+	if !strings.Contains(stderr, "would overwrite source file") {
+		t.Errorf("stderr missing overwrite reason, got:\n%s", stderr)
+	}
+}
+
+func TestConvertRejectsInvalidPolicyBeforeStartup(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "in.pdf")
+	dst := filepath.Join(dir, "out.pdf")
+
+	if err := os.WriteFile(src, []byte("%PDF-1.7"), 0o600); err != nil {
+		t.Fatalf("write source: %v", err)
+	}
+
+	badConfig := func() []loconvert.Option {
+		return []loconvert.Option{loconvert.WithConfig(loconvert.Config{Mode: loconvert.Mode(99)})}
+	}
+
+	var code int
+
+	stderr := captureStderr(t, func() {
+		code = cmdConvert([]string{
+			"--format", "pdf", "--interaction-policy", "bogus", src, dst,
+		}, badConfig, context.Background())
+	})
+
+	if code != exitUsage {
+		t.Fatalf("exit = %d, want %d", code, exitUsage)
+	}
+
+	if !strings.Contains(stderr, "unknown interaction policy") {
+		t.Fatalf("stderr = %q, want the invalid-policy error before startup", stderr)
 	}
 }

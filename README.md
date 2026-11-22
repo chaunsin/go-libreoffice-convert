@@ -154,7 +154,7 @@ lo-convert --version
 ## 使用须知与技术边界
 
 - **输入输出与磁盘缓冲**：虽然 SDK 向上提供了基于 `io.Reader` / `io.Writer` 的流式接口，但在与 LibreOffice 交互层，LibreOffice 引擎本身依赖文件系统路径（`file://`）。SDK 会在受控的临时目录中自动处理落盘缓冲与事后原子清理，无需业务层手动维护中间文件。
-- **加密与损坏文档识别**：解密完全在 LibreOffice 进程内执行，若密码错误或文件损坏，SDK 会快速返回加载错误，不会弹出 GUI 交互窗口挂起进程。已知边界：极少数损坏的旧版二进制 `.doc`（OLE 复合文档）在加载失败时可能被误识别为加密文档。
+- **加密与损坏文档识别**：解密完全在 LibreOffice 进程内执行，若密码错误或文件损坏，SDK 会快速返回加载错误，不会弹出 GUI 交互窗口挂起进程。M6 起支持注入 `InteractionHandler` 策略，由 LO 通过 UNO 反向回调程序化应答密码请求，并可精确区分 `WRONG_PASSWORD`；损坏的旧版 `.doc` 不再因 OLE2 magic 被误判为加密。未注入策略时行为与 v1.0 一致（有界容器兜底探测）。
 - **超时与连接管理**：若转换任务超时，SDK 将主动中断并剔除对应的 Worker 连接，防止异常进程挂起。业务层可根据错误码按需实现上层重试逻辑；但 `Result.Status` 为 `TaskUnknown`（导出派发点之后效果无法确认）的任务**不应盲目重试**，应先检查目标路径。
 
 ## 文档索引
@@ -168,9 +168,13 @@ lo-convert --version
 | | [版本兼容性说明](docs/compatibility.md) | 版本测试矩阵、长稳测试验证结果与环境要求 |
 | | [性能基准报告](docs/reports/m4-bench-report.md) | 并发转换吞吐量、延迟表现与基准测试数据 |
 | | [纯 Go 验证报告](docs/reports/ac-012-purego.md) | 跨平台静态编译与依赖纯净度验证 |
+| | [M6 交互处理器报告](docs/reports/m6-interaction-report.md) | URP 双向回调实测、CFB 兜底基准与密码误判修复 |
+| **需求与规格** | [PRD-002 交互处理器](docs/prd/prd-002-interaction-handler.md) | 双向交互能力需求、AC-031~040 与文档同步清单 |
+| | [SPEC-005 M6 实施规格](docs/spec/spec-005-m6-interaction-handler.md) | M6a/M6b/M6c 分阶段设计、协议门禁与验收口径 |
 | **架构与协议** | [系统架构设计](docs/architecture.md) | 分层包设计、转换生命周期、Worker 状态机与错误流转 |
 | | [URP 协议与类型系统](docs/protocol.md) | UNO/URP 二进制握手、数据编解码与类型映射实现 |
 | | [技术设计基准](docs/design.md) | 项目统一技术方案设计与实现映射 |
+| | [架构与代码审查报告（2026-11-21）](docs/reports/architecture-review-2026-11-21.md) | 分层/API/并发/安全/性能审查结论与逐条复核明细 |
 | **开发与维护** | [贡献指南](.github/CONTRIBUTING.md) | 本地开发流程、Issue/PR 提交规范与质量门禁 |
 | | [发布流程](docs/release.md) | 语义化版本规则与持续集成构建产物 |
 

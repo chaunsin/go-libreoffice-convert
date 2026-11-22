@@ -19,14 +19,17 @@ const encryptedManifest = `<manifest:manifest xmlns:manifest="urn:oasis:names:tc
 	`</manifest:file-entry></manifest:manifest>`
 
 func TestSniffEncryptedEvidence(t *testing.T) {
-	t.Run("ole compound file", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "enc.docx")
+	t.Run("bare ole magic is not evidence", func(t *testing.T) {
+		// M6c: the 8-byte CFB magic alone is no longer encryption evidence —
+		// a corrupt legacy .doc shares it. The probe needs EncryptionInfo or
+		// EncryptedPackage directory entries (see interaction.TestProbeEncryptedCFB).
+		path := filepath.Join(t.TempDir(), "legacy.doc")
 		if err := os.WriteFile(path, oleCompoundFileMagic[:], 0o600); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
 
-		if !sniffEncryptedEvidence(path) {
-			t.Fatal("OLE compound file not recognized as encryption evidence")
+		if sniffEncryptedEvidence(path) {
+			t.Fatal("bare OLE magic falsely reported as encryption evidence")
 		}
 	})
 

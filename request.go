@@ -23,17 +23,33 @@ import (
 //	"filter"    string        exact internal FilterName (overrides format matching)
 //	"readOnly"  bool          load the source read-only (zero value false; the
 //	                          lo-convert CLI defaults it to true)
-//	"overwrite" bool          accepted for spec compatibility; currently no
-//	                          effect (the destination is always replaced)
+//	"overwrite" bool          replace an existing destination (default true);
+//	                          false refuses when the destination already exists
 //	"timeout"   time.Duration per-task deadline
+//	"interactionHandler" InteractionHandler per-task interaction policy,
+//	                     overrides Config-level WithInteractionHandler
 //
-// Unknown keys and mismatched value types are rejected by Convert.
+// The typed fields on Request (Password, FilterName, Timeout, ReadOnly,
+// Overwrite, InteractionHandler) are preferred alternatives to their map
+// entries; a set typed field overrides the matching key. Unknown keys and
+// mismatched value types are rejected by Convert.
 type Request struct {
 	InputPath    string
 	OutputPath   string
 	InputFormat  string
 	OutputFormat string
 	Options      map[string]any
+
+	// Typed alternatives to the Options keys below. A non-zero typed value
+	// wins over the matching map entry, so existing map-based callers keep
+	// working while new code gets compile-time types and IDE completion.
+	// Pointer bools distinguish "unset" from an explicit false.
+	Password           string
+	FilterName         string
+	Timeout            time.Duration
+	ReadOnly           *bool
+	Overwrite          *bool
+	InteractionHandler InteractionHandler
 
 	// SourceReader feeds the input as a byte stream (FR-20), mutually
 	// exclusive with InputPath. The bytes are staged into a private 0700 temp
@@ -108,6 +124,7 @@ func toConverterRequest(req *Request) (engine.Request, error) {
 		DestinationWriter: req.DestinationWriter,
 		Format:            req.OutputFormat,
 		AutoDetectFilter:  true,
+		Overwrite:         true,
 		FilterData:        req.FilterData,
 		LoadOptions:       req.LoadOptions,
 	}
@@ -116,6 +133,32 @@ func toConverterRequest(req *Request) (engine.Request, error) {
 		if err := applyOption(&out, key, value); err != nil {
 			return engine.Request{}, newError(ErrInvalidConfig, "validate", "", err)
 		}
+	}
+
+	// Typed fields are applied last so they override the map. Unknown keys
+	// were already rejected above by applyOption.
+	if req.Password != "" {
+		out.Password = req.Password
+	}
+
+	if req.FilterName != "" {
+		out.FilterName = req.FilterName
+	}
+
+	if req.Timeout > 0 {
+		out.Timeout = req.Timeout
+	}
+
+	if req.ReadOnly != nil {
+		out.ReadOnly = *req.ReadOnly
+	}
+
+	if req.Overwrite != nil {
+		out.Overwrite = *req.Overwrite
+	}
+
+	if req.InteractionHandler != nil {
+		out.InteractionHandler = toInternalPolicy(req.InteractionHandler)
 	}
 
 	if out.Format == "" && out.FilterName == "" {
@@ -161,6 +204,13 @@ func applyOption(out *engine.Request, key string, value any) error {
 		}
 
 		out.Timeout = d
+	case "interactionHandler":
+		h, ok := value.(InteractionHandler)
+		if !ok {
+			return fmt.Errorf("option %q must be an InteractionHandler, got %T", key, value)
+		}
+
+		out.InteractionHandler = toInternalPolicy(h)
 	default:
 		return fmt.Errorf("unknown option %q", key)
 	}

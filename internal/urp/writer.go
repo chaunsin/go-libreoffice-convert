@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"sync"
 )
 
 // writer encodes outgoing messages and tracks the last type/OID/TID so they can
@@ -187,11 +188,50 @@ func (w *writer) encodeReply(r *Reply) error {
 	return nil
 }
 
+// frameHeaderSize is the URP block header prepended by frame (writer.cxx:409).
+const frameHeaderSize = 8
+
+// frameBuf is one framed outgoing message. It is held behind a pointer so the
+// pool stores a pointer-like value and recycling costs no interface boxing.
+type frameBuf struct {
+	data []byte
+}
+
+// frameBufPool recycles framed message buffers. Each frame is queued, written
+// once by writeLoop, then has no owner; returning it here reuses the buffer
+// (which can be as large as maxBlockSize) instead of reallocating it per
+// message. sync.Pool is safe for concurrent use and may drop entries at GC, so
+// reuse is an optimization, never a correctness requirement.
+var frameBufPool = sync.Pool{
+	New: func() any { return &frameBuf{data: make([]byte, 0, 256)} },
+}
+
 // frame wraps a message body in the 8-byte block header: big-endian body size
-// followed by message count (writer.cxx:409-416).
-func frame(body []byte) []byte {
-	out := make([]byte, 8, 8+len(body))
-	binary.BigEndian.PutUint32(out[0:4], uint32(len(body)))
-	binary.BigEndian.PutUint32(out[4:8], 1)
-	return append(out, body...)
+// followed by message count (writer.cxx:409-416). The returned buffer is owned
+// by the caller and must be handed to releaseFrame after its bytes are written;
+// it must not be retained past that point.
+func frame(body []byte) *frameBuf {
+	b, ok := frameBufPool.Get().(*frameBuf)
+	if !ok {
+		// Defensive only: this pool is populated exclusively by this file.
+		b = &frameBuf{data: make([]byte, 0, 256)}
+	}
+
+	need := frameHeaderSize + len(body)
+	if cap(b.data) < need {
+		b.data = make([]byte, need)
+	} else {
+		b.data = b.data[:need]
+	}
+
+	binary.BigEndian.PutUint32(b.data[0:4], uint32(len(body)))
+	binary.BigEndian.PutUint32(b.data[4:8], 1)
+	copy(b.data[frameHeaderSize:], body)
+	return b
+}
+
+// releaseFrame returns a framed buffer to the pool. It must be called exactly
+// once for every frame() result after the bytes have been consumed.
+func releaseFrame(b *frameBuf) {
+	frameBufPool.Put(b)
 }

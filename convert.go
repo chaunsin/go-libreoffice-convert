@@ -20,13 +20,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 	"github.com/chaunsin/go-libreoffice-convert/internal/runtime"
 	"github.com/chaunsin/go-libreoffice-convert/internal/runtime/remote"
 	"github.com/chaunsin/go-libreoffice-convert/internal/runtime/standalone"
-	"github.com/chaunsin/go-libreoffice-convert/internal/worker"
 )
 
 // Capabilities is the runtime capability snapshot (design.md §15.2). It is the
@@ -59,8 +57,17 @@ type Converter struct {
 
 // New validates the configuration, brings up the selected runtime, connects
 // the engine through the runtime's transport and captures the LibreOffice
-// version. Any failure releases the resources already acquired.
+// version. Any failure releases the resources already acquired. Startup uses
+// context.Background(); use NewWithContext to bound or cancel it.
 func New(opts ...Option) (*Converter, error) {
+	return NewWithContext(context.Background(), opts...)
+}
+
+// NewWithContext is New with a caller-supplied context that bounds and cancels
+// startup: runtime Start, the engine's per-endpoint dial and the initial
+// capabilities probe all honor ctx. On cancellation or deadline expiry it
+// releases the resources already acquired and returns the resulting error.
+func NewWithContext(ctx context.Context, opts ...Option) (*Converter, error) {
 	var cfg Config
 	for _, opt := range opts {
 		opt(&cfg)
@@ -79,15 +86,18 @@ func New(opts ...Option) (*Converter, error) {
 		return nil, mapRuntimeError(cfg.Mode, err)
 	}
 
-	ctx := context.Background()
 	if startErr := rt.Start(ctx); startErr != nil {
 		_ = rt.Close()
 		return nil, mapRuntimeError(cfg.Mode, startErr)
 	}
 
-	eng, err := buildEngine(&cfg, rt)
+	eng, err := buildEngine(ctx, &cfg, rt)
 	if err != nil {
 		_ = rt.Close()
+
+		if code, ok := startupCode(err); ok {
+			return nil, newError(code, "runtime", "", err)
+		}
 		return nil, newError(ErrUNOConnect, "runtime", "", err)
 	}
 
@@ -129,8 +139,12 @@ func (c *Converter) Convert(ctx context.Context, req *Request) (*Result, error) 
 
 // ConvertBatch converts every request through the identical Convert lifecycle.
 // Results are equal length and same order; a failing item carries its error in
-// Result.Err and does not stop the others. The returned error is non-nil only
-// for wholesale unavailability (every item CLOSED or WORKER_UNAVAILABLE).
+// Result.Err and does not stop the others. ctx cancellation stops dispatch:
+// undelivered items carry the context error, while in-flight tasks are detached
+// from cancellation and converge on their own deadline (the strictest of the
+// caller's remaining deadline, Request.Timeout and WorkerTimeout). The returned
+// error is non-nil only for wholesale unavailability (every item CLOSED or
+// WORKER_UNAVAILABLE).
 func (c *Converter) ConvertBatch(ctx context.Context, requests []*Request) ([]*Result, error) {
 	if c.closed.Load() {
 		return nil, newError(ErrClosed, "batch", "", engine.ErrClosed)
@@ -449,17 +463,6 @@ func (c *Config) validate() error {
 	return nil
 }
 
-// Engine defaults mirrored for root-side fail-fast validation and limit
-// resolution (internal/engine defaultOptions).
-const (
-	defaultMaxOutputSize    int64         = 512 << 20
-	defaultStreamBufferSize               = 64 << 10
-	defaultMaxBufferSize                  = 8 << 20
-	defaultHealthInterval   time.Duration = 10 * time.Second
-	defaultHealthTimeout    time.Duration = 5 * time.Second
-	defaultHealthFailures                 = 3
-)
-
 // validateTuning checks the limits, streaming, health and reconnect fields
 // with the same rules the engine applies, so illegal values fail New with
 // INVALID_CONFIG instead of a misclassified connect error.
@@ -481,19 +484,19 @@ func (c *Config) validateTuning() error {
 
 	buffer := s.BufferSize
 	if buffer == 0 {
-		buffer = defaultStreamBufferSize
+		buffer = engine.DefaultStreamBufferSize
 	}
 
-	if buffer > defaultMaxBufferSize {
-		return fmt.Errorf("stream buffer size must be <= %d bytes", defaultMaxBufferSize)
+	if buffer > engine.DefaultMaxBufferSize {
+		return fmt.Errorf("stream buffer size must be <= %d bytes", engine.DefaultMaxBufferSize)
 	}
 
 	if s.SpillThreshold > 0 && s.SpillThreshold < int64(buffer) {
 		return errors.New("spill threshold must be >= stream buffer size")
 	}
 
-	if s.Prefetch > c.maxWorkers() {
-		return fmt.Errorf("stream prefetch must be between 1 and %d", c.maxWorkers())
+	if s.Prefetch < 0 {
+		return errors.New("stream prefetch must be >= 0")
 	}
 
 	if c.Health.Interval < 0 || c.Health.Timeout < 0 || c.Health.Failures < 0 {
@@ -524,20 +527,6 @@ func (c *Config) validateTuning() error {
 	}
 
 	return nil
-}
-
-// maxWorkers resolves the effective concurrency cap the same way the engine
-// does: MaxWorkers when set, otherwise one worker per endpoint.
-func (c *Config) maxWorkers() int {
-	if c.Pool.MaxWorkers > 0 {
-		return c.Pool.MaxWorkers
-	}
-
-	n := c.Standalone.WorkerCount
-	if c.Mode == ModeRemote {
-		n = len(c.Remote.Endpoints)
-	}
-	return max(n, 1)
 }
 
 func buildRuntime(cfg *Config) (runtime.Runtime, error) {
@@ -575,21 +564,13 @@ func buildRuntime(cfg *Config) (runtime.Runtime, error) {
 // buildEngine wires the runtime's transport into the shared engine through the
 // pool dial seam, so both run modes use the identical UNO bridge and conversion
 // path (design.md §5.1).
-func buildEngine(cfg *Config, rt runtime.Runtime) (*engine.Converter, error) {
-	tr := rt.Transport()
-	dial := func(ctx context.Context, endpoint string, log *slog.Logger) (worker.Session, error) {
-		conn, err := tr.DialContext(ctx, "tcp", endpoint)
-		if err != nil {
-			return nil, err
-		}
-		return worker.NewUnoSessionConn(ctx, conn, log)
-	}
-
+func buildEngine(ctx context.Context, cfg *Config, rt runtime.Runtime) (*engine.Converter, error) {
 	opts := []engine.Option{
 		engine.WithEndpoints(rt.Endpoints()),
 		engine.WithLogger(cfg.logger),
-		engine.WithPoolDial(dial),
+		engine.WithTransportDial(rt.Transport()),
 		engine.WithRecycling(cfg.Pool.MaxTasksPerWorker, cfg.Pool.MaxWorkerLifetime),
+		engine.WithInteractionHandler(toInternalPolicy(cfg.interactionHandler)),
 	}
 	if cfg.Pool.MaxWorkers > 0 {
 		opts = append(opts, engine.WithMaxWorkers(cfg.Pool.MaxWorkers))
@@ -605,7 +586,7 @@ func buildEngine(cfg *Config, rt runtime.Runtime) (*engine.Converter, error) {
 
 	limits := cfg.Limits
 	if !cfg.limitsSet && limits.MaxOutputSize == 0 {
-		limits.MaxOutputSize = defaultMaxOutputSize
+		limits.MaxOutputSize = engine.DefaultMaxOutputSize
 	}
 
 	opts = append(opts, engine.WithLimits(limits.MaxInputSize, limits.MaxOutputSize, limits.AllowedDirs...))
@@ -638,22 +619,22 @@ func buildEngine(cfg *Config, rt runtime.Runtime) (*engine.Converter, error) {
 	if h := cfg.Health; h != (HealthConfig{}) {
 		interval, timeout, failures := h.Interval, h.Timeout, h.Failures
 		if interval == 0 {
-			interval = defaultHealthInterval
+			interval = engine.DefaultHealthInterval
 		}
 
 		if timeout == 0 {
-			timeout = defaultHealthTimeout
+			timeout = engine.DefaultHealthTimeout
 		}
 
 		if failures == 0 {
-			failures = defaultHealthFailures
+			failures = engine.DefaultHealthFailures
 		}
 
 		opts = append(opts, engine.WithHealthCheck(interval, timeout, failures))
 	}
 
 	if p := cfg.Reconnect; p != (ReconnectPolicy{}) {
-		opts = append(opts, engine.WithReconnectPolicy(worker.ReconnectPolicy{
+		opts = append(opts, engine.WithReconnectPolicy(engine.ReconnectPolicy{
 			MaxAttempts:     p.MaxAttempts,
 			InitialInterval: p.InitialInterval,
 			BackoffFactor:   p.BackoffFactor,
@@ -662,5 +643,5 @@ func buildEngine(cfg *Config, rt runtime.Runtime) (*engine.Converter, error) {
 		}))
 	}
 
-	return engine.New(opts...)
+	return engine.NewWithContext(ctx, opts...)
 }

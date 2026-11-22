@@ -54,6 +54,17 @@ type Capabilities struct {
 	filters []Filter
 }
 
+// NewCapabilities builds an immutable snapshot from an already-read runtime
+// and filter table. Production code uses DiscoverCapabilities; this
+// constructor is the seam higher-layer tests use to script a conversion.
+func NewCapabilities(runtime RuntimeInfo, filters []Filter) *Capabilities {
+	cloned := make([]Filter, len(filters))
+	for i := range filters {
+		cloned[i] = cloneFilter(&filters[i])
+	}
+	return &Capabilities{runtime: runtime, filters: cloned}
+}
+
 // Runtime returns the Runtime identity captured with this snapshot.
 func (c *Capabilities) Runtime() RuntimeInfo { return c.runtime }
 
@@ -69,7 +80,15 @@ func (c *Capabilities) Filters() []Filter {
 
 // DiscoverCapabilities reads the actual FilterFactory and TypeDetection
 // services. It fails instead of returning an empty or partially trusted table.
-func (s *Session) DiscoverCapabilities(ctx context.Context) (*Capabilities, error) {
+//
+//nolint:nonamedreturns // named err is required by the deferred protocol marker.
+func (s *Session) DiscoverCapabilities(ctx context.Context) (caps *Capabilities, err error) {
+	// Malformed discovery replies are protocol violations. Marking them here
+	// keeps callers from having to match the "uno: " textual prefix. Typed
+	// causes (context, connection, remote exceptions) remain discoverable
+	// through Unwrap and take precedence when callers classify.
+	defer func() { err = urp.MarkProtocol(err) }()
+
 	factory, err := s.Service(ctx, filterFactoryService, XNameAccess)
 	if err != nil {
 		return nil, fmt.Errorf("uno: discover %s: %w", filterFactoryService, err)

@@ -24,13 +24,17 @@ import (
 // Converter owns the worker pool, the staging directory and the concurrency
 // cap. Build it with New; Close releases everything.
 type Converter struct {
-	opts     Options
-	p        *worker.Pool
-	temp     *tempSpace
-	sem      chan struct{}
-	queue    chan struct{}
-	log      *slog.Logger
-	ownsTemp bool
+	opts  Options
+	p     *worker.Pool
+	temp  *tempSpace
+	sem   chan struct{}
+	queue chan struct{}
+	// maxWorkers is the single concurrency cap used by batch/stream executor
+	// pools. The single-task path uses sem/queue; each task passes through
+	// exactly one gate.
+	maxWorkers int
+	log        *slog.Logger
+	ownsTemp   bool
 	// allowedDirs holds the whitelist bases resolved once at construction
 	// (FR-12). Whether the whitelist is enabled is still decided by
 	// opts.Limits.AllowedDirs, so a configured-but-unresolvable whitelist keeps
@@ -49,8 +53,17 @@ type Converter struct {
 // New validates the options, establishes one session per endpoint (including
 // the first capability probe — AC-023 reports discovery failures instead of
 // building a degraded instance) and starts the health machinery. The staging
-// directory is created or verified here as well.
+// directory is created or verified here as well. Startup uses
+// context.Background(); use NewWithContext to bound or cancel it.
 func New(opts ...Option) (*Converter, error) {
+	return NewWithContext(context.Background(), opts...)
+}
+
+// NewWithContext is New with a caller-supplied context that bounds and cancels
+// startup (the per-endpoint dial and capability probe). On cancellation or
+// deadline expiry it releases the resources already acquired and returns the
+// resulting error.
+func NewWithContext(ctx context.Context, opts ...Option) (*Converter, error) {
 	o := defaultOptions()
 	for _, opt := range opts {
 		opt(&o)
@@ -82,7 +95,7 @@ func New(opts ...Option) (*Converter, error) {
 		poolOpts = append(poolOpts, worker.WithDial(o.PoolDial))
 	}
 
-	p, err := worker.New(context.Background(), endpoints, poolOpts...)
+	p, err := worker.New(ctx, endpoints, poolOpts...)
 	if err != nil {
 		if owned {
 			_ = os.RemoveAll(dir)
@@ -98,11 +111,14 @@ func New(opts ...Option) (*Converter, error) {
 		temp:        newTempSpace(dir, o.TempFileQuota),
 		sem:         make(chan struct{}, maxWorkers),
 		queue:       make(chan struct{}, o.QueueSize),
+		maxWorkers:  maxWorkers,
 		log:         o.Logger,
 		ownsTemp:    owned,
 		allowedDirs: resolveAllowedDirs(o.Limits.AllowedDirs),
 	}
-	c.exec = func(ctx context.Context, req Request) Result { return c.run(ctx, req) }
+	// Batch/stream executor pools are the single admission gate for their
+	// tasks; using run here would apply sem/queue a second time (B15).
+	c.exec = c.runAdmitted
 	return c, nil
 }
 
@@ -179,6 +195,17 @@ func (c *Converter) checkOpen() error {
 	return nil
 }
 
+// reportIOLeak counts and logs a non-cooperative IO callback that outlived its
+// task deadline. The goroutine cannot be killed; observability is the bound.
+func (c *Converter) reportIOLeak() {
+	c.m.ioLeak()
+
+	if c.log != nil {
+		c.log.WarnContext(context.Background(), "converter: io callback outlived task deadline",
+			"contract", "io.Reader/io.Writer must return promptly or honor ctx")
+	}
+}
+
 // run bounds the task by the strictest of the three deadlines (A9), holds the
 // MaxWorkers throttle and delegates to convert.
 func (c *Converter) run(ctx context.Context, req Request) Result {
@@ -189,21 +216,38 @@ func (c *Converter) run(ctx context.Context, req Request) Result {
 	return res
 }
 
-// runTask is the run body without the metrics bookkeeping.
-func (c *Converter) runTask(ctx context.Context, req Request) Result {
+// taskDeadline applies the closed check and derives the strictest per-task
+// deadline. A non-nil result means the task failed before admission.
+func (c *Converter) taskDeadline(ctx context.Context, req Request) (context.Context, context.CancelFunc, *Result) {
 	if err := c.checkOpen(); err != nil {
-		return failedResult(req, classify(OpAcquire, req.Source, err))
+		res := failedResult(req, classify(OpAcquire, req.Source, err))
+		return nil, nil, &res
 	}
 
 	taskCtx, cancel, err := taskContext(ctx, req, c.opts.WorkerTimeout)
 	if err != nil {
-		return failedResult(req, classify(OpAcquire, req.Source, err))
+		res := failedResult(req, classify(OpAcquire, req.Source, err))
+		return nil, nil, &res
 	}
-	defer cancel()
 
 	if err := taskCtx.Err(); err != nil {
-		return failedResult(req, classify(OpAcquire, req.Source, err))
+		cancel()
+
+		res := failedResult(req, classify(OpAcquire, req.Source, err))
+		return nil, nil, &res
 	}
+
+	return taskCtx, cancel, nil
+}
+
+// runTask is the run body without the metrics bookkeeping. It owns the
+// single-task admission gate (running slot + bounded queue).
+func (c *Converter) runTask(ctx context.Context, req Request) Result {
+	taskCtx, cancel, failed := c.taskDeadline(ctx, req)
+	if failed != nil {
+		return *failed
+	}
+	defer cancel()
 
 	// Take a running slot immediately when one is free; otherwise wait in the
 	// bounded queue. A full queue fails fast instead of growing without bound
@@ -229,6 +273,37 @@ func (c *Converter) runTask(ctx context.Context, req Request) Result {
 	defer func() { <-c.sem }()
 
 	return c.convert(taskCtx, req)
+}
+
+// runAdmitted is the executor used by batch/stream. It applies metrics and the
+// same deadline rules as run but no sem/queue gate: those paths already bound
+// in-flight work with an executor pool of workerLimit goroutines, so adding a
+// second gate would be redundant (B15).
+func (c *Converter) runAdmitted(ctx context.Context, req Request) Result {
+	c.m.taskStart()
+	res := c.convertWithoutAdmission(ctx, req)
+	c.m.taskDone(res)
+	return res
+}
+
+// convertWithoutAdmission applies deadlines and conversion, nothing else.
+func (c *Converter) convertWithoutAdmission(ctx context.Context, req Request) Result {
+	taskCtx, cancel, failed := c.taskDeadline(ctx, req)
+	if failed != nil {
+		return *failed
+	}
+	defer cancel()
+
+	return c.convert(taskCtx, req)
+}
+
+// workerLimit is the single concurrency cap for batch/stream executor pools.
+// Hand-built test Converters that omit maxWorkers fall back to the sem cap.
+func (c *Converter) workerLimit() int {
+	if c.maxWorkers > 0 {
+		return c.maxWorkers
+	}
+	return cap(c.sem)
 }
 
 // taskContext derives the effective per-task deadline: the strictest of the

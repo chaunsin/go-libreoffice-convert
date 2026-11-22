@@ -29,6 +29,8 @@ Flags:
   -P, --password-file F      read password from first line of F ('-' for stdin)
       --filter-data JSON     per-filter export options (e.g. '{"Quality":90}')
       --load-options JSON    MediaDescriptor load properties
+      --interaction-policy P interaction policy: observe|abort|password (default password)
+      --interaction-log F    write de-identified interaction events to F (only with --interaction-policy=observe)
   -h, --help                 help for convert
 
 Notes:
@@ -47,13 +49,15 @@ Exit Codes: 0 success, 1 usage error, 2 conversion failure.
 }
 
 type convertFlags struct {
-	format       string
-	filterName   string
-	readOnly     bool
-	password     string
-	passwordFile string
-	filterData   string
-	loadOptions  string
+	format            string
+	filterName        string
+	readOnly          bool
+	password          string
+	passwordFile      string
+	filterData        string
+	loadOptions       string
+	interactionPolicy string
+	interactionLog    string
 }
 
 func newConvertFlagSet(flags *convertFlags) *flag.FlagSet {
@@ -79,11 +83,16 @@ func newConvertFlagSet(flags *convertFlags) *flag.FlagSet {
 
 	fs.StringVar(&flags.loadOptions, "load-options", "", "JSON object of MediaDescriptor load properties")
 
+	fs.StringVar(&flags.interactionPolicy, "interaction-policy", "password", "interaction policy: observe|abort|password")
+	fs.StringVar(&flags.interactionLog, "interaction-log", "", "write de-identified interaction events to this file (only with --interaction-policy=observe)")
+
 	return fs
 }
 
 // cmdConvert implements `convert SRC DST --format F [--filter N]`.
-func cmdConvert(args []string, cfg func() []loconvert.Option, parent context.Context) int {
+//
+//nolint:nonamedreturns // the deferred log write can upgrade the exit code.
+func cmdConvert(args []string, cfg func() []loconvert.Option, parent context.Context) (code int) {
 	var flags convertFlags
 
 	fs := newConvertFlagSet(&flags)
@@ -118,6 +127,10 @@ func cmdConvert(args []string, cfg func() []loconvert.Option, parent context.Con
 		return failUsage("output path: %v", err)
 	}
 
+	if sameFile(src, dst) {
+		return failUsage("output path would overwrite source file %q; choose a different destination", src)
+	}
+
 	pw, err := resolveConvertPassword(flags.password, flags.passwordFile)
 	if err != nil {
 		return failUsage("%v", err)
@@ -133,11 +146,28 @@ func cmdConvert(args []string, cfg func() []loconvert.Option, parent context.Con
 		return failUsage("--load-options: %v", err)
 	}
 
+	policy, err := interactionPolicy(flags.interactionPolicy, pw)
+	if err != nil {
+		return failUsage("%v", err)
+	}
+
+	warnUnusedInteractionLog(flags.interactionLog, flags.interactionPolicy)
+
 	c, err := loconvert.New(cfg()...)
 	if err != nil {
 		return failUsage("configuration error: %v", err)
 	}
 	defer func() { _ = c.Close() }()
+
+	defer func() {
+		if logErr := writeInteractionLog(flags.interactionLog, policy); logErr != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "lo-convert: interaction log: %v\n", logErr)
+
+			if flags.interactionLog != "" && code == exitOK {
+				code = exitFailed
+			}
+		}
+	}()
 
 	ctx, cancel := defaultCtx(parent)
 	defer cancel()
@@ -147,9 +177,10 @@ func cmdConvert(args []string, cfg func() []loconvert.Option, parent context.Con
 		OutputPath:   dst,
 		OutputFormat: flags.format,
 		Options: map[string]any{
-			"filter":   flags.filterName,
-			"readOnly": flags.readOnly,
-			"password": pw,
+			"filter":             flags.filterName,
+			"readOnly":           flags.readOnly,
+			"password":           pw,
+			"interactionHandler": policy,
 		},
 		FilterData:  fdata,
 		LoadOptions: lopts,

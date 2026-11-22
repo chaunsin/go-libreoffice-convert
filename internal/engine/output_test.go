@@ -359,7 +359,7 @@ func TestFinalizeOutputWriter(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := c.finalizeOutput(context.Background(), tmp, "", &buf); err != nil {
+	if err := c.finalizeOutput(context.Background(), tmp, "", &buf, true); err != nil {
 		t.Fatalf("finalizeOutput writer: %v", err)
 	}
 
@@ -368,7 +368,7 @@ func TestFinalizeOutputWriter(t *testing.T) {
 	}
 
 	// Failure case: missing temp file
-	if err := c.finalizeOutput(context.Background(), filepath.Join(dir, "nonexistent"), "", &buf); err == nil {
+	if err := c.finalizeOutput(context.Background(), filepath.Join(dir, "nonexistent"), "", &buf, true); err == nil {
 		t.Fatal("finalizeOutput expected error for nonexistent temp file, got nil")
 	}
 }
@@ -385,7 +385,7 @@ func TestFinalizeOutputFile(t *testing.T) {
 	}
 
 	dest := filepath.Join(dir, "final.pdf")
-	if err := c.finalizeOutput(context.Background(), tmp, dest, nil); err != nil {
+	if err := c.finalizeOutput(context.Background(), tmp, dest, nil, true); err != nil {
 		t.Fatalf("finalizeOutput file: %v", err)
 	}
 
@@ -396,9 +396,60 @@ func TestFinalizeOutputFile(t *testing.T) {
 
 	// Destination outside allowed dirs
 	outside := filepath.Join(t.TempDir(), "forbidden.pdf")
-	if err := c.finalizeOutput(context.Background(), tmp, outside, nil); !errors.Is(err, ErrInvalidRequest) {
+	if err := c.finalizeOutput(context.Background(), tmp, outside, nil, true); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("finalizeOutput outside allowed dirs err = %v, want ErrInvalidRequest", err)
 	}
+}
+
+// TestFinalizeOutputOverwrite verifies A3: overwrite=false refuses to replace an
+// existing destination (leaving it intact), overwrite=true replaces it, and a
+// missing destination is allowed regardless of the flag.
+func TestFinalizeOutputOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	c := &Converter{opts: defaultOptions()}
+
+	newTmp := func() string {
+		tmp := filepath.Join(dir, "tmp.pdf")
+		if err := os.WriteFile(tmp, []byte("new"), 0o600); err != nil {
+			t.Fatalf("write tmp: %v", err)
+		}
+		return tmp
+	}
+
+	dest := filepath.Join(dir, "final.pdf")
+	if err := os.WriteFile(dest, []byte("old"), 0o600); err != nil {
+		t.Fatalf("write dest: %v", err)
+	}
+
+	t.Run("false refuses existing destination", func(t *testing.T) {
+		err := c.finalizeOutput(context.Background(), newTmp(), dest, nil, false)
+		if !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("err = %v, want ErrInvalidRequest", err)
+		}
+
+		data, readErr := os.ReadFile(dest)
+		if readErr != nil || string(data) != "old" {
+			t.Fatalf("destination was modified: %q (err %v)", data, readErr)
+		}
+	})
+
+	t.Run("true replaces existing destination", func(t *testing.T) {
+		if err := c.finalizeOutput(context.Background(), newTmp(), dest, nil, true); err != nil {
+			t.Fatalf("overwrite=true: %v", err)
+		}
+
+		data, readErr := os.ReadFile(dest)
+		if readErr != nil || string(data) != "new" {
+			t.Fatalf("destination = %q (err %v), want new", data, readErr)
+		}
+	})
+
+	t.Run("false allows missing destination", func(t *testing.T) {
+		fresh := filepath.Join(dir, "fresh.pdf")
+		if err := c.finalizeOutput(context.Background(), newTmp(), fresh, nil, false); err != nil {
+			t.Fatalf("missing destination with overwrite=false: %v", err)
+		}
+	})
 }
 
 func TestCopyFileErrors(t *testing.T) {
@@ -446,6 +497,24 @@ func TestCtxWriter(t *testing.T) {
 	n, err = cw.Write([]byte("world"))
 	if !errors.Is(err, context.Canceled) || n != 0 {
 		t.Fatalf("cw.Write on canceled context got (%d, %v), want (0, context.Canceled)", n, err)
+	}
+}
+
+func TestNextExportWatchInterval(t *testing.T) {
+	want := []time.Duration{
+		2 * exportWatchInterval,
+		4 * exportWatchInterval,
+		8 * exportWatchInterval,
+		exportWatchMaxInterval,
+		exportWatchMaxInterval,
+	}
+
+	cur := exportWatchInterval
+	for i, exp := range want {
+		cur = nextExportWatchInterval(cur)
+		if cur != exp {
+			t.Fatalf("step %d: interval = %v, want %v", i, cur, exp)
+		}
 	}
 }
 

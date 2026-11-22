@@ -99,10 +99,10 @@ func (p *fakePeer) reply(t *testing.T, r *Reply) {
 		t.Fatalf("peer writeReply: %v", err)
 	}
 
-	body := frame(p.w.enc.buf)
+	msg := frame(p.w.enc.buf)
 	p.mu.Unlock()
 
-	if _, err := p.nc.Write(body); err != nil {
+	if _, err := p.nc.Write(msg.data); err != nil {
 		t.Fatalf("peer write: %v", err)
 	}
 }
@@ -119,17 +119,17 @@ func (p *fakePeer) request(t *testing.T, r *Request) {
 		t.Fatalf("peer writeRequest: %v", err)
 	}
 
-	body := frame(p.w.enc.buf)
+	msg := frame(p.w.enc.buf)
 	p.mu.Unlock()
 
-	if _, err := p.nc.Write(body); err != nil {
+	if _, err := p.nc.Write(msg.data); err != nil {
 		t.Fatalf("peer write: %v", err)
 	}
 }
 
-func (p *fakePeer) setCurrentContext(on bool) {
+func (p *fakePeer) setCurrentContext() {
 	p.mu.Lock()
-	p.w.currentContextOn = on
+	p.w.currentContextOn = true
 	p.mu.Unlock()
 }
 
@@ -245,7 +245,7 @@ func TestHandshakePeerCommits(t *testing.T) {
 		t.Fatalf("our commitChange reply = %#v, want success", commitReply)
 	}
 
-	p.setCurrentContext(true)
+	p.setCurrentContext()
 
 	waitHandshake(t, done)
 
@@ -574,6 +574,29 @@ func TestZeroMessageCountRejected(t *testing.T) {
 	}
 }
 
+func TestCloseDrainsQueuedFrames(t *testing.T) {
+	client, server := net.Pipe()
+	defer func() { _ = server.Close() }()
+
+	c := &Conn{
+		nc:       client,
+		pending:  map[string]*Request{},
+		waiters:  map[string]chan *incomingReply{},
+		expired:  map[string]time.Time{},
+		exported: map[string]ExportedObject{},
+		queue:    []*frameBuf{frame([]byte("queued-a")), frame([]byte("queued-b"))},
+	}
+	c.outCond = sync.NewCond(&c.mu)
+
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if len(c.queue) != 0 {
+		t.Fatalf("queue len = %d after Close, want 0 (frames leaked to the pool)", len(c.queue))
+	}
+}
+
 func newFakePeer(nc net.Conn) *fakePeer {
 	p := &fakePeer{
 		nc:       nc,
@@ -635,7 +658,7 @@ func negotiatedPair(t *testing.T) (*Conn, *fakePeer) {
 	commit := p.nextRequest(t)
 	p.reply(t, &Reply{TID: commit.TID, Method: MethodCommitChange})
 	waitHandshake(t, done)
-	p.setCurrentContext(true)
+	p.setCurrentContext()
 
 	return c, p
 }

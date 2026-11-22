@@ -540,11 +540,11 @@ linters:
           skipBalanced: true
         hugeParam:
           # 触发警告的字节大小。
-          # 默认值：80。本仓库按值传递 Request(160B，含 per-request Password 与
-          # FilterData/LoadOptions)/FilterView(96B) 是 API 契约（不可变值对象，
-          # FR-03/FR-10），阈值放宽到 176 以避免给多处签名统一加 nolint 或把公开
-          # API 改成指针。
-          sizeThreshold: 176
+          # 默认值：80。本仓库按值传递 Request(176B：含 per-request Password、
+          # FilterData/LoadOptions 及 M6 新增的 InteractionHandler 策略字段) 与
+          # FilterView(96B) 是 API 契约（不可变值对象，FR-03/FR-10），阈值放宽到
+          # 192 以避免给多处签名统一加 nolint 或把公开 API 改成指针。
+          sizeThreshold: 192
         ifElseChain:
           # 触发警告的 if-else 块最小数量。
           # 默认值：2
@@ -563,7 +563,7 @@ linters:
         rangeValCopy:
           # 触发警告的字节大小。Request 按值传递是 API 契约，见 hugeParam 说明。
           # 默认值：128
-          sizeThreshold: 176
+          sizeThreshold: 192
           # 是否检查测试函数。
           # 默认值：true
           skipTestFuncs: true

@@ -11,7 +11,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/runtime"
 	"github.com/chaunsin/go-libreoffice-convert/transport"
@@ -24,7 +23,6 @@ var _ runtime.Runtime = (*Runtime)(nil)
 // address of the Go client.
 type Endpoint struct {
 	ID      string
-	Network string
 	Address string
 }
 
@@ -33,9 +31,6 @@ type Config struct {
 	Endpoints []Endpoint
 	SSH       transport.SSHConfig
 	Transport transport.Transport
-	// ConnectTimeout is kept for config symmetry but not consulted: the worker
-	// pool bounds every dial (initial and reconnect) with its DialTimeout.
-	ConnectTimeout time.Duration
 }
 
 // Runtime owns the remote endpoints and the secure transport used to reach
@@ -85,8 +80,9 @@ func New(cfg Config) (*Runtime, error) { //nolint:gocritic // hugeParam: Config 
 	return &Runtime{cfg: cfg, tr: tr}, nil
 }
 
-// Start validates readiness. Remote connections are dialed lazily by the
-// engine, so there is no process to launch here.
+// Start validates readiness. Remote connections are dialed by the engine
+// during NewWithContext (concurrently, all-or-nothing), so there is no
+// process to launch here.
 func (r *Runtime) Start(_ context.Context) error { return nil }
 
 // Endpoints returns the configured remote addresses.

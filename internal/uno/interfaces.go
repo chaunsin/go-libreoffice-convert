@@ -373,6 +373,8 @@ func NewRegistry() *urp.Registry {
 	} {
 		r.Register(t)
 	}
+
+	registerInteractionTypes(r)
 	return r
 }
 

@@ -30,6 +30,17 @@ soffice --headless --norestore --nodefault --nofirststartwizard \
 
 多 Worker：Standalone 用 `Config.Standalone.WorkerCount`（每 worker 一个自有进程 + 独立 Profile + loopback 端口）；Remote 用 `Config.Remote.Endpoints` 每 endpoint 一个 Worker。多实例请使用**不同端口 + 不同 Profile**（例如 2002/2003），不要复用同一 Profile。
 
+启动时 `NewWithContext` **并发**拨号所有 endpoint，上限为一次 `DialTimeout` 而不是 `N × DialTimeout`。语义为**全有或全无**：任一 endpoint 连接失败则关闭已成功的连接并返回错误，Converter 不会以部分 Worker 启动；连接错误用 `errors.Join` 汇总，可用 `errors.Is` 匹配其中的 dial/context 错误。
+
+### 1.1 SSH 连接模型与容量（Phase 3 评估结论）
+
+审查建议「评估 SSH 连接复用」（C10）。结论：**保持每个 Worker 一条独立 SSH 连接，不在 v1.0 复用单条 SSH client**，理由与容量口径如下：
+
+- **生命周期必须一一对应**：`SSHTransport.DialContext` 每次新建 TCP + SSH client + forwarded channel，`managedConn.Close` 一次释放三者（design.md §3.4）。共享 client 会让「一个 Worker 断连/重连」误伤仍在使用同一 client 的其他 Worker，破坏 FR-08 的单 Worker 摘除/回收边界；要正确复用就得引入引用计数与失效重建，反而增加安全敏感路径的复杂度。
+- **容量影响（必须据此规划）**：Remote 模式下 `N` 个 Worker = `N` 次 SSH 握手 + `N` 个 keepalive 定时器 + `N` 条 forwarded channel；每次重连都会完整重做主机密钥校验与公钥认证。SSH 服务器端 `MaxSessions`/`MaxStartups` 与文件描述符上限须 ≥ Worker 数（含短时重连并发），否则会出现 `TRANSPORT_DIAL_FAILED`/`SSH_AUTH_FAILED` 激增。
+- **可观测性补偿**：worker 级指标已暴露 `Metrics().Workers*`、`Reconnects`、`Workers[]`（每 worker 的 endpoint/状态/服务任务数/连接时间）与 `ActiveTasks`（全部入口在飞任务数）；`QueueDepth` 只统计单次 `Convert` 的排队深度，批量/流式不经过该队列，**不可用它判断 Worker 容量**。扩容判断应看 `Workers[]`/`WorkersBusy`/`Reconnects` 与 `ActiveTasks`；导出耗时分布见 `ExportCount`/`ExportTotalNs`/`ExportMaxNs`。
+- 若未来引入复用，应作为独立设计变更处理：先定义共享 client 的引用计数、失效探测与关闭协议，再改 `SSHTransport`，不允许为省一次握手而牺牲隔离性。
+
 ## 2. 共享文件系统（D3）
 
 LO 通过 `file://` URL 读写，因此路径必须对 **LO 进程**可见且一致：
@@ -60,8 +71,9 @@ LO 通过 `file://` URL 读写，因此路径必须对 **LO 进程**可见且一
 
 - 密码由调用方按请求提供（SDK `Request.Options["password"]`；CLI `convert --password` / `--password-file`（`-` 读 stdin）/ `LO_PASSWORD` 环境变量，优先级依次递减；`batch --passwords` / `--password-file` 按 FILE 顺序一一对应），SDK 只把它作为 UNO `MediaDescriptor.Password` 传给 LO，**解密发生在 LO 进程内**：SDK 不保存、不缓存、不写日志、不回显到错误消息、不生成临时明文文件。
 - 命令行 `--password` / `--passwords` 会进入 shell history 与进程参数列表（同主机用户可见）；生产环境优先用 `--password-file`（权限 `0600`、用后清理）、`LO_PASSWORD` 或由应用从密钥管理系统注入。URP 只绑 loopback，避免密码随网络外泄。
-- 密码错误/缺失返回公共码 `DOCUMENT_LOAD_FAILED`（引擎内部 `ENCRYPTED_DOCUMENT`），Worker 按 FR-08 保持可复用；若批量中大量任务密码错误，应检查上游密码映射而不是等待健康检查。
-- 无 `InteractionHandler`：不提供交互式密码输入，也不支持运行时回调询问密码；需要动态交互的场景不在 v1.0 范围。
+- 密码错误/缺失返回公共码 `DOCUMENT_LOAD_FAILED`（引擎内部 `ENCRYPTED_DOCUMENT`）；注入交互策略且观测到 `PASSWORD_REENTER` 时返回独立的 `WRONG_PASSWORD`。两类均为请求级失败，Worker 按 FR-08 保持可复用；若批量中大量任务密码错误，应检查上游密码映射而不是等待健康检查。
+- M6 起支持程序化 `InteractionHandler`：SDK `WithInteractionHandler(...)` / `Options["interactionHandler"]`（请求级优先），CLI `--interaction-policy=observe|abort|password` 与 `--interaction-log`。导出对象仅在单条 `Conn` 内可见、每任务独立 OID 且任务结束即 Unexport；headless 仍不弹窗、不等待人工输入。日志写入前脱敏，密码不落盘；`--interaction-log` 文件以 `0600` 创建，写入失败会在 stderr 告警并让命令以非零码退出。零策略注入时不导出对象，与 v1.0 部署行为一致。
+- 旧 Runtime 若不支持导出对象协商，会自动降级到有界 CFB 流名 / ODF manifest 兜底（不整体失败、不误判）；**不支持的旧版本区间未实测**，不得据此宣称兼容（见 [兼容性记录](compatibility.md)）。
 
 ## 5. 责任划分（PRD §5.2）
 

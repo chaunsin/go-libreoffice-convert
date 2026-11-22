@@ -64,7 +64,10 @@ func NewSSH(cfg SSHConfig) (*SSHTransport, error) {
 // DialContext implements Transport. address is the UNO endpoint as reachable
 // from the SSH server (design.md §7.2), not a public address. Each call builds
 // an independent SSH session so its lifetime maps one-to-one onto the returned
-// connection (design.md §3.4).
+// connection (design.md §3.4). Reusing one shared client across workers was
+// evaluated in Phase 3 and deliberately rejected: it would couple one worker's
+// teardown to every other worker sharing the client; see docs/deployment.md §1.1
+// for the capacity sizing this one-connection-per-worker model requires.
 func (t *SSHTransport) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	tcp, err := t.dialTCP(ctx)
 	if err != nil {

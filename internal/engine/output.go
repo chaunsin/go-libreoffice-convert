@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
+	"syscall"
 	"time"
 )
 
@@ -79,10 +81,26 @@ func (c *Converter) validateOutput(path, format string) (int64, bool, error) {
 	return info.Size(), true, nil
 }
 
-// exportWatchInterval bounds how far a remote export may overshoot the cap
-// between two Stat polls. storeToURL writes through LibreOffice, so the SDK
-// cannot intercept the byte stream and must poll the file and cancel instead.
+// exportWatchInterval is the initial gap between Stat polls of a remote export.
+// storeToURL writes through LibreOffice, so the SDK cannot intercept the byte
+// stream and must poll the file and cancel instead.
 const exportWatchInterval = 100 * time.Millisecond
+
+// exportWatchMaxInterval caps the backoff so an idle export is still checked
+// at least once per second. Active growth keeps the short interval (tight
+// MaxOutputSize detection); a stable file backs off to avoid hammering a slow
+// remote filesystem once per task.
+const exportWatchMaxInterval = time.Second
+
+// nextExportWatchInterval doubles the poll interval up to the cap. Keeping it a
+// pure helper makes the backoff schedule testable without wall-clock waits.
+func nextExportWatchInterval(current time.Duration) time.Duration {
+	next := 2 * current
+	if next > exportWatchMaxInterval {
+		return exportWatchMaxInterval
+	}
+	return next
+}
 
 // exportWatchResult is the watchdog outcome. err is non-nil when the watchdog
 // aborted the export; held is the byte count charged to the staging quota that
@@ -95,8 +113,11 @@ type exportWatchResult struct {
 // watchExport polls the export temp file while LibreOffice writes it remotely.
 // It enforces MaxOutputSize and charges observed growth against the staging
 // quota; either violation cancels the export context so storeToURL aborts
-// early instead of filling the disk. The returned channel receives exactly one
-// result once ctx is done or a violation fired.
+// early instead of filling the disk. Polls start at exportWatchInterval and
+// back off exponentially while the file is stable, so a batch of long exports
+// does not issue a Stat every 100ms per task against a remote filesystem.
+// The returned channel receives exactly one result once ctx is done or a
+// violation fired.
 func (c *Converter) watchExport(ctx context.Context, cancel context.CancelFunc, path string) <-chan exportWatchResult {
 	done := make(chan exportWatchResult, 1)
 
@@ -104,21 +125,23 @@ func (c *Converter) watchExport(ctx context.Context, cancel context.CancelFunc, 
 		var held int64
 
 		limit := c.opts.Limits.MaxOutputSize
-		ticker := time.NewTicker(exportWatchInterval)
+		interval := exportWatchInterval
+		timer := time.NewTimer(interval)
 
-		defer ticker.Stop()
+		defer timer.Stop()
 
 		for {
 			select {
 			case <-ctx.Done():
 				done <- exportWatchResult{held: held}
 				return
-			case <-ticker.C:
+			case <-timer.C:
 			}
 
 			info, err := os.Stat(path)
 			if err != nil {
-				// LibreOffice may not have created the file yet.
+				// File not created yet: keep the short interval until it exists.
+				timer.Reset(interval)
 				continue
 			}
 
@@ -149,25 +172,56 @@ func (c *Converter) watchExport(ctx context.Context, cancel context.CancelFunc, 
 				}
 
 				held = size
+				// Active growth: return to the short interval so a breach is
+				// caught before the export grows far past the cap. A file that
+				// later goes stable backs off again.
+				interval = exportWatchInterval
+				timer.Reset(interval)
+				continue
 			}
+
+			// Stable (or shrinking) file: back off to reduce Stat load.
+			interval = nextExportWatchInterval(interval)
+			timer.Reset(interval)
 		}
 	}()
 
 	return done
 }
 
+// refuseExistingDest rejects a path-mode destination that already exists when
+// overwrite is disabled. It is checked at validation (fail fast) and again at
+// the atomic replace point, so a destination created after validation cannot be
+// silently overwritten (TOCTOU). Stream destinations (dest == "") are exempt.
+func refuseExistingDest(dest string, overwrite bool) error {
+	if overwrite || dest == "" {
+		return nil
+	}
+
+	if _, err := os.Stat(dest); err == nil {
+		return fmt.Errorf("%w: destination %q already exists and overwrite is disabled", ErrInvalidRequest, dest)
+	}
+
+	return nil
+}
+
 // finalizeOutput moves the validated export to its final place: an atomic
 // rename onto the destination path, or a streamed copy into
 // DestinationWriter. The destination is re-resolved and re-checked here so a
-// symlink swapped after validation cannot redirect the rename (C-L5).
-func (c *Converter) finalizeOutput(ctx context.Context, tmp, destination string, writer io.Writer) error {
+// symlink swapped after validation cannot redirect the rename (C-L5). When
+// overwrite is false an existing destination is refused instead of replaced.
+func (c *Converter) finalizeOutput(ctx context.Context, tmp, destination string, writer io.Writer, overwrite bool) error {
 	if writer != nil {
-		_, err := copyFile(ctx, writer, tmp, c.opts.StreamBufferSize)
+		_, err := copyFile(ctx, writer, tmp, c.opts.StreamBufferSize, c.reportIOLeak)
 		return err
 	}
 
 	dest, err := c.resolveWhitelisted(destination)
 	if err != nil {
+		return err
+	}
+
+	if err := refuseExistingDest(dest, overwrite); err != nil {
 		return err
 	}
 
@@ -179,8 +233,14 @@ func (c *Converter) finalizeOutput(ctx context.Context, tmp, destination string,
 
 // replaceFile renames tmp onto destination. POSIX rename replaces the target
 // atomically; Windows cannot overwrite an existing target with os.Rename, so
-// it degrades to remove-then-rename (FR-06 / A4: compile-verified only).
+// it degrades to remove-then-rename (FR-06 / A4: compile-verified only). The
+// payload is synced before the rename and the parent directory after it, so a
+// crash cannot leave the destination pointing at unsynced data.
 func replaceFile(tmp, dst string) error {
+	if err := syncFile(tmp); err != nil {
+		return fmt.Errorf("converter: sync export %q: %w", tmp, err)
+	}
+
 	err := os.Rename(tmp, dst)
 	if err != nil && runtime.GOOS == "windows" && errors.Is(err, os.ErrExist) {
 		if rmErr := os.Remove(dst); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
@@ -189,13 +249,59 @@ func replaceFile(tmp, dst string) error {
 
 		err = os.Rename(tmp, dst)
 	}
-	return err
+
+	if err != nil {
+		return err
+	}
+
+	return syncDir(filepath.Dir(dst))
+}
+
+// syncFile flushes a file's data to stable storage before it is published.
+func syncFile(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+
+	return f.Sync()
+}
+
+// syncDir flushes the directory entry created by rename. Windows cannot open
+// a directory as a file, and several Unix filesystems reject directory fsync;
+// both degrade to payload-only durability instead of failing a published
+// conversion (FR-06 / A4: compile-verified only).
+func syncDir(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+
+	if err := f.Sync(); err != nil && !unsupportedSync(err) {
+		return err
+	}
+	return nil
+}
+
+// unsupportedSync reports filesystems that reject fsync on a directory fd.
+// The rename has already published the output there, so this is best-effort
+// durability rather than a conversion failure (NFS/FUSE/overlay/tmpfs).
+func unsupportedSync(err error) bool {
+	return errors.Is(err, syscall.EINVAL) ||
+		errors.Is(err, syscall.EOPNOTSUPP) ||
+		errors.Is(err, syscall.ENOTSUP)
 }
 
 // copyFile streams a file into w in StreamBufferSize chunks. A hung writer
 // cannot hold the task past its deadline (runIO); ctxWriter also stops the
 // copy at the next chunk boundary once ctx is done.
-func copyFile(ctx context.Context, w io.Writer, path string, bufSize int) (int64, error) {
+func copyFile(ctx context.Context, w io.Writer, path string, bufSize int, onLeak ...func()) (int64, error) {
 	return runIO(ctx, func() (int64, error) {
 		f, err := os.Open(path) //nolint:gosec // path is the converter-owned export temp file.
 		if err != nil {
@@ -205,10 +311,10 @@ func copyFile(ctx context.Context, w io.Writer, path string, bufSize int) (int64
 
 		n, err := io.CopyBuffer(ctxWriter{ctx: ctx, w: w}, f, make([]byte, bufSize))
 		if err != nil {
-			return n, fmt.Errorf("converter: copy export to writer: %w", err)
+			return n, chainedError{sentinel: ErrIO, cause: fmt.Errorf("converter: copy export to writer: %w", err)}
 		}
 		return n, nil
-	})
+	}, onLeak...)
 }
 
 // ctxWriter rejects writes once ctx is done, so an abandoned copy stops at the

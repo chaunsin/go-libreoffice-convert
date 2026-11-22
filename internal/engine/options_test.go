@@ -177,9 +177,15 @@ func TestOptionsValidation(t *testing.T) {
 		o := optsFor(1)
 		o.MaxWorkers = 1
 
-		o.StreamPrefetch = 2
+		// Prefetch is queue depth, not concurrency: it may exceed MaxWorkers.
+		o.StreamPrefetch = 8
+		if err := o.validate(1); err != nil {
+			t.Fatalf("prefetch above MaxWorkers rejected: %v", err)
+		}
+
+		o.StreamPrefetch = -1
 		if err := o.validate(1); err == nil {
-			t.Fatal("prefetch above MaxWorkers accepted")
+			t.Fatal("negative prefetch accepted")
 		}
 	})
 
@@ -291,8 +297,8 @@ func TestDefaultOptionsAreDocumentedValues(t *testing.T) {
 		t.Errorf("temp quota = %d", o.TempFileQuota)
 	}
 
-	if o.Limits.MaxOutputSize != defaultMaxOutputSize {
-		t.Errorf("default max output size = %d, want %d", o.Limits.MaxOutputSize, defaultMaxOutputSize)
+	if o.Limits.MaxOutputSize != DefaultMaxOutputSize {
+		t.Errorf("default max output size = %d, want %d", o.Limits.MaxOutputSize, DefaultMaxOutputSize)
 	}
 
 	if o.Logger != slog.Default() {

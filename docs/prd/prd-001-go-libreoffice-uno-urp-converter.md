@@ -15,6 +15,7 @@
 | 本文 `prd-001-go-libreoffice-uno-urp-converter.md` | 决策 D1~D5、硬约束 H1~H8、目标与用户故事、分层与概念、关键决策、非功能性需求、里程碑、决策记录 A1~A22、移交 SPEC 项 | 主文档：做什么 / 为什么 / 验收边界 |
 | [`prd-001-fr-ac.md`](prd-001-fr-ac.md) | FR-01~FR-20 完整定义、失败闭环映射表、AC-001~AC-030 验收指标表、FR↔AC↔US↔里程碑追踪矩阵 | 子文档 A：具体功能与判定口径 |
 | [`prd-001-appendix.md`](prd-001-appendix.md) | 痛点与方案对照、最高风险与 R1~R8、矛盾消解 CR-1~CR-10、三份评审档案、官方参考与源码研究顺序 | 附录（ADR）：为什么这么定 |
+| [`prd-002-interaction-handler.md`](prd-002-interaction-handler.md) | M6 交互处理器需求：FR-21~FR-26、AC-031~AC-040、Q1~Q4 定稿与文档同步清单 | 后续里程碑 PRD：双向交互能力 |
 
 > **引用约定**：本文出现的 `FR-xx` / `AC-xxx` 定义见子文档 A；`CR-x` / `R-x` / ADR 章节见附录；`D/H/A/US/M/G` 编号定义见本文。三份文件共同构成完整 PRD v1.2，拆分只改变组织方式，**未删减任何需求、验收项或决策记录**。
 
@@ -324,7 +325,10 @@ Application / CLI
 | M3 SDK / Pool / CLI / Batch / 流式 | 公共 API、Worker 池、超时、重连策略、错误分类、`ConvertBatch`、**流式管道与缓冲配置（FR-19/FR-20）**、CLI、Runtime 信息 | 业务程序与 CLI 可稳定使用；AC-002～AC-011、AC-013～AC-018、AC-021～AC-029 通过 |
 | M4 兼容性与稳定性 | 版本矩阵、压力/故障测试（含大批量流式）、Worker 摘除与重连、异常文档 | 矩阵与故障测试通过并记录；1000 次连续转换 **SDK 侧无失败**、无 Worker / 临时文件泄漏；AC-019、AC-020、AC-030 |
 | M5 发布 | README、SDK/协议/兼容文档、流式与缓冲说明、CI、Go Module + CLI 发布 | 外部 Go 项目可 `import` 集成；`CGO_ENABLED=0` 与 Go 1.26 双版本 CI 通过；AC-012 |
+| M6 交互处理器（子阶段 M6a/M6b/M6c） | M6a URP 双向基础设施（导出对象 / Method 表 / 入站队列）；M6b `internal/interaction` + SDK 策略注入 + CLI；M6c 密码误判修复与分类优先级 | W0 协议数值与 W8 CFB 兜底数据须实测回填（已回填，见 `docs/reports/m6-interaction-report.md`）；AC-031~AC-040；零策略注入行为与 v1.0 一致 |
 
+> **M6 子阶段命名规则**：以「里程碑 + 小写字母」表示同一里程碑内的顺序子阶段（M6a → M6b → M6c），不另立里程碑编号。
+>
 > 里程碑门槛中的 AC 编号见 [子文档 A](prd-001-fr-ac.md#ac-table)。每阶段完成后更新开发文档与兼容性记录。**里程碑 M0 是全项目一票否决门槛**：未通过即停止 URP 路线后续开发并触发方案复评，不得用不完整协议实现勉强推进。任何替代路线（含 LibreOfficeKit、LO 侧零落地流式）均须独立提案重新评审（§0.2 / 子文档 A FR-18）。M0/M4 等里程碑编号与 附录 D 的矛盾记录编号（CR-1~CR-10）分属不同命名空间，引用时须带「里程碑」或「CR」限定。
 
 ---

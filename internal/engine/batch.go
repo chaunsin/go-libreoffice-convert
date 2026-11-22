@@ -10,8 +10,13 @@ import (
 	"sync"
 )
 
+// defaultStreamPrefetch is the input/output buffering depth when no explicit
+// StreamPrefetch is configured. It is independent of MaxWorkers: buffering
+// smooths producer/consumer bursts rather than admitting extra conversions.
+const defaultStreamPrefetch = 2
+
 // executor converts one request. Tests substitute fakes here; production uses
-// run, which applies the effective deadlines and the MaxWorkers throttle.
+// runAdmitted, whose concurrency is bounded by the caller's executor pool.
 type executor func(ctx context.Context, req Request) Result
 
 // overallUnavailable reports the FR-10 wholesale conditions: every item failed
@@ -43,10 +48,11 @@ func overallUnavailable(results []Result) error {
 // ConvertBatch converts every request through the identical Convert lifecycle
 // (FR-10). Results are equal length and same order; a failing item does not
 // stop the others. ctx cancellation stops dispatch: undelivered items are
-// marked with the context error, while in-flight tasks converge on their own
-// deadlines (their task context is detached from batch cancellation at
-// dispatch time). The returned error carries only wholesale unavailability
-// (ErrClosed / ErrWorkerUnavailable); single-item failures live in Result.Err.
+// marked with the context error, while in-flight tasks are detached from batch
+// cancellation and converge on their own deadline (the strictest of the
+// caller's remaining deadline, Request.Timeout and WorkerTimeout). The returned
+// error carries only wholesale unavailability (ErrClosed / ErrWorkerUnavailable);
+// single-item failures live in Result.Err.
 func (c *Converter) ConvertBatch(ctx context.Context, requests []Request) ([]Result, error) {
 	if err := c.checkOpen(); err != nil {
 		return nil, err
@@ -65,8 +71,9 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []Request) ([]Res
 	}
 
 	// Per-task deadlines are fixed at dispatch time from the caller's
-	// remaining budget and the request/worker timeouts; afterwards each task
-	// is detached from batch cancellation so it converges by its own timeout.
+	// remaining budget and the request/worker timeouts. Each task is detached
+	// from batch cancellation, so a cancel stops dispatch but in-flight tasks
+	// converge on their own deadline (which still includes the caller's).
 	taskCtxs := make([]context.Context, len(requests))
 
 	cancels := make([]context.CancelFunc, len(requests))
@@ -78,9 +85,19 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []Request) ([]Res
 		}
 	}()
 
-	// WithoutCancel keeps the caller's deadline but drops cancellation:
-	// a batch cancel must not abort work that is already in flight.
+	// WithoutCancel detaches in-flight work from batch cancellation, but it also
+	// drops the caller's deadline. Re-attach that deadline so each task stays
+	// bounded by the caller's remaining budget (taskContext takes the strictest
+	// of it, Request.Timeout and WorkerTimeout); a batch cancel alone still does
+	// not abort work already in flight.
 	base := context.WithoutCancel(ctx)
+	if d, ok := ctx.Deadline(); ok {
+		var baseCancel context.CancelFunc
+
+		base, baseCancel = context.WithDeadline(base, d)
+		defer baseCancel()
+	}
+
 	for i, req := range requests {
 		taskCtx, cancel, err := taskContext(base, req, c.opts.WorkerTimeout)
 		if err != nil {
@@ -108,7 +125,7 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []Request) ([]Res
 		}
 	}
 
-	workers := min(len(requests), cap(c.sem))
+	workers := min(len(requests), c.workerLimit())
 	jobs := make(chan int)
 
 	var pumpWG, execWG sync.WaitGroup
@@ -123,6 +140,13 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []Request) ([]Res
 
 			i := cursor
 			cursor++
+
+			// Requests whose per-task context could not be built were already
+			// marked failed in the pre-loop. Dispatching them with a nil ctx
+			// would panic in taskContext; skip them instead (PH3 fix).
+			if taskCtxs[i] == nil {
+				continue
+			}
 
 			select {
 			case <-ctx.Done():
@@ -178,7 +202,7 @@ func (c *Converter) ConvertStream(ctx context.Context, requests <-chan Request) 
 
 		// Executor pool: at most MaxWorkers conversions run at once.
 		var execWG sync.WaitGroup
-		for range cap(c.sem) {
+		for range c.workerLimit() {
 			execWG.Go(func() {
 				for item := range tasks {
 					tagged <- taggedResult{seq: item.seq, res: c.exec(ctx, item.req)}
@@ -290,13 +314,13 @@ func (c *Converter) emit(ctx context.Context, tagged <-chan taggedResult, out ch
 	}
 }
 
-// prefetch resolves the configured stream buffering depth (1..MaxWorkers,
-// default min(MaxWorkers, 2)).
+// prefetch resolves the configured stream buffering depth. It is deliberately
+// independent of the worker limit: prefetch is queue depth, not concurrency.
 func (c *Converter) prefetch() int {
 	if c.opts.StreamPrefetch > 0 {
 		return c.opts.StreamPrefetch
 	}
-	return min(cap(c.sem), 2)
+	return defaultStreamPrefetch
 }
 
 // ConvertIter is the iter.Seq2 form of the stream (Q8): a thin adapter over

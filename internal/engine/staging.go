@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
+	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 )
 
 // tempSpace tracks the private staging directory: the live file count and the
@@ -153,7 +154,7 @@ func (s *stagedFile) cleanup() error {
 // worker slot) past the deadline. fn keeps running until its IO unblocks; it
 // must check ctx and clean up its own resources so an abandoned copy still
 // releases the staging file and quota once the IO returns.
-func runIO[T any](ctx context.Context, fn func() (T, error)) (T, error) {
+func runIO[T any](ctx context.Context, fn func() (T, error), onLeak ...func()) (T, error) {
 	type result struct {
 		val T
 		err error
@@ -168,6 +169,24 @@ func runIO[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 
 	select {
 	case <-ctx.Done():
+		// fn may have finished at the same instant as the deadline. Prefer
+		// its result when it is already available so a completed IO is never
+		// reported as a leak.
+		select {
+		case r := <-ch:
+			return r.val, r.err
+		default:
+		}
+
+		// A non-cooperative fn can still block forever in Read/Write; Go
+		// cannot kill that goroutine. Report the contract violation so the
+		// caller can count and log it instead of leaking silently.
+		for _, report := range onLeak {
+			if report != nil {
+				report()
+			}
+		}
+
 		var zero T
 		return zero, ctx.Err()
 	case r := <-ch:
@@ -181,7 +200,7 @@ func runIO[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 // (backpressure) and gives up on ctx cancellation. A hung reader cannot hold
 // the task past its deadline (runIO).
 func (c *Converter) stage(ctx context.Context, r io.Reader) (*stagedFile, error) {
-	return runIO(ctx, func() (*stagedFile, error) { return c.stageCopy(ctx, r) })
+	return runIO(ctx, func() (*stagedFile, error) { return c.stageCopy(ctx, r) }, c.reportIOLeak)
 }
 
 func (c *Converter) stageCopy(ctx context.Context, r io.Reader) (*stagedFile, error) {
@@ -272,17 +291,79 @@ func (c *Converter) stageCopy(ctx context.Context, r io.Reader) (*stagedFile, er
 	return &stagedFile{path: path, held: total, files: c.temp}, nil
 }
 
-// sourcePath resolves where LibreOffice will read the document from: the
-// request path, or the staged copy of a byte-stream input.
-func (c *Converter) sourcePath(req Request, staged *stagedFile) (string, error) {
+// sourceRef pins the identity of a path-mode source at validation time. path is
+// already canonical (resolveWhitelisted/realPath resolved every existing
+// symlink component); info is the os.Stat captured by checkSourcePath. The pin
+// is threaded from validation to the load and re-verified immediately before
+// LibreOffice opens the file, so a symlink or inode swap in between is rejected
+// (architecture review B2, read-side TOCTOU).
+type sourceRef struct {
+	path string
+	info os.FileInfo
+}
+
+// verifySource re-checks the pinned source just before the load: the path must
+// still resolve to itself under the whitelist (a swapped ancestor or a
+// final-component symlink changes the canonical path), must still be a regular
+// file, and must still be the same inode and size captured at validation.
+//
+// This is a portable Lstat/Stat/SameFile check rather than O_NOFOLLOW: LO opens
+// the file:// URL itself, so the SDK cannot make LO use O_NOFOLLOW. The check
+// narrows the window to the final re-verify → LoadComponent hop but cannot
+// close it entirely; an in-place edit of the same inode is also undetectable
+// without reading the file. See docs/decisions-and-open-questions.md §6.19.
+func (c *Converter) verifySource(ref *sourceRef) error {
+	resolved, err := c.resolveWhitelisted(ref.path)
+	if err != nil {
+		return err
+	}
+
+	if resolved != ref.path {
+		return fmt.Errorf("%w: source %q was redirected to %q since validation", ErrInvalidRequest, ref.path, resolved)
+	}
+
+	linfo, err := os.Lstat(ref.path)
+	if err != nil {
+		return fmt.Errorf("converter: lstat source %q: %w", ref.path, err)
+	}
+
+	if !linfo.Mode().IsRegular() {
+		return fmt.Errorf("%w: source %q is no longer a regular file since validation", ErrInvalidRequest, ref.path)
+	}
+
+	info, err := os.Stat(ref.path)
+	if err != nil {
+		return fmt.Errorf("converter: stat source %q: %w", ref.path, err)
+	}
+
+	if !os.SameFile(ref.info, info) {
+		return fmt.Errorf("%w: source %q was replaced since validation", ErrInvalidRequest, ref.path)
+	}
+
+	if info.Size() != ref.info.Size() {
+		return fmt.Errorf("%w: source %q changed size since validation", ErrInvalidRequest, ref.path)
+	}
+	return nil
+}
+
+// sourcePath returns the path LibreOffice will read: the staged copy for a
+// byte-stream input, or the validation-pinned canonical path for a path-mode
+// source. For path-mode sources it re-verifies the pin (whitelist, symlink,
+// inode, size) immediately before returning, so the value handed to
+// LoadComponent is the one that passed validation (C-L5 read side, B2).
+func (c *Converter) sourcePath(staged *stagedFile, ref *sourceRef) (string, error) {
 	if staged != nil {
 		return staged.path, nil
 	}
 
-	if req.Source != "" {
-		return req.Source, nil
+	if ref == nil {
+		return "", fmt.Errorf("%w: no source path or reader", ErrInvalidRequest)
 	}
-	return "", fmt.Errorf("%w: no source path or reader", ErrInvalidRequest)
+
+	if err := c.verifySource(ref); err != nil {
+		return "", err
+	}
+	return ref.path, nil
 }
 
 // exportTemp creates the temporary output next to the destination (same
@@ -345,6 +426,20 @@ func loadProps(req Request) ([]any, error) {
 	}
 
 	return append(props, extra...), nil
+}
+
+// withInteractionHandler appends the InteractionHandler MediaDescriptor
+// property pointing at a client-exported XInteractionHandler (M6a/M6b). The
+// value is a UNO interface any; LO calls back on oid during the load. When oid
+// is empty it returns props unchanged (v1.0 path, AC-036).
+func withInteractionHandler(props []any, oid string) []any {
+	if oid == "" {
+		return props
+	}
+
+	ref := urp.Interface{OID: oid, Type: uno.XInteractionHandler}
+	return append(props, uno.PropertyValueOf("InteractionHandler",
+		urp.Any{Type: uno.XInteractionHandler, Value: ref}))
 }
 
 // storeProps builds the export properties for the converter-owned temporary

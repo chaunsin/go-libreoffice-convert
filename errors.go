@@ -10,7 +10,7 @@ import (
 	"net"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
-	"github.com/chaunsin/go-libreoffice-convert/internal/platform"
+	"github.com/chaunsin/go-libreoffice-convert/internal/runtime"
 	"github.com/chaunsin/go-libreoffice-convert/transport"
 )
 
@@ -34,10 +34,13 @@ const (
 	ErrCanceled            ErrorCode = "CONVERSION_CANCELED"
 	ErrUnsupportedFormat   ErrorCode = "UNSUPPORTED_FORMAT"
 	ErrDocumentLoad        ErrorCode = "DOCUMENT_LOAD_FAILED"
-	ErrDocumentExport      ErrorCode = "DOCUMENT_EXPORT_FAILED"
-	ErrOutputInvalid       ErrorCode = "OUTPUT_INVALID"
-	ErrWorkerUnhealthy     ErrorCode = "WORKER_UNHEALTHY"
-	ErrExecutionUnknown    ErrorCode = "EXECUTION_UNKNOWN"
+	// ErrWrongPassword is the M6c extension (21→22 public codes): the supplied
+	// password was rejected. Existing code strings are unchanged (SPEC §4.4).
+	ErrWrongPassword    ErrorCode = "WRONG_PASSWORD"
+	ErrDocumentExport   ErrorCode = "DOCUMENT_EXPORT_FAILED"
+	ErrOutputInvalid    ErrorCode = "OUTPUT_INVALID"
+	ErrWorkerUnhealthy  ErrorCode = "WORKER_UNHEALTHY"
+	ErrExecutionUnknown ErrorCode = "EXECUTION_UNKNOWN"
 	// ErrInternal is the fallback for unexpected or unrecognized errors
 	// (non-engine errors, unknown engine codes). EXECUTION_UNKNOWN stays
 	// reserved for execution outcomes the engine could not classify.
@@ -118,6 +121,8 @@ func converterCode(code engine.Code, op string, cause error) ErrorCode {
 		return ErrOutputInvalid
 	case engine.CodeEncryptedDocument:
 		return ErrDocumentLoad
+	case engine.CodeWrongPassword:
+		return ErrWrongPassword
 	case engine.CodeIO:
 		switch op {
 		case engine.OpLoad:
@@ -161,13 +166,30 @@ func transportCode(err error) (ErrorCode, bool) {
 	}
 }
 
+// startupCode classifies failures that can occur while starting a runtime or
+// dialing the engine. Cancellation and deadlines keep their public codes
+// instead of being flattened into a mode/transport default.
+func startupCode(err error) (ErrorCode, bool) {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return ErrCanceled, true
+	case errors.Is(err, context.DeadlineExceeded):
+		return ErrTimeout, true
+	}
+
+	if code, ok := transportCode(err); ok {
+		return code, true
+	}
+	return "", false
+}
+
 // mapRuntimeError classifies a runtime construction/start failure by mode.
 func mapRuntimeError(mode Mode, err error) *Error {
-	if code, ok := transportCode(err); ok {
+	if code, ok := startupCode(err); ok {
 		return newError(code, "runtime", "", err)
 	}
 
-	if errors.Is(err, platform.ErrNotFound) {
+	if runtime.IsNotFound(err) {
 		return newError(ErrLibreOfficeNotFound, "runtime", "", err)
 	}
 

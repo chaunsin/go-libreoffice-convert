@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 )
 
 func TestToConverterRequest(t *testing.T) {
@@ -53,6 +55,31 @@ func TestToConverterRequestFilterOnly(t *testing.T) {
 	req := &Request{InputPath: "in", OutputPath: "out", Options: map[string]any{"filter": "writer_pdf_Export"}}
 	if _, err := toConverterRequest(req); err != nil {
 		t.Fatalf("filter-only request rejected: %v", err)
+	}
+}
+
+// TestToConverterRequestOverwriteDefault verifies A3: the root SDK defaults
+// Overwrite to true when the option is absent (backward compatible), and maps
+// an explicit false through to the engine request.
+func TestToConverterRequestOverwriteDefault(t *testing.T) {
+	base := func(opts map[string]any) engine.Request {
+		creq, err := toConverterRequest(&Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf", Options: opts})
+		if err != nil {
+			t.Fatalf("toConverterRequest: %v", err)
+		}
+		return creq
+	}
+
+	if !base(nil).Overwrite {
+		t.Fatal("absent overwrite option must default to true")
+	}
+
+	if !base(map[string]any{"overwrite": true}).Overwrite {
+		t.Fatal("overwrite=true not mapped")
+	}
+
+	if base(map[string]any{"overwrite": false}).Overwrite {
+		t.Fatal("overwrite=false not mapped")
 	}
 }
 
@@ -123,4 +150,83 @@ func TestToConverterRequestMixed(t *testing.T) {
 	if creq.Source != "in.docx" || creq.DestinationWriter != io.Discard || creq.Destination != "" {
 		t.Fatalf("mixed request = %+v", creq)
 	}
+}
+
+func TestToConverterRequestTypedFields(t *testing.T) {
+	t.Run("typed only", func(t *testing.T) {
+		readOnly, overwrite := true, false
+		req := &Request{
+			InputPath:          "in.docx",
+			OutputPath:         "out.pdf",
+			Password:           "typed-secret",
+			FilterName:         "writer_pdf_Export",
+			Timeout:            7 * time.Second,
+			ReadOnly:           &readOnly,
+			Overwrite:          &overwrite,
+			InteractionHandler: &AbortAllInteractionHandler{},
+			OutputFormat:       "pdf",
+		}
+
+		creq, err := toConverterRequest(req)
+		if err != nil {
+			t.Fatalf("toConverterRequest: %v", err)
+		}
+
+		if creq.Password != "typed-secret" || creq.FilterName != "writer_pdf_Export" || creq.Timeout != 7*time.Second {
+			t.Fatalf("typed fields = %+v", creq)
+		}
+
+		if !creq.ReadOnly || creq.Overwrite {
+			t.Fatalf("typed bools = %+v", creq)
+		}
+
+		if creq.InteractionHandler == nil {
+			t.Fatal("typed interaction handler was not mapped")
+		}
+	})
+
+	t.Run("typed overrides map", func(t *testing.T) {
+		overwrite := true
+		req := &Request{
+			InputPath:    "in.docx",
+			OutputPath:   "out.pdf",
+			OutputFormat: "pdf",
+			Options: map[string]any{
+				"password":  "map-secret",
+				"filter":    "map_filter",
+				"timeout":   time.Second,
+				"readOnly":  false,
+				"overwrite": false,
+			},
+			Password:   "typed-secret",
+			FilterName: "typed_filter",
+			Timeout:    2 * time.Second,
+			Overwrite:  &overwrite,
+		}
+
+		creq, err := toConverterRequest(req)
+		if err != nil {
+			t.Fatalf("toConverterRequest: %v", err)
+		}
+
+		if creq.Password != "typed-secret" || creq.FilterName != "typed_filter" || creq.Timeout != 2*time.Second {
+			t.Fatalf("typed fields did not win: %+v", creq)
+		}
+
+		if !creq.Overwrite {
+			t.Fatal("typed overwrite=true did not win over map false")
+		}
+	})
+
+	t.Run("unknown key still rejected", func(t *testing.T) {
+		req := &Request{
+			InputPath:    "in.docx",
+			OutputPath:   "out.pdf",
+			OutputFormat: "pdf",
+			Options:      map[string]any{"bogus": 1},
+		}
+		if _, err := toConverterRequest(req); err == nil {
+			t.Fatal("unknown option was accepted")
+		}
+	})
 }

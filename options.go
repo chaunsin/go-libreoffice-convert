@@ -35,6 +35,10 @@ type Config struct {
 	Health     HealthConfig
 	Reconnect  ReconnectPolicy
 
+	// interactionHandler is the process-wide default interaction policy (SPEC
+	// M6b Q1). A request-level Options["interactionHandler"] overrides it.
+	interactionHandler InteractionHandler
+
 	logger *slog.Logger
 	// limitsSet records an explicit WithLimits call so MaxOutputSize=0 can
 	// mean "disable the cap" there while a zero-value Config keeps the safe
@@ -105,7 +109,8 @@ type Limits = engine.Limits
 // Every zero field keeps the engine default: BufferSize 64KiB, SpillThreshold
 // 8MiB, MaxTempFileSize 256MiB, TempFileQuota 1GiB, Prefetch min(MaxWorkers,2).
 // TempDir selects a private staging directory (must exist, be writable and
-// have 0700 permissions); empty creates and owns one.
+// have 0700 permissions); empty creates and owns one. Prefetch is queue depth,
+// independent of MaxWorkers; zero uses the engine default of 2.
 type StreamConfig struct {
 	BufferSize      int
 	SpillThreshold  int64
@@ -144,8 +149,10 @@ type Option func(*Config)
 func WithConfig(cfg Config) Option { //nolint:gocritic // hugeParam: Config is a value-type option argument (design.md §8.3).
 	return func(c *Config) {
 		logger := c.logger
+		handler := c.interactionHandler
 		*c = cfg
 		c.logger = logger
+		c.interactionHandler = handler
 	}
 }
 
@@ -186,8 +193,8 @@ func WithTempFileQuota(n int64) Option {
 	return func(c *Config) { c.Stream.TempFileQuota = n }
 }
 
-// WithStreamPrefetch sets the stream result buffering depth (FR-19), between
-// 1 and the effective MaxWorkers.
+// WithStreamPrefetch sets the stream result buffering depth (FR-19). It is
+// independent of MaxWorkers; zero uses the engine default of 2.
 func WithStreamPrefetch(n int) Option {
 	return func(c *Config) { c.Stream.Prefetch = n }
 }
@@ -213,4 +220,12 @@ func WithReconnectPolicy(p ReconnectPolicy) Option {
 // caller's context and any per-request timeout.
 func WithTaskTimeout(d time.Duration) Option {
 	return func(c *Config) { c.Timeout.TaskTimeout = d }
+}
+
+// WithInteractionHandler sets the process-wide default interaction policy
+// (SPEC M6b Q1 / FR-24). A request-level Options["interactionHandler"] overrides
+// it. Without either no XInteractionHandler is exported and behavior matches
+// v1.0 (AC-036).
+func WithInteractionHandler(h InteractionHandler) Option {
+	return func(c *Config) { c.interactionHandler = h }
 }

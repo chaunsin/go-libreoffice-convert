@@ -38,7 +38,7 @@ func (s *Session) LoadComponent(ctx context.Context, url string, props []any) (*
 
 	ref, ok := ret.(urp.Interface)
 	if !ok {
-		return nil, fmt.Errorf("uno: loadComponentFromURL returned %T, want an interface", ret)
+		return nil, urp.MarkProtocol(fmt.Errorf("uno: loadComponentFromURL returned %T, want an interface", ret))
 	}
 
 	if ref.OID == "" {

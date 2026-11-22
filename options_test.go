@@ -39,7 +39,6 @@ func TestConfigValidate(t *testing.T) {
 		{Mode: ModeStandalone, Stream: StreamConfig{Prefetch: -1}},
 		{Mode: ModeStandalone, Stream: StreamConfig{BufferSize: 16 << 20}},
 		{Mode: ModeStandalone, Stream: StreamConfig{SpillThreshold: 1024}},
-		{Mode: ModeStandalone, Stream: StreamConfig{Prefetch: 2}},
 		{Mode: ModeStandalone, Health: HealthConfig{Interval: -time.Second}},
 		{Mode: ModeStandalone, Health: HealthConfig{Timeout: -time.Second}},
 		{Mode: ModeStandalone, Health: HealthConfig{Failures: -1}},
@@ -59,10 +58,11 @@ func TestConfigValidate(t *testing.T) {
 }
 
 // TestConfigValidateTuningAccepts checks legal tuning combinations, including
-// a prefetch raised by extra endpoints and a fully specified reconnect policy.
+// a prefetch independent of MaxWorkers and a fully specified reconnect policy.
 func TestConfigValidateTuningAccepts(t *testing.T) {
 	valid := []Config{
 		{Mode: ModeStandalone, Limits: Limits{MaxInputSize: 1 << 20, MaxOutputSize: 1 << 20, AllowedDirs: []string{"/tmp"}}},
+		{Mode: ModeStandalone, Stream: StreamConfig{Prefetch: 2}},
 		{Mode: ModeStandalone, Stream: StreamConfig{BufferSize: 1 << 20, SpillThreshold: 1 << 20, MaxTempFileSize: 1 << 20, TempFileQuota: 1 << 20, Prefetch: 1}},
 		{Mode: ModeRemote, Remote: RemoteConfig{Endpoints: []Endpoint{{Address: "a:1"}, {Address: "b:2"}}}, Stream: StreamConfig{Prefetch: 2}},
 		{Mode: ModeStandalone, Health: HealthConfig{Interval: 5 * time.Second, Timeout: 2 * time.Second, Failures: 3}},

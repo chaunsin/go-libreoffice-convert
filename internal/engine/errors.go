@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"strings"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
@@ -36,8 +35,13 @@ const (
 	CodeOutputInvalid     Code = "OUTPUT_INVALID"
 	CodeIO                Code = "IO"
 	CodeEncryptedDocument Code = "ENCRYPTED_DOCUMENT"
-	CodeCleanupFailed     Code = "CLEANUP_FAILED"
-	CodeInternal          Code = "INTERNAL"
+	// CodeWrongPassword is the M6c extension (21→22 public codes): a password
+	// was supplied but LibreOffice rejected it (PASSWORD_REENTER or a repeated
+	// request after an answer). Distinct from CodeEncryptedDocument (no/wrong
+	// password unknown) so callers can act differently (SPEC §4.3).
+	CodeWrongPassword Code = "WRONG_PASSWORD"
+	CodeCleanupFailed Code = "CLEANUP_FAILED"
+	CodeInternal      Code = "INTERNAL"
 )
 
 // Lifecycle stages attached to *Error.Op (FR-07: stage context). The list
@@ -76,7 +80,17 @@ var (
 	ErrOutputInvalid     = errors.New("converter: output validation failed")
 	ErrIO                = errors.New("converter: io error")
 	ErrEncryptedDocument = errors.New("converter: encrypted document")
-	ErrCleanupFailed     = errors.New("converter: cleanup failed")
+	// ErrWrongPassword is the sentinel for a rejected password (SPEC M6c).
+	ErrWrongPassword = errors.New("converter: wrong password")
+	ErrCleanupFailed = errors.New("converter: cleanup failed")
+
+	// errEncryptedEvidence marks a load result whose source carries confirmed
+	// encryption evidence — either from the interaction channel or the bounded
+	// container probe. codeOf maps it to ErrEncryptedDocument; without it a null
+	// load maps to ErrIO because LibreOffice aborts both password prompts and
+	// unrecognizable content with the same null reference (SPEC Q4).
+	// It stays non-exported (lowercase); do not rename to ErrEncryptedEvidence.
+	errEncryptedEvidence = errors.New("converter: source carries encryption evidence")
 )
 
 // Error is the public error type. It carries the failing stage, the stable
@@ -129,9 +143,9 @@ func classify(op, source string, err error) *Error {
 
 // codeOf maps an underlying error to its category. Order matters: specific
 // sentinels first, then remote exception types, then typed Go errors, and the
-// "urp: "/"uno: " textual prefixes last because every urp and uno error is
-// prefixed that way and nothing else is. op is needed because one sentinel can
-// mean different categories at different stages.
+// protocol marker last. Classification is entirely type-based; the "urp: " and
+// "uno: " message prefixes carry no meaning here. op is needed because one
+// sentinel can mean different categories at different stages.
 func codeOf(op string, err error) (Code, error) {
 	switch {
 	case errors.Is(err, uno.ErrInvalidRequest):
@@ -144,13 +158,13 @@ func codeOf(op string, err error) (Code, error) {
 		return CodeAmbiguousFilter, ErrAmbiguousFilter
 	case isPasswordRequest(err):
 		return CodeEncryptedDocument, ErrEncryptedDocument
-	// A null load result with container-level encryption evidence is the
-	// headless form of the password prompt; without evidence the office
-	// refused unrecognizable content, which is an IO failure (see sniff.go).
-	case errors.Is(err, errEncryptedEvidence):
-		return CodeEncryptedDocument, ErrEncryptedDocument
-	case op == OpLoad && errors.Is(err, uno.ErrLoadAborted):
-		return CodeIO, ErrIO
+	// A password rejected by the runtime (PASSWORD_REENTER / repeated request
+	// after an answer) is distinct from an unanswered encrypted document.
+	case errors.Is(err, ErrWrongPassword):
+		return CodeWrongPassword, ErrWrongPassword
+	// M6c / R2 layer 2: cancellation and connection faults take precedence over
+	// encryption evidence so a failed worker is never reclassified as a
+	// request-level encrypted/password failure (which would wrongly reuse it).
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return CodeTimeout, ErrTimeout
 	case errors.Is(err, worker.ErrClosed):
@@ -159,24 +173,27 @@ func codeOf(op string, err error) (Code, error) {
 		return CodeWorkerUnavailable, ErrWorkerUnavailable
 	case errors.Is(err, urp.ErrClosed):
 		return CodeConnection, ErrConnection
-	case isRemoteException(err, "com.sun.star.util.CloseVetoException"):
-		return CodeCleanupFailed, ErrCleanupFailed
 	case isRemoteException(err, "com.sun.star.lang.DisposedException"):
 		return CodeConnection, ErrConnection
 	case isRemoteException(err, "com.sun.star.io.IOException"):
 		return CodeIO, ErrIO
-	}
-
-	// *net.OpError is the concrete network error produced by dial, connect,
-	// read and write. Matching the net.Error interface instead would also
-	// catch syscall.Errno values (they implement Timeout/Temporary) and
-	// misclassify file access errors as connection failures.
-	if _, ok := errors.AsType[*net.OpError](err); ok {
+	// M6c / R2 layer 2 (SPEC §5.1(3)): network faults and truncated frames are
+	// connection-class errors even if a higher layer attached encryption
+	// evidence. They must precede errEncryptedEvidence so evidence can never
+	// reclassify a broken worker as a request-level encrypted document.
+	case isNetworkFault(err):
 		return CodeConnection, ErrConnection
-	}
-
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return CodeConnection, ErrConnection
+	// A null load result with confirmed encryption evidence is the headless
+	// form of the password prompt; without evidence the office refused
+	// unrecognizable content, which is an IO failure (see sniff.go).
+	// This stays BEFORE the bare ErrLoadAborted rule so a load carrying evidence
+	// still classifies as encrypted (AC-038 / SPEC §5.1(3)).
+	case errors.Is(err, errEncryptedEvidence):
+		return CodeEncryptedDocument, ErrEncryptedDocument
+	case op == OpLoad && errors.Is(err, uno.ErrLoadAborted):
+		return CodeIO, ErrIO
+	case isRemoteException(err, "com.sun.star.util.CloseVetoException"):
+		return CodeCleanupFailed, ErrCleanupFailed
 	}
 
 	// Converter-local sentinels attached by the stages themselves (FR-07):
@@ -202,8 +219,11 @@ func codeOf(op string, err error) (Code, error) {
 		return CodeIO, ErrIO
 	}
 
-	text := err.Error()
-	if strings.HasPrefix(text, "urp: ") || strings.HasPrefix(text, "uno: ") {
+	// Any remaining UNO exception is a protocol fault. Both typed remote
+	// exceptions and uno/urp layer errors carry their own type, so nothing
+	// depends on how an error formats its message.
+	var remoteErr *urp.RemoteError
+	if errors.As(err, &remoteErr) || errors.Is(err, urp.ErrProtocol) {
 		return CodeProtocol, ErrProtocol
 	}
 	return CodeInternal, nil
@@ -229,6 +249,17 @@ func isPasswordRequest(err error) bool {
 		return ok
 	}
 	return false
+}
+
+// isNetworkFault reports a connection-level I/O fault. *net.OpError is the
+// concrete error produced by dial/connect/read/write; matching net.Error
+// instead would also catch syscall.Errno values (they implement
+// Timeout/Temporary) and misclassify file access errors as connection failures.
+func isNetworkFault(err error) bool {
+	if _, ok := errors.AsType[*net.OpError](err); ok {
+		return true
+	}
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 func isRemoteException(err error, typeName string) bool {

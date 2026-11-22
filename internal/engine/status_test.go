@@ -45,7 +45,7 @@ func TestTaskStatus(t *testing.T) {
 		{"deadline", context.DeadlineExceeded, StatusFailed, StatusUnknown},
 		{"canceled", context.Canceled, StatusCanceled, StatusUnknown},
 		{"connection", fmt.Errorf("uno: storeToURL: %w", urp.ErrClosed), StatusFailed, StatusUnknown},
-		{"protocol", errors.New("urp: malformed reply"), StatusFailed, StatusUnknown},
+		{"protocol", urp.MarkProtocol(errors.New("urp: malformed reply")), StatusFailed, StatusUnknown},
 		{"close veto", remote("com.sun.star.util.CloseVetoException"), StatusFailed, StatusUnknown},
 	}
 

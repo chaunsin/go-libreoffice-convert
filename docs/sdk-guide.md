@@ -6,6 +6,8 @@
 
 公共 SDK 是根包 `loconvert`（`import loconvert "github.com/chaunsin/go-libreoffice-convert"`）。`New` 校验配置 → 启动所选 Runtime → 经 Runtime 的 Transport 连接引擎 → 捕获 LibreOffice 版本与首次能力快照（探测失败**明确报错**，AC-023）。`Close` 幂等：Standalone 只关闭自有进程，Remote 只关闭连接。
 
+`New(opts...)` 以 `context.Background()` 启动，不可取消；需要约束或取消启动过程（Runtime 启动、逐端点拨号、首次能力探测）时用 `NewWithContext(ctx, opts...)`：`ctx` 取消或到期即释放已获取的资源并返回错误（公共码分别为 `CONVERSION_CANCELED` / `CONVERSION_TIMEOUT`，启动期 SSH/配置哨兵保留 `SSH_AUTH_FAILED`/`SSH_HOST_KEY_INVALID`/`SSH_FORWARD_FAILED`/`INVALID_CONFIG` 专属码，其他拨号失败归 `UNO_CONNECT_FAILED`；`TRANSPORT_DIAL_FAILED` 仅在转换期产生）。两者其余行为一致。
+
 ```go
 // Standalone：SDK 发现/启动/管理本机 LibreOffice（仅 loopback、仅自有进程）
 c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
@@ -65,7 +67,7 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `WithSpillThreshold(n)` | 8 MiB | L2/L3 分类阈值（须 ≥ 生效块大小） |
 | `WithMaxTempFileSize(n)` | 256 MiB | 单个 staging 文件上限 |
 | `WithTempFileQuota(n)` | 1 GiB | 全局 staging 字节配额（含导出临时文件计费）、背压触发点 |
-| `WithStreamPrefetch(n)` | `min(MaxWorkers, 2)` | 流式结果预取深度（1 ≤ n ≤ 生效 MaxWorkers） |
+| `WithStreamPrefetch(n)` | 2 | 流式结果预取深度（≥0；队列深度，与 MaxWorkers 解耦） |
 | `WithTempDir(path)` | 自动创建 0700 子目录 | 私有 staging 目录（指定时须存在、可写、权限 0700） |
 | `WithHealthCheck(interval, timeout, failures)` | 10s / 5s / 3 次 | 健康仲裁节奏（零值字段各自取默认） |
 | `WithReconnectPolicy(p)` | 3 次 / 200ms / ×2 / 5s / 30s | 重连退避（非零值时 `MaxAttempts≥1`、间隔为正、`BackoffFactor≥1`、`MaxInterval≥InitialInterval`、`TotalWindow>0`） |
@@ -84,7 +86,8 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `DestinationWriter` | `io.Writer` 字节流输出，与 `OutputPath` 互斥；导出先落 staging 目录、经校验后再拷贝给 writer |
 | `InputFormat` | 仅信息性；引擎自动探测输入类型 |
 | `OutputFormat` | 目标格式，`.PDF` / ` PDF ` / `pdf` 等价；只参与能力表匹配 |
-| `Options` | 可选每任务设置（见下） |
+| `Options` | 可选每任务设置（见下；未知键/类型不符在 `Convert` 拒绝） |
+| `Password` / `FilterName` / `Timeout` / `ReadOnly` / `Overwrite` / `InteractionHandler` | 类型化替代字段：非零值覆盖同名 `Options` 键（布尔用指针区分「未设置」与显式 false），推荐新代码使用 |
 | `FilterData` | 按文档类型的导出参数 `map[string]any`（编码为 `sequence<PropertyValue>`） |
 | `LoadOptions` | 可选加载属性 `map[string]any`（`Hidden`/`MacroExecutionMode`/`UpdateDocMode` 由引擎固定，不可覆盖；`Password`/`ReadOnly` 键也被拒绝——它们由 `Options["password"]`/`Options["readOnly"]` 专有，重复键会在 wire 上冲突） |
 
@@ -134,7 +137,7 @@ req := &loconvert.Request{
 | 方法 | 语义 |
 | --- | --- |
 | `Convert(ctx, *Request) (*Result, error)` | 单任务完整生命周期 |
-| `ConvertBatch(ctx, []*Request) ([]*Result, error)` | 等长同序，单项失败在 `Result.Err`；整体 `error` 仅表整体不可用（全部 `SDK_CLOSED`/`WORKER_UNHEALTHY`） |
+| `ConvertBatch(ctx, []*Request) ([]*Result, error)` | 等长同序，单项失败在 `Result.Err`；整体 `error` 仅表整体不可用（全部 `SDK_CLOSED`/`WORKER_UNHEALTHY`）。`ctx` 取消停止派发，未派发项带 `ctx` 错误；已派发任务脱离批次取消，但仍受调用方 Deadline 约束（取调用方 Deadline / `Request.Timeout` / `WorkerTimeout` 最严者） |
 | `ConvertStream(ctx, <-chan *Request) <-chan *Result` | 逐项产出、同序、背压、`ctx` 取消停止生产 goroutine；关闭输入 channel 结束流；**已关闭的 Converter 恰好发一条 `Result{Err: SDK_CLOSED}` 后关闭结果通道**（与 `ConvertBatch` 对齐）；根包校验失败的项保留原始根包错误 |
 | `ConvertIter(ctx, func(yield func(*Request) bool)) iter.Seq2[*Result, error]` | 迭代器形式，break 即取消生产 |
 | `HealthCheck(ctx) error` | 是否有健康 Worker 可达 |
@@ -142,8 +145,10 @@ req := &loconvert.Request{
 | `Capabilities(ctx) (*Capabilities, error)` | 不可变能力快照视图（含 Filter 表与 `Platform` 字段） |
 | `Runtime(ctx) (*RuntimeInfo, error)` | 已连接 Runtime 身份（FR-14）：`ProductName`/`Version`/`BuildID`/`Platform` |
 | `RefreshCapabilities(ctx) error` | 显式重建所有未移除 Worker 的能力快照（FR-04；重连成功也会刷新） |
-| `Metrics() Metrics` | 累计计数器快照（AC-030），纯值、无 UNO 类型；**`Close` 后仍可读** |
+| `Metrics() Metrics` | 累计计数器 + 时点快照（AC-030），纯值、无 UNO 类型；**`Close` 后仍可读**；`IOLeaks` 统计超过任务期限仍未返回的 `io.Reader`/`io.Writer` 回调（Go 无法强制终止这类 goroutine，故以计数 + 告警日志使其可观测）。新增时点维度：`QueueDepth`（仅单次 `Convert` 的有界准入队列）、`ActiveTasks`（全部入口的在飞任务数）、`WorkersIdle`/`WorkersBusy`/`WorkersUnhealthy`/`WorkersReconnecting`/`WorkersRemoved`/`Reconnects` 与逐 Worker 的 `Workers[]`（endpoint/状态/已服务任务数/连接时间）、`ExportCount`/`ExportTotalNs`/`ExportMaxNs`（导出耗时分布） |
 | `Close() error` | 幂等关闭引擎与 Runtime |
+
+`Metrics` 的累计计数器与时点快照不保证同一瞬间的全局一致：各计数器为独立原子读，`Workers[]` 在池锁下拷贝。`Workers[]` 在无池的单元测试中为 nil。导出耗时统计包含成功与失败的导出尝试。
 
 `RuntimeInfo`/`Metrics`/`Limits`/`Capabilities`/`FilterView` 都是根包的**纯值别名**（指向 `internal/engine` 的同名视图类型），不暴露 UNO 引用；`StreamConfig`/`HealthConfig`/`ReconnectPolicy` 是根包自有结构。`BuildID` 与 `Platform` 恒空的原因见 §9。
 
@@ -161,6 +166,8 @@ for _, r := range results {
 ```
 
 流式（`ConvertStream`）：生产端通过 channel 逐项提交，消费端放慢即自动背压；`ctx` 取消停止派发。`ConvertIter` 是其 `iter.Seq2` 形式，`break` 取消剩余生产并释放 Worker/临时文件。
+
+**批次取消与 Deadline 语义**：`ConvertBatch` 的 `ctx` 取消只停止**派发**——尚未派发的项标记为 `ctx` 错误，已派发的任务在派发时即与批次取消**解耦**（`context.WithoutCancel`），不会因批次取消而中止，而是收敛到自身 Deadline。该 Deadline 取**调用方剩余 Deadline**、`Request.Timeout`、`WorkerTimeout` 三者最严者：调用方 Deadline 在批次执行期间**仍然生效**，因此已派发任务不会超出调用方期限。若三者均未设置，已派发任务将运行到完成。需要“取消即中止在途任务”的语义时，请改用 `ConvertStream`/`ConvertIter`（其 `ctx` 直接贯穿执行）。
 
 **加密文档 / 多文件不同密码**：官方 `MediaDescriptor.idl:317-328` 的 `Password` 同时用于加载与存储，26.8.3.1 实测 ODF（zip + manifest `encryption-data`）与 OOXML（OLE2 加密包）都能用正确密码直接加载。SDK **不做应用层解密**（避免第三方加密库、破坏纯 Go 约束，也不产生临时明文文件）。每个 Request 经 `Options["password"]` 独立携带密码，批量/流式天然支持混合明文/不同密码：
 
@@ -195,7 +202,8 @@ CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--pas
 | `CONVERSION_TIMEOUT` | `ErrTimeout` | `ctx`/`Options["timeout"]`/`TaskTimeout` 任一到期 |
 | `CONVERSION_CANCELED` | `ErrCanceled` | `ctx` 取消 |
 | `UNSUPPORTED_FORMAT` | `ErrUnsupportedFormat` | Format 无匹配 EXPORT Filter / FilterName 不存在 / 歧义 |
-| `DOCUMENT_LOAD_FAILED` | `ErrDocumentLoad` | 加载失败、加密文档缺密码或密码错误、损坏文档 |
+| `DOCUMENT_LOAD_FAILED` | `ErrDocumentLoad` | 加载失败、加密文档缺密码、损坏文档 |
+| `WRONG_PASSWORD` | `ErrWrongPassword` | 交互通道观测到 `PASSWORD_REENTER`（密码被拒绝）；仅注入交互策略时可区分，否则回落 `DOCUMENT_LOAD_FAILED` |
 | `DOCUMENT_EXPORT_FAILED` | `ErrDocumentExport` | 导出/落盘失败 |
 | `OUTPUT_INVALID` | `ErrOutputInvalid` | 输出签名校验失败 |
 | `WORKER_UNHEALTHY` | `ErrWorkerUnhealthy` | 无可用 Worker / 重连耗尽 / 清理失败 |
@@ -203,7 +211,7 @@ CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--pas
 | `INTERNAL_ERROR` | `ErrInternal` | 兜底：非引擎错误 / 未识别的引擎内部码 |
 | `SDK_CLOSED` | `ErrClosed` | `Close()` 后调用 |
 
-引擎内部 `internal/engine.Error{Op, Code, Source, Err}` 用 15 个 `Code` / 14 个哨兵细分（`ENCRYPTED_DOCUMENT`/`IO`/`CONNECTION` 等，`INTERNAL` 为仅日志兜底、无业务哨兵），根包按固定优先级映射为上表 21 个公共码；`Op` 标识失败阶段（`stage/acquire/load/filter/export/close/validate/finalize/cleanup/reconnect/capabilities`）。`CodeIO` 在 `load` → `DOCUMENT_LOAD_FAILED`、`export`/`finalize` → `DOCUMENT_EXPORT_FAILED`，其余阶段 → `EXECUTION_UNKNOWN`；非引擎错误与未识别引擎码兜底为 `INTERNAL_ERROR`（Op 由调用方给出：convert/batch/capabilities/health/runtime）。映射实现见根包 `errors.go`。**CLI 与外部调用方只应匹配这 21 个公共码**，引擎内部码不是公共契约。
+引擎内部 `internal/engine.Error{Op, Code, Source, Err}` 用 16 个 `Code` / 15 个哨兵细分（`ENCRYPTED_DOCUMENT`/`WRONG_PASSWORD`/`IO`/`CONNECTION` 等，`INTERNAL` 为仅日志兜底、无业务哨兵），根包按固定优先级映射为上表 22 个公共码；`Op` 标识失败阶段（`stage/acquire/load/filter/export/close/validate/finalize/cleanup/reconnect/capabilities`）。`CodeIO` 在 `load` → `DOCUMENT_LOAD_FAILED`、`export`/`finalize` → `DOCUMENT_EXPORT_FAILED`，其余阶段 → `EXECUTION_UNKNOWN`；非引擎错误与未识别引擎码兜底为 `INTERNAL_ERROR`（Op 由调用方给出：convert/batch/capabilities/health/runtime）。映射实现见根包 `errors.go`。**CLI 与外部调用方只应匹配这 22 个公共码**，引擎内部码不是公共契约。
 
 ## 6. 超时（A9）
 
@@ -211,7 +219,7 @@ CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--pas
 
 ## 7. 安全限制（FR-12 / AC-018）
 
-- 引擎默认私有临时目录 `0700`、临时文件 `0600` 随机后缀；导出临时文件与目标同目录同 FS 以便原子替换。staging 基目录强制 `0700`（Standalone 的 RuntimeDir/ProfileDir 同样）。
+- 引擎默认私有临时目录 `0700`、临时文件 `0600` 随机后缀；导出临时文件与目标同目录同 FS 以便原子替换。落盘前 `fsync` 临时文件、`rename` 后 `fsync` 父目录，降低崩溃时出现半写入目标的风险；Windows 无法以文件方式打开目录，部分 Unix 文件系统（NFS/FUSE/overlay/tmpfs）拒绝目录 `fsync`（`EINVAL`/`EOPNOTSUPP`），这些情况降级为仅文件层 `fsync`，不把已成功发布的输出报为失败（A4 仅编译校验）。staging 基目录强制 `0700`（Standalone 的 RuntimeDir/ProfileDir 同样）。
 - 目录白名单、输入/输出大小上限、staging 配额经根包 `WithLimits` / `StreamConfig` 配置（§2），由 `internal/engine` 执行；流式与 spill 路径同样受约束，不是绕过限制的旁路。白名单比较基于**规范化并解析符号链接后的绝对路径**，且文件系统操作使用操作前再解析的规范路径（防校验与操作之间的符号链接替换，TOCTOU）。
 - `MaxOutputSize` 默认 **512MiB**（`WithLimits(..., 0, ...)` 显式关闭）：**导出看门狗**在 LO 写入过程中监控输出增长，超限提前中止导出，并把导出临时文件计入 staging 配额；校验阶段再次核对最终大小。
 - 容器嗅探有硬上限：zip 条目 ≤ 10000、中央目录 ≤ 16MiB，防止恶意容器撑爆解析内存。
@@ -236,7 +244,8 @@ LO_TEST_ENDPOINT=127.0.0.1:2002 LO_TEST_ENDPOINTS=127.0.0.1:2008,127.0.0.1:2009 
 ## 9. 已知限制
 
 - LO 侧恒经 `file://`，不实现 LO 内部零落地流式（FR-18 候选）；字节流 IO（`Request.SourceReader`/`DestinationWriter`）已是根包公共 API，但输入仍先 staging 到私有临时文件再交 LO（见 [流式与缓冲策略](streaming.md)）。
-- 加密/损坏文档靠容器嗅探区分；支持 `Options["password"]` 静态透传，但无 `InteractionHandler`，**不提供交互式/回调式密码输入**，也不做应用层解密。
+- 加密/损坏文档的判定以**交互通道的三态证据**为主：注入 `InteractionHandler` 后，LO 通过 UNO `XInteractionHandler` 回调发起密码请求，SDK 可程序化应答；`PASSWORD_REENTER` 会精确区分 `WRONG_PASSWORD`。未注入策略时退化到有界的 CFB 目录流名 / ODF manifest 兜底探测，行为与 v1.0 一致。旧版「损坏 `.doc` 因 OLE2 magic 被误判为加密」的限制已在 M6 修复（见 [M6 报告](reports/m6-interaction-report.md)）。
+- 人工交互（弹窗/等待 stdin）仍不支持；交互策略是程序化的 UNO 回调应答。静态密码 `Options["password"]` 与策略注入可共存；密码不进入日志、`InteractionEvent` 或错误文本。加密的 legacy `.doc`（Word 自有加密）不携带 `EncryptionInfo` 流，只能靠交互通道识别，CFB 兜底不覆盖它。
 - `VersionInfo.BuildID` 与 `RuntimeInfo.Platform`/`Capabilities.Platform` **恒空**：无稳定远程 UNO 来源（references 裁剪树不含 officecfg/Setup.xcs，Setup 模式无稳定的远端 platform/OS 属性），不用客户端本地安装事实冒充远端真相（镜像 BuildID 的 M2 决策，PRD H8）。
 - 任务级重试 v1.0 不实现（FR-13 延期 v1.1）：引擎 `RetryPolicy` 仅接受零值，非零值在 `New` 即报 "task retry not implemented in v1.0"（fail-fast，不静默忽略）；根包 `Config` 不暴露重试字段。
 - Worker 回收仅实现次数/生命周期两阈值（`PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime`）；design.md §19 的 RSS/`MaxMemoryBytes` 阈值延期，未实现。

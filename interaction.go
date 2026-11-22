@@ -1,0 +1,150 @@
+// Copyright (c) 2026 chaunsin
+// SPDX-License-Identifier: Apache-2.0
+
+package loconvert
+
+import (
+	"context"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/interaction"
+)
+
+// InteractionEvent is a de-identified interaction request delivered to an
+// InteractionHandler. It never carries a password or credential (SPEC §3.2).
+type InteractionEvent struct {
+	// Type is the canonical UNO exception type, e.g.
+	// "com.sun.star.task.DocumentPasswordRequest2".
+	Type string
+	// Document is the document identifier LO supplied (often a file:// URL),
+	// empty when absent.
+	Document string
+	// Mode is the PasswordRequestMode name for password requests
+	// ("PASSWORD_CREATE"/"PASSWORD_ENTER"/"PASSWORD_REENTER"), else empty.
+	Mode string
+	// Continuations lists the continuation interface names LO offered.
+	Continuations []string
+}
+
+// InteractionResponse is a policy's answer. The zero value means "unhandled":
+// the engine applies its default (abort) strategy (SPEC §3.2).
+type InteractionResponse struct {
+	// Choice is the continuation to select.
+	Choice InteractionChoice
+	// Password is used only when Choice is InteractionPassword.
+	Password string
+}
+
+// InteractionChoice selects a UNO interaction continuation.
+type InteractionChoice uint8
+
+const (
+	InteractionDefault InteractionChoice = iota // unhandled → engine default (abort)
+	InteractionApprove
+	InteractionDisapprove
+	InteractionAbort
+	InteractionRetry
+	InteractionPassword
+)
+
+// InteractionHandler is the public strategy interface. Implementations receive
+// one event per reverse callback and return a programmatic answer. Callbacks
+// are counted against the task deadline; do not block indefinitely.
+type InteractionHandler interface {
+	Handle(ctx context.Context, ev InteractionEvent) InteractionResponse
+}
+
+// InteractionHandlerFunc adapts a function to InteractionHandler.
+type InteractionHandlerFunc func(ctx context.Context, ev InteractionEvent) InteractionResponse
+
+func (f InteractionHandlerFunc) Handle(ctx context.Context, ev InteractionEvent) InteractionResponse {
+	return f(ctx, ev)
+}
+
+// handlerAdapter bridges the public Handler to the internal interaction.Policy.
+type handlerAdapter struct{ h InteractionHandler }
+
+func (a handlerAdapter) Handle(ctx context.Context, ev interaction.Event) interaction.Response {
+	out := a.h.Handle(ctx, toPublicEvent(ev))
+	return interaction.Response{
+		Choice:   interaction.Choice(out.Choice),
+		Password: out.Password,
+	}
+}
+
+func toInternalPolicy(h InteractionHandler) interaction.Policy { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
+	if h == nil {
+		return nil
+	}
+	return handlerAdapter{h: h}
+}
+
+// Built-in policies exported for SDK and CLI use. Each wraps an internal policy
+// and implements the public InteractionHandler interface.
+
+// AbortAllInteractionHandler aborts every request (v1.0 default semantics).
+type AbortAllInteractionHandler struct{ inner interaction.AbortAllHandler }
+
+func (h AbortAllInteractionHandler) Handle(ctx context.Context, ev InteractionEvent) InteractionResponse {
+	r := h.inner.Handle(ctx, toInternalEvent(ev))
+	return fromInternalResponse(r)
+}
+
+// ObserveInteractionHandler records events (Events returns them) and aborts.
+type ObserveInteractionHandler struct{ inner interaction.ObserveHandler }
+
+func (h *ObserveInteractionHandler) Handle(ctx context.Context, ev InteractionEvent) InteractionResponse {
+	r := h.inner.Handle(ctx, toInternalEvent(ev))
+	return fromInternalResponse(r)
+}
+
+// Events returns a copy of the observed events (safe for concurrent reads).
+func (h *ObserveInteractionHandler) Events() []InteractionEvent {
+	internal := h.inner.Events()
+
+	out := make([]InteractionEvent, 0, len(internal))
+	for _, ev := range internal {
+		out = append(out, toPublicEvent(ev))
+	}
+	return out
+}
+
+// PasswordAwareInteractionHandler answers password requests and detects
+// PASSWORD_REENTER as a wrong password.
+type PasswordAwareInteractionHandler struct {
+	inner interaction.PasswordAwareHandler
+}
+
+// NewPasswordAwareInteractionHandler builds a policy that answers password
+// requests with password and aborts everything else.
+func NewPasswordAwareInteractionHandler(password string) *PasswordAwareInteractionHandler {
+	return &PasswordAwareInteractionHandler{inner: interaction.PasswordAwareHandler{Password: password}}
+}
+
+func (h PasswordAwareInteractionHandler) Handle(ctx context.Context, ev InteractionEvent) InteractionResponse {
+	r := h.inner.Handle(ctx, toInternalEvent(ev))
+	return fromInternalResponse(r)
+}
+
+// toInternalEvent converts a public event to the internal policy event.
+func toInternalEvent(ev InteractionEvent) interaction.Event {
+	return interaction.Event{
+		Type:          ev.Type,
+		Document:      ev.Document,
+		Mode:          ev.Mode,
+		Continuations: append([]string(nil), ev.Continuations...),
+	}
+}
+
+// toPublicEvent converts an internal policy event to the public event.
+func toPublicEvent(ev interaction.Event) InteractionEvent {
+	return InteractionEvent{
+		Type:          ev.Type,
+		Document:      ev.Document,
+		Mode:          ev.Mode,
+		Continuations: append([]string(nil), ev.Continuations...),
+	}
+}
+
+func fromInternalResponse(r interaction.Response) InteractionResponse {
+	return InteractionResponse{Choice: InteractionChoice(r.Choice), Password: r.Password}
+}

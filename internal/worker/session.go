@@ -79,6 +79,14 @@ func NewUnoSessionConn(ctx context.Context, conn net.Conn, log *slog.Logger) (*U
 	return &UnoSession{Sess: s, caps: caps}, nil
 }
 
+// NewUnoSessionWithCapabilities wraps an already-connected session and its
+// capability snapshot. Production code uses NewUnoSession or
+// NewUnoSessionConn; this constructor is the seam higher-layer tests use to
+// script a conversion without LibreOffice.
+func NewUnoSessionWithCapabilities(sess *uno.Session, caps *uno.Capabilities) *UnoSession {
+	return &UnoSession{Sess: sess, caps: caps}
+}
+
 func unoURL(endpoint string) string {
 	host, port, err := net.SplitHostPort(endpoint)
 	if err != nil {

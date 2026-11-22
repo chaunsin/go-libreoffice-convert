@@ -1,0 +1,69 @@
+// Copyright (c) 2026 chaunsin
+// SPDX-License-Identifier: Apache-2.0
+
+package urp
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"time"
+)
+
+// exportedOIDPrefix namespaces client-exported objects apart from OIDs the
+// LibreOffice runtime generates. Runtime OIDs contain ";gcc3[" or similar; a
+// dot-prefixed synthetic id can never collide with one (SPEC M6a §5.2).
+const exportedOIDPrefix = ".loconvert-export-"
+
+// ExportedObject is a client-side object the peer can call back into. urp
+// depends only on this interface, never on the capability layer that
+// implements it (SPEC M6a dependency direction: engine → interaction → urp).
+//
+// Handle runs on the connection's dedicated dispatcher goroutine, NOT under
+// Conn.mu. Implementations must not block the dispatcher on another callback:
+// a strategy that issues Conn.Call while waiting for a reply cannot service
+// subsequent MUSTREPLY callbacks on the same queue. Handle only computes the
+// Reply; the connection writes it back under Conn.mu.
+type ExportedObject interface {
+	// Handle processes one decoded incoming call and returns the reply. The
+	// connection overrides Reply.TID and Reply.Method from the decoded request
+	// before encoding. Returning a nil reply with nil error writes nothing
+	// back (one-way, e.g. release).
+	Handle(call *IncomingCall) (*Reply, error)
+}
+
+// InterfaceExporter is an optional capability for exported objects that need
+// to restrict which UNO interfaces they advertise. When an object implements
+// it, serve() answers queryInterface with a void any for unsupported types;
+// objects that do not implement it keep the permissive echo behavior. This
+// keeps the interface one-way (urp never imports the capability layer) while
+// avoiding a peer invoking a method the object cannot decode (SPEC §5.2).
+type InterfaceExporter interface {
+	SupportsInterface(iface *Type) bool
+}
+
+// IncomingCall is one decoded request addressed to an exported object. Fields
+// mirror incomingRequest plus the resolved object, so an implementation can
+// translate the UNO call without touching urp internals.
+type IncomingCall struct {
+	TID        string
+	OID        string
+	Iface      *Type
+	Method     *Method // resolved method; handler sets it on the Reply for encoding
+	FunctionID uint16
+	Args       []any
+	// ReceivedAt is stamped when serve() finishes decoding the request. It is
+	// the timing anchor for the "readLoop → dispatcher" latency budget
+	// (SPEC §8.1); handlers and benchmarks use time.Since(ReceivedAt).
+	ReceivedAt time.Time
+}
+
+// newExportedOID returns a fresh, unpredictable OID in the client namespace.
+// crypto/rand keeps urp pure Go with zero third-party dependencies (AC-012).
+func newExportedOID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("urp: generate exported OID: %w", err)
+	}
+	return exportedOIDPrefix + hex.EncodeToString(b[:]), nil
+}

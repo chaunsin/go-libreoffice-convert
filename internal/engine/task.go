@@ -7,11 +7,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"os"
 	"time"
 
+	"github.com/chaunsin/go-libreoffice-convert/internal/interaction"
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
+	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+	workerpkg "github.com/chaunsin/go-libreoffice-convert/internal/worker"
 )
 
 // closeRetryAttempts and closeRetryInterval implement the FR-05 veto rule:
@@ -59,8 +64,10 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 		return res
 	}
 
-	// 1. Request validation happens before any URP traffic (AC-018).
-	if err := c.validateRequest(req); err != nil {
+	// 1. Request validation happens before any URP traffic (AC-018). The source
+	// pin is carried through to the pre-load re-check (B2 read-side TOCTOU).
+	srcRef, err := c.validateRequestWithSource(req)
+	if err != nil {
 		return fail(OpValidate, err)
 	}
 
@@ -68,17 +75,17 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	var staged *stagedFile
 
 	if req.SourceReader != nil {
-		sf, err := c.stage(ctx, req.SourceReader)
-		if err != nil {
-			return fail(OpStage, err)
+		sf, stageErr := c.stage(ctx, req.SourceReader)
+		if stageErr != nil {
+			return fail(OpStage, stageErr)
 		}
 
 		staged = sf
 	}
 
 	defer func() {
-		if err := staged.cleanup(); err != nil {
-			c.log.WarnContext(context.Background(), "converter: staged input cleanup failed", "error", err)
+		if cleanupErr := staged.cleanup(); cleanupErr != nil {
+			c.log.WarnContext(context.Background(), "converter: staged input cleanup failed", "error", cleanupErr)
 		}
 	}()
 
@@ -92,11 +99,6 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 		cleanupTemp(tempFiles, c.log)
 		c.temp.release(exportHeld)
 	}()
-
-	srcPath, err := c.sourcePath(req, staged)
-	if err != nil {
-		return fail(OpValidate, err)
-	}
 
 	// 3. Worker lease.
 	worker, err := c.p.Acquire(ctx)
@@ -134,13 +136,52 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 
 	tempFiles = append(tempFiles, tmpOut)
 
-	// 6. Load.
-	srcURL, err := uno.FileURL(srcPath)
+	// 6. Load. If a policy is injected (request-level overrides config-level),
+	// export a fresh XInteractionHandler for this task and pass its OID in the
+	// MediaDescriptor. No policy → no export → v1.0 behavior (AC-036).
+	policy := req.InteractionHandler
+	if policy == nil {
+		policy = c.opts.InteractionHandler
+	}
+
+	var handler *interaction.Handler
+
+	handlerOID := ""
+
+	if policy != nil {
+		if raw := session.RawConn(); raw != nil {
+			handler = interaction.NewHandler(ctx, raw, policy, c.log)
+
+			handlerOID, err = session.Export(handler)
+			if err != nil {
+				return fail(OpLoad, fmt.Errorf("converter: export interaction handler: %w", err))
+			}
+			// Unexport then stop the worker on every path, before the worker is
+			// returned to the pool or reconnected (SPEC §5.3 / R7).
+			defer func() {
+				session.Unexport(handlerOID)
+				handler.Close()
+			}()
+		}
+	}
+
+	lprops, err := loadProps(req)
 	if err != nil {
 		return fail(OpLoad, err)
 	}
 
-	lprops, err := loadProps(req)
+	lprops = withInteractionHandler(lprops, handlerOID)
+
+	// Resolve and re-verify the source as the last step before handing the
+	// file:// URL to LibreOffice. This minimizes the B2 read-side TOCTOU window:
+	// between validateRequest and here the worker was acquired, the export temp
+	// created and the interaction handler exported — all potential swap points.
+	srcPath, err := c.sourcePath(staged, srcRef)
+	if err != nil {
+		return fail(OpValidate, err)
+	}
+
+	srcURL, err := uno.FileURL(srcPath)
 	if err != nil {
 		return fail(OpLoad, err)
 	}
@@ -150,16 +191,10 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	res.LoadDuration = time.Since(loadStart)
 
 	if err != nil {
-		// A failed load of a container with structural encryption evidence
-		// means the password is missing or wrong. ODF aborts with a null
-		// reference; encrypted OOXML raises IllegalArgumentException
-		// ("type detection aborted") — both must map to ENCRYPTED_DOCUMENT,
-		// not IO/PROTOCOL (verified against 26.8.3.1). Without evidence the
-		// office refused unrecognizable content, which is an IO failure.
-		if sniffEncryptedEvidence(srcPath) {
-			err = chainedError{sentinel: errEncryptedEvidence, cause: err}
-		}
-
+		// M6c: classify a failed load from the interaction evidence rather than
+		// the container's OLE magic. Only a "fuzzy" failure consults evidence;
+		// ctx/connection faults keep their own class (SPEC §5.1(2), R2).
+		err = c.classifyLoadFailure(err, srcPath, handler)
 		c.m.loadFailed()
 		return fail(OpLoad, err)
 	}
@@ -218,6 +253,7 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	exportStart := time.Now()
 	err = storeToURL(exportCtx, doc, dstURL, sprops)
 	res.ExportDuration = time.Since(exportStart)
+	c.m.exported(res.ExportDuration)
 
 	cancelExport()
 
@@ -251,7 +287,7 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	res.OutputValidated = validated
 
 	// 11. Finalize: atomic replace or stream out.
-	if err := c.finalizeOutput(ctx, tmpOut, req.Destination, req.DestinationWriter); err != nil {
+	if err := c.finalizeOutput(ctx, tmpOut, req.Destination, req.DestinationWriter, req.Overwrite); err != nil {
 		return fail(OpFinalize, err)
 	}
 
@@ -261,6 +297,61 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	res.Status = StatusSucceeded
 	c.logResult(res)
 	return res
+}
+
+// classifyLoadFailure applies the M6c three-state evidence decision (SPEC
+// §5.1(2)). Only a "fuzzy" load failure — a null reference or a load-stage
+// exception — consults interaction evidence; explicit ctx/connection faults and
+// already-recognized password requests keep their own classification (R2).
+func (c *Converter) classifyLoadFailure(err error, srcPath string, handler *interaction.Handler) error {
+	if isExplicitLoadFault(err) {
+		return err
+	}
+
+	if handler != nil {
+		ev, _ := handler.Evidence()
+		switch ev {
+		case interaction.EvidenceWrongPassword:
+			return chainedError{sentinel: ErrWrongPassword, cause: err}
+		case interaction.EvidenceEncrypted:
+			return chainedError{sentinel: errEncryptedEvidence, cause: err}
+		case interaction.EvidenceNone:
+			// No interaction evidence: fall through to the bounded probe below.
+		}
+	}
+
+	// No evidence from the channel: fall back to the bounded container probe.
+	// This is the degradation path when the runtime cannot negotiate exports.
+	if interaction.ProbeEncrypted(srcPath) {
+		return chainedError{sentinel: errEncryptedEvidence, cause: err}
+	}
+	return err
+}
+
+// isExplicitLoadFault reports errors that must NOT be reclassified as an
+// encryption/password failure: caller cancellation, deadline, connection
+// loss, or a password exception already recognized by codeOf (R2 layer 1).
+func isExplicitLoadFault(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+
+	if isPasswordRequest(err) {
+		return true
+	}
+
+	if errors.Is(err, workerpkg.ErrClosed) || errors.Is(err, urp.ErrClosed) {
+		return true
+	}
+
+	if _, ok := errors.AsType[*net.OpError](err); ok {
+		return true
+	}
+
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	return false
 }
 
 // taskStatus maps a classified failure to the terminal Status. Unknown wins
@@ -314,7 +405,8 @@ func reusableFailure(err *Error) bool {
 
 	switch err.Code {
 	case CodeInvalidRequest, CodeUnsupportedFormat, CodeFilterNotFound,
-		CodeAmbiguousFilter, CodeEncryptedDocument, CodeIO, CodeOutputInvalid:
+		CodeAmbiguousFilter, CodeEncryptedDocument, CodeWrongPassword,
+		CodeIO, CodeOutputInvalid:
 		return true
 	default:
 		return false
@@ -322,50 +414,98 @@ func reusableFailure(err *Error) bool {
 }
 
 // validateRequest applies the request-level rules before any URP call
-// (FR-03/FR-04/FR-12): format/filter presence, rule 2a, path/stream
-// exclusivity, whitelist and input size.
+// (FR-03/FR-04/FR-12). It discards the source pin; callers that actually load a
+// path-mode source use validateRequestWithSource so the pin reaches the open
+// (B2 read-side TOCTOU).
 func (c *Converter) validateRequest(req Request) error {
+	_, err := c.validateRequestWithSource(req)
+	return err
+}
+
+// validateRequestWithSource is validateRequest plus the source identity pin
+// captured at validation time. For path-mode sources the returned sourceRef is
+// threaded to sourcePath and re-verified immediately before the load; for
+// byte-stream sources it is nil.
+func (c *Converter) validateRequestWithSource(req Request) (*sourceRef, error) {
 	if err := validatePropertyMaps(req); err != nil {
-		return err
+		return nil, err
 	}
 
 	format := uno.NormalizeFormat(req.Format)
 
 	if format == "" && req.FilterName == "" {
-		return fmt.Errorf("%w: Format and FilterName are both empty", ErrInvalidRequest)
+		return nil, fmt.Errorf("%w: Format and FilterName are both empty", ErrInvalidRequest)
 	}
 
 	if !req.AutoDetectFilter && req.FilterName == "" {
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"%w: AutoDetectFilter is disabled without FilterName (set AutoDetectFilter: true or choose a FilterName)",
 			ErrInvalidRequest,
 		)
 	}
 
 	if (req.Source == "") == (req.SourceReader == nil) {
-		return fmt.Errorf("%w: exactly one of Source or SourceReader is required", ErrInvalidRequest)
+		return nil, fmt.Errorf("%w: exactly one of Source or SourceReader is required", ErrInvalidRequest)
 	}
 
 	if (req.Destination == "") == (req.DestinationWriter == nil) {
-		return fmt.Errorf("%w: exactly one of Destination or DestinationWriter is required", ErrInvalidRequest)
+		return nil, fmt.Errorf("%w: exactly one of Destination or DestinationWriter is required", ErrInvalidRequest)
 	}
 
+	// Resolve both paths once and operate on the canonical form: the whitelist
+	// is enforced on the resolved path and the size/existence check stats it, so
+	// a symlink swapped after validation cannot redirect the read (C-L5 read
+	// side, mirroring the write side in staging/output).
+	var (
+		srcResolved, dstResolved string
+		srcRef                   *sourceRef
+	)
+
 	if req.Source != "" {
-		if err := c.checkWhitelist(req.Source); err != nil {
-			return err
+		src, err := c.resolveWhitelisted(req.Source)
+		if err != nil {
+			return nil, err
 		}
 
-		if err := c.checkSourcePath(req.Source); err != nil {
-			return err
+		info, err := c.checkSourcePath(src)
+		if err != nil {
+			return nil, err
 		}
+
+		srcResolved = src
+		srcRef = &sourceRef{path: src, info: info}
 	}
 
 	if req.Destination != "" {
-		if err := c.checkWhitelist(req.Destination); err != nil {
-			return err
+		dst, err := c.resolveWhitelisted(req.Destination)
+		if err != nil {
+			return nil, err
+		}
+
+		if err := refuseExistingDest(dst, req.Overwrite); err != nil {
+			return nil, err
+		}
+
+		dstResolved = dst
+	}
+
+	// A path-mode source and destination must not refer to the same file: the
+	// export replaces the destination atomically, which would otherwise destroy
+	// the source. os.SameFile catches hard links and symlinks to one inode; the
+	// canonical-path fallback catches a destination about to be created at the
+	// source's location.
+	if srcResolved != "" && dstResolved != "" {
+		same, err := sameFileOrPath(srcResolved, dstResolved)
+		if err != nil {
+			return nil, err
+		}
+
+		if same {
+			return nil, fmt.Errorf("%w: source and destination refer to the same file %q", ErrInvalidRequest, req.Source)
 		}
 	}
-	return nil
+
+	return srcRef, nil
 }
 
 // formatKey picks the signature-table key: the normalized Format when given,
@@ -397,14 +537,14 @@ func documentServices(ctx context.Context, doc *uno.Object) ([]string, error) {
 
 	seq, ok := ret.([]any)
 	if !ok {
-		return nil, fmt.Errorf("uno: getSupportedServiceNames returned %T, want a sequence", ret)
+		return nil, urp.MarkProtocol(fmt.Errorf("uno: getSupportedServiceNames returned %T, want a sequence", ret))
 	}
 
 	services := make([]string, 0, len(seq))
 	for _, v := range seq {
 		s, ok := v.(string)
 		if !ok {
-			return nil, fmt.Errorf("uno: service names contain %T, want string", v)
+			return nil, urp.MarkProtocol(fmt.Errorf("uno: service names contain %T, want string", v))
 		}
 
 		services = append(services, s)
@@ -473,10 +613,12 @@ func cleanupTemp(paths []string, log *slog.Logger) {
 	}
 }
 
-// logResult emits the FR-15 observable fields.
+// logResult emits the FR-15 observable fields. Success is Debug so a busy
+// batch does not flood Info; failures are Warn so they stand out in log
+// aggregation (D11). Result/Metrics still carry the same success information.
 func (c *Converter) logResult(res Result) {
 	if res.Err == nil {
-		c.log.InfoContext(context.Background(), "converter: converted",
+		c.log.DebugContext(context.Background(), "converter: converted",
 			"op", "convert",
 			"source", res.Source,
 			"destination", res.Destination,
@@ -493,7 +635,7 @@ func (c *Converter) logResult(res Result) {
 		cerr = &Error{Op: OpCleanup, Code: CodeInternal, Err: res.Err}
 	}
 
-	c.log.InfoContext(context.Background(), "converter: conversion failed",
+	c.log.WarnContext(context.Background(), "converter: conversion failed",
 		"op", cerr.Op,
 		"source", res.Source,
 		"destination", res.Destination,

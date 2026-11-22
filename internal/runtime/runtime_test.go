@@ -169,8 +169,8 @@ func TestRemoteRuntimeFulfillsRuntimeInterface(t *testing.T) {
 	tr := transport.NewTCP()
 	cfg := remote.Config{
 		Endpoints: []remote.Endpoint{
-			{ID: "w1", Network: "tcp", Address: "127.0.0.1:2002"},
-			{ID: "w2", Network: "tcp", Address: "127.0.0.1:2003"},
+			{ID: "w1", Address: "127.0.0.1:2002"},
+			{ID: "w2", Address: "127.0.0.1:2003"},
 		},
 		Transport: tr,
 	}

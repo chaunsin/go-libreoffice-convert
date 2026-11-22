@@ -5,6 +5,7 @@ package uno
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -21,18 +22,27 @@ const DesktopService = "com.sun.star.frame.Desktop"
 // resolves (the object part of the UNO URL).
 const ComponentContextName = "StarOffice.ComponentContext"
 
-// transport is the URP connection surface a session needs. *urp.Conn satisfies
+// Transport is the URP connection surface a session needs. *urp.Conn satisfies
 // it; tests substitute a scripted peer.
-type transport interface {
+type Transport interface {
 	Call(ctx context.Context, oid string, iface *urp.Type, m *urp.Method, args []any) (any, []any, error)
 	Release(oid string, iface *urp.Type) error
 	Close() error
 }
 
+// exporter is the optional capability of a transport that can host exported
+// objects (client objects the peer calls back into). *urp.Conn satisfies it;
+// scripted test peers need not. Session.Export/Unexport no-op on peers without
+// it, preserving the pre-M6 single-direction behavior.
+type exporter interface {
+	Export(obj urp.ExportedObject) (string, error)
+	Unexport(oid string)
+}
+
 // Session is a URP session with a resolved component context. It owns the
 // connection and every remote reference obtained through it.
 type Session struct {
-	conn transport
+	conn Transport
 	log  *slog.Logger
 
 	mu   sync.Mutex
@@ -82,7 +92,14 @@ func DialConn(ctx context.Context, conn net.Conn, objectName string, log *slog.L
 	return newSession(ctx, c, objectName, log)
 }
 
-func newSession(ctx context.Context, conn transport, objectName string, log *slog.Logger) (*Session, error) {
+// NewSessionWithTransport builds a Session over an already-negotiated
+// transport. Production code uses Dial or DialConn; this constructor is the
+// seam higher-layer tests use to script a peer without a socket.
+func NewSessionWithTransport(ctx context.Context, conn Transport, objectName string, log *slog.Logger) (*Session, error) {
+	return newSession(ctx, conn, objectName, log)
+}
+
+func newSession(ctx context.Context, conn Transport, objectName string, log *slog.Logger) (*Session, error) {
 	s := &Session{conn: conn, log: log}
 
 	initial, err := s.resolveInitial(ctx, objectName)
@@ -102,6 +119,32 @@ func newSession(ctx context.Context, conn transport, objectName string, log *slo
 // Context returns the remote XComponentContext.
 func (s *Session) Context() *Object { return s.context }
 
+// Export registers obj for peer callbacks on this session's connection and
+// returns its OID, or an error if the transport cannot export objects. It is
+// the capability-layer entry point behind SPEC M6a's reverse channel.
+func (s *Session) Export(obj urp.ExportedObject) (string, error) {
+	if exp, ok := s.conn.(exporter); ok {
+		return exp.Export(obj)
+	}
+	return "", errors.New("uno: transport does not support exported objects")
+}
+
+// Unexport removes a previously exported object. It is a no-op on transports
+// without export support, so cleanup is unconditional.
+func (s *Session) Unexport(oid string) {
+	if exp, ok := s.conn.(exporter); ok {
+		exp.Unexport(oid)
+	}
+}
+
+// RawConn returns the underlying *urp.Conn when the session is backed by a real
+// URP connection, else nil. The interaction handler uses it to issue the
+// reverse getRequest/getContinuations/select calls and deferred replies.
+func (s *Session) RawConn() *urp.Conn {
+	c, _ := s.conn.(*urp.Conn)
+	return c
+}
+
 // ServiceManager returns the remote XMultiComponentFactory.
 func (s *Session) ServiceManager(ctx context.Context) (*Object, error) {
 	ret, _, err := s.context.Call(ctx, GetServiceManager)
@@ -111,7 +154,7 @@ func (s *Session) ServiceManager(ctx context.Context) (*Object, error) {
 
 	ref, ok := ret.(urp.Interface)
 	if !ok || ref.OID == "" {
-		return nil, fmt.Errorf("uno: getServiceManager returned %T, want an interface", ret)
+		return nil, urp.MarkProtocol(fmt.Errorf("uno: getServiceManager returned %T, want an interface", ret))
 	}
 	return s.track(&Object{session: s, oid: ref.OID, iface: XMultiComponentFactory}), nil
 }
@@ -134,7 +177,7 @@ func (s *Session) Service(ctx context.Context, name string, iface *urp.Type) (*O
 
 	ref, ok := ret.(urp.Interface)
 	if !ok || ref.OID == "" {
-		return nil, fmt.Errorf("uno: create %s returned %T, want an interface", name, ret)
+		return nil, urp.MarkProtocol(fmt.Errorf("uno: create %s returned %T, want an interface", name, ret))
 	}
 
 	obj := s.track(&Object{session: s, oid: ref.OID, iface: XInterface})

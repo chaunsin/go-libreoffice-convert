@@ -12,8 +12,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chaunsin/go-libreoffice-convert/internal/interaction"
 	"github.com/chaunsin/go-libreoffice-convert/internal/worker"
+	"github.com/chaunsin/go-libreoffice-convert/transport"
 )
+
+// ReconnectPolicy is the reconnect tuning shared with the public SDK. The
+// alias lets the root package configure reconnection without importing
+// internal/worker directly (C2).
+type ReconnectPolicy = worker.ReconnectPolicy
 
 // RetryPolicy is the configuration slot for FR-13 task-level retries. v1.0
 // does not implement task retries (A8): New rejects any non-zero policy with
@@ -99,7 +106,8 @@ type Options struct {
 	// the system temporary directory and removes it on Close.
 	TempDir string
 	// StreamPrefetch is the number of stream results buffered ahead of a slow
-	// consumer (FR-19). Defaults to min(MaxWorkers, 2).
+	// consumer (FR-19). It is independent of MaxWorkers; zero uses the default
+	// of 2 (B15).
 	StreamPrefetch int
 
 	// HealthCheck overrides the FR-08 arbitration tuning (A9 defaults: 10s
@@ -108,6 +116,11 @@ type Options struct {
 	HealthCheckInterval time.Duration
 	HealthCheckTimeout  time.Duration
 	HealthCheckFailures int
+
+	// InteractionHandler is the process-wide default interaction policy (SPEC
+	// M6b Q1 / FR-24). A request-level Request.InteractionHandler overrides it.
+	// nil means no handler is exported and behavior matches v1.0 (AC-036).
+	InteractionHandler interaction.Policy
 
 	// PoolDial optionally replaces the per-endpoint session factory. The root
 	// loconvert package uses it to inject Transport-backed connections
@@ -247,11 +260,39 @@ func WithPoolDial(dial func(ctx context.Context, endpoint string, log *slog.Logg
 	return func(o *Options) { o.PoolDial = dial }
 }
 
-// defaultMaxOutputSize bounds a single export so a malicious input amplified
-// by LibreOffice (e.g. a zip bomb) cannot fill the disk. It is deliberately
-// generous (2x the default staging file cap) because exports can legitimately
-// exceed their input; callers needing more raise it via WithLimits.
-const defaultMaxOutputSize int64 = 512 << 20
+// WithTransportDial wires a public transport.Transport into the worker pool
+// through the UNO session factory. It keeps the root SDK free of internal
+// worker imports while both run modes share the same UNO bridge (C2).
+func WithTransportDial(tr transport.Transport) Option {
+	return func(o *Options) {
+		o.PoolDial = func(ctx context.Context, endpoint string, log *slog.Logger) (worker.Session, error) {
+			conn, err := tr.DialContext(ctx, "tcp", endpoint)
+			if err != nil {
+				return nil, err
+			}
+			return worker.NewUnoSessionConn(ctx, conn, log)
+		}
+	}
+}
+
+// WithInteractionHandler sets the process-wide default interaction policy
+// (SPEC M6b Q1). A request-level Request.InteractionHandler overrides it. When
+// neither is set no XInteractionHandler is exported and behavior is v1.0.
+func WithInteractionHandler(p interaction.Policy) Option {
+	return func(o *Options) { o.InteractionHandler = p }
+}
+
+// The defaults below are the single source of truth shared with the root SDK
+// for fail-fast config validation (C5). MaxOutputSize is deliberately generous
+// (2x the staging file cap) because exports can legitimately exceed inputs.
+const (
+	DefaultMaxOutputSize    int64         = 512 << 20
+	DefaultStreamBufferSize               = 64 << 10
+	DefaultMaxBufferSize                  = 8 << 20
+	DefaultHealthInterval   time.Duration = 10 * time.Second
+	DefaultHealthTimeout    time.Duration = 5 * time.Second
+	DefaultHealthFailures                 = 3
+)
 
 // defaultOptions returns the documented defaults (A5 / A9 / FR-12).
 func defaultOptions() Options {
@@ -260,15 +301,15 @@ func defaultOptions() Options {
 		QueueSize:           1024,
 		ReconnectPolicy:     worker.DefaultReconnectPolicy,
 		Logger:              slog.Default(),
-		Limits:              Limits{MaxOutputSize: defaultMaxOutputSize},
-		StreamBufferSize:    64 << 10,
-		MaxBufferSize:       8 << 20,
+		Limits:              Limits{MaxOutputSize: DefaultMaxOutputSize},
+		StreamBufferSize:    DefaultStreamBufferSize,
+		MaxBufferSize:       DefaultMaxBufferSize,
 		SpillThreshold:      8 << 20,
 		MaxTempFileSize:     256 << 20,
 		TempFileQuota:       1 << 30,
-		HealthCheckInterval: 10 * time.Second,
-		HealthCheckTimeout:  5 * time.Second,
-		HealthCheckFailures: 3,
+		HealthCheckInterval: DefaultHealthInterval,
+		HealthCheckTimeout:  DefaultHealthTimeout,
+		HealthCheckFailures: DefaultHealthFailures,
 	}
 }
 
@@ -366,8 +407,8 @@ func (o *Options) validate(workerCount int) error {
 		return errors.New("converter: temp file quota must be positive")
 	}
 
-	if o.StreamPrefetch < 0 || o.StreamPrefetch > o.maxWorkers(workerCount) {
-		return fmt.Errorf("converter: stream prefetch must be between 1 and %d", o.maxWorkers(workerCount))
+	if o.StreamPrefetch < 0 {
+		return errors.New("converter: stream prefetch must be >= 0")
 	}
 
 	if o.HealthCheckInterval <= 0 || o.HealthCheckTimeout <= 0 || o.HealthCheckFailures < 1 {

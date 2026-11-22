@@ -31,6 +31,7 @@ func TestConverterCodeMapping(t *testing.T) {
 		{engine.CodeProtocol, "", ErrUNOProtocol},
 		{engine.CodeOutputInvalid, "", ErrOutputInvalid},
 		{engine.CodeEncryptedDocument, "", ErrDocumentLoad},
+		{engine.CodeWrongPassword, "", ErrWrongPassword},
 		{engine.CodeIO, engine.OpLoad, ErrDocumentLoad},
 		{engine.CodeIO, engine.OpExport, ErrDocumentExport},
 		{engine.CodeIO, engine.OpFinalize, ErrDocumentExport},

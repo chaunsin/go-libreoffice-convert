@@ -66,6 +66,15 @@ type Stats struct {
 	LastError error
 }
 
+// WorkerStat is one worker's point-in-time detail for observability. It is a
+// snapshot; callers must not treat repeated reads as a consistent view.
+type WorkerStat struct {
+	Endpoint    string
+	State       State
+	Tasks       int64 // tasks served since the last connect (recycling counter)
+	ConnectedAt time.Time
+}
+
 // Worker binds one endpoint to one Session. Workers are created by New and
 // must not be constructed directly.
 type Worker struct {
@@ -126,8 +135,12 @@ type Pool struct {
 	healthDone chan struct{}
 }
 
-// New dials every endpoint, builds the initial capability snapshot (AC-023:
-// discovery failure is a hard error) and starts the health checker.
+// New dials every endpoint concurrently, builds the initial capability
+// snapshot (AC-023: discovery failure is a hard error) and starts the health
+// checker. Startup is all-or-nothing: the pool is usable only when every
+// configured endpoint connects, so a conversion never runs against an
+// unexpected subset of workers. Concurrent dialing bounds startup to one
+// DialTimeout rather than N sequential timeouts.
 func New(ctx context.Context, endpoints []string, opts ...Option) (*Pool, error) {
 	endpoints, err := ValidateEndpoints(endpoints)
 	if err != nil {
@@ -151,17 +164,48 @@ func New(ctx context.Context, endpoints []string, opts ...Option) (*Pool, error)
 		healthDone:   make(chan struct{}),
 	}
 
-	for _, endpoint := range endpoints {
-		conn, err := p.dialOnce(ctx, endpoint)
-		if err != nil {
-			for _, w := range p.workers {
-				_ = w.Conn().Close()
-			}
-			return nil, err
-		}
+	type dialResult struct {
+		conn Session
+		err  error
+	}
 
+	results := make([]dialResult, len(endpoints))
+
+	var wg sync.WaitGroup
+
+	for i, endpoint := range endpoints {
+		wg.Add(1)
+		go func(i int, endpoint string) {
+			defer wg.Done()
+
+			results[i].conn, results[i].err = p.dialOnce(ctx, endpoint)
+		}(i, endpoint)
+	}
+
+	wg.Wait()
+
+	var errs []error
+
+	for _, r := range results {
+		if r.err != nil {
+			errs = append(errs, r.err)
+		}
+	}
+
+	if len(errs) > 0 {
+		// No pool is published, so every successful dial must be torn down.
+		for _, r := range results {
+			if r.conn != nil {
+				_ = r.conn.Close()
+			}
+		}
+		return nil, errors.Join(errs...)
+	}
+
+	// Commit workers in endpoint order, independent of dial completion order.
+	for i, endpoint := range endpoints {
 		w := &Worker{endpoint: endpoint, pool: p}
-		w.conn.Store(conn)
+		w.conn.Store(results[i].conn)
 		w.state.Store(int32(StateIdle))
 		w.connected.Store(time.Now().UnixNano())
 
@@ -290,10 +334,12 @@ func (p *Pool) Capabilities() (*Worker, *uno.Capabilities) {
 	return nil, nil
 }
 
-// RefreshCapabilities rebuilds the snapshot on every non-removed worker and
-// reports the first failure (FR-14 explicit refresh trigger). The worker set is
-// snapshotted under the lock, then refreshed outside it so a slow UNO round-trip
-// never blocks Acquire/Release/Drain/Stats (M3, mirrors arbitrate).
+// RefreshCapabilities rebuilds the snapshot on every non-removed worker
+// concurrently and joins every failure (FR-14 explicit refresh trigger). The
+// worker set is snapshotted under the lock, then refreshed outside it so a slow
+// UNO round-trip never blocks Acquire/Release/Drain/Stats (M3). Each goroutine
+// writes its own errors slot, so aggregation stays race-free and deterministic
+// in endpoint order; N workers now cost one round-trip instead of N (C9).
 func (p *Pool) RefreshCapabilities(ctx context.Context) error {
 	p.mu.Lock()
 
@@ -305,14 +351,43 @@ func (p *Pool) RefreshCapabilities(ctx context.Context) error {
 	}
 	p.mu.Unlock()
 
-	var first error
+	errs := make([]error, len(workers))
 
-	for _, w := range workers {
-		if _, err := w.Conn().RefreshCapabilities(ctx); err != nil && first == nil {
-			first = fmt.Errorf("pool: refresh %s: %w", w.endpoint, err)
-		}
+	var wg sync.WaitGroup
+
+	for i, w := range workers {
+		wg.Add(1)
+
+		go func(i int, w *Worker) {
+			defer wg.Done()
+
+			if _, err := w.Conn().RefreshCapabilities(ctx); err != nil {
+				errs[i] = fmt.Errorf("pool: refresh %s: %w", w.endpoint, err)
+			}
+		}(i, w)
 	}
-	return first
+
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// WorkerStats returns a point-in-time detail per worker. It takes the pool
+// lock only to copy the worker set, then reads atomic fields, so a slow reader
+// cannot stall Acquire/Release. The order follows endpoint order.
+func (p *Pool) WorkerStats() []WorkerStat {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	out := make([]WorkerStat, 0, len(p.workers))
+	for _, w := range p.workers {
+		out = append(out, WorkerStat{
+			Endpoint:    w.endpoint,
+			State:       w.State(),
+			Tasks:       w.tasks.Load(),
+			ConnectedAt: w.ConnectedAt(),
+		})
+	}
+	return out
 }
 
 // Stats returns the observability snapshot.
@@ -348,7 +423,7 @@ func (p *Pool) Stats() Stats {
 // blocked acquirers wake with ErrClosed. Sessions are closed outside p.mu so a
 // slow Close never stalls Acquire/Release/Stats behind the pool lock.
 func (p *Pool) Close() error {
-	var err error
+	var errs []error
 
 	p.closeOnce.Do(func() {
 		close(p.healthStop)
@@ -368,13 +443,13 @@ func (p *Pool) Close() error {
 
 		for _, w := range workers {
 			if e := w.Conn().Close(); e != nil {
-				err = e
+				errs = append(errs, e)
 			}
 		}
 
 		<-p.healthDone
 	})
-	return err
+	return errors.Join(errs...)
 }
 
 // shouldRecycle reports whether w hit a recycling threshold. It must be called

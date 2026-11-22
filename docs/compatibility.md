@@ -88,6 +88,8 @@
 
 **M5 补充（2026-11-15）**：AC-012 已由 `make cross` 本机验证（六平台编译、无 cgo、Linux 产物静态链接），报告见 `docs/reports/ac-012-purego.md`；CI 双版本/交叉编译/版本矩阵 job 已就位，26.2.x 观测态结果仍待首次 CI 运行回填本表。
 
+**M6 交互能力补充（2026-11-20，26.8.3.1 实测）**：URP 双向回调（导出 `XInteractionHandler` → LO 反向 `handle` → 程序化应答）在 26.8.3.1 上稳定可用；加密 ODT / 加密 legacy `.doc` 经策略注入成功转换，错密码由 `PASSWORD_REENTER` 精确区分为 `WRONG_PASSWORD`，截断的 legacy `.doc` 归类为 `IO`（不再误判加密）。CFB 兜底探测的正式基准、真实 LO 容器矩阵与降级条件见 `docs/reports/m6-interaction-report.md`。**旧 Runtime 不支持导出对象协商的版本区间未实测**（本次仅有一个版本），区间未定前不宣称兼容；26.2.x 仍为观测态，待首次 CI 结果回填。
+
 **加密文档能力补充（2026-11-15，26.8.3.1 实测）**：ODF（writer8 + Password）与 OOXML 加密包（MS Word 2007 XML + Password）在「无密码 / 错密码 / 正确密码」六种组合中，只有正确密码加载成功；ODF 失败为 `ErrLoadAborted` 空引用，OOXML 失败为 `IllegalArgumentException: type detection aborted`，两者均由容器嗅探统一归类为 `ENCRYPTED_DOCUMENT`。两个文档使用不同密码同时转换（ConvertBatch / ConvertStream）全部成功。详见 `docs/decisions-and-open-questions.md` §6.10。26.2.x 的密码加载行为同样未验证，待 CI 矩阵。
 
 ## 5. 复现命令
