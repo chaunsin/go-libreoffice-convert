@@ -293,7 +293,7 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 | `convert` | 单文件转换，参数：源、目标、`--format`、可选 `--filter`、endpoint、超时 |
 | `batch` | 批量转换，输入为文件/清单，输出逐项结果 |
 | `filters`（别名 `capabilities`） | 列出当前 LO 运行时支持的转换能力（D4 可发现性） |
-| `health` | 健康检查，返回可判断的退出码 |
+| `health` | 健康检查，返回可判断的退出码（0 健康；4 不健康；1 为用法错误） |
 | `version` | 输出 SDK 版本与连接的 Runtime 版本信息 |
 
 **规则边界**:
@@ -488,7 +488,7 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 | AC-014 | 连接断开重连成功 | 重连策略已配置，LO 在原 endpoint 被外部拉起 | 强制断开 TCP | 按策略退避重连；**全量重建会话对象链 + 重建能力表**、「可接受新加载」探针通过后才重新入池；后续转换成功；全过程 SDK 未启动 `soffice` |
 | AC-015 | 重连耗尽 | LO 长时间不可用 | 重连次数或总窗口**任一先到** | 返回 `ErrWorkerUnavailable`（含尝试次数与末次错误）；Worker 置 `removed`；等待任务按 FR-09 三种结局处理，不无限挂起、不静默丢弃 |
 | AC-016 | 批量部分失败 | 3 个请求，其中 1 个为损坏文件 | `ConvertBatch` | 返回等长同序结果；2 成功 1 失败；失败项由 `Result.Err` 承载；并发度不超过 `MaxWorkers` |
-| AC-017 | CLI 批量与健康 | CLI 与库共用配置 | `batch` / `health` | 逐项输出结果且基于同一流式管道；健康异常时返回非零退出码 |
+| AC-017 | CLI 批量与健康 | CLI 与库共用配置 | `batch` / `health` | 逐项输出结果且基于同一流式管道；健康异常时返回退出码 4（用法错误为 1） |
 | AC-018 | 安全限制 | 开启目录白名单与大小上限 | 传入白名单外路径、符号链接穿越或超大文件 | 在 URP 调用前拒绝，返回 `ErrInvalidRequest`；不向 LO 传递任意用户 URL；临时目录权限 `0700` |
 | AC-019 | 版本矩阵（里程碑 M4） | 矩阵内每个 LO 版本 | 跑 FR-16 用例 | 结果记录到兼容性文档；未验证版本明确标注，不得宣称兼容；渲染类指标固定同一机器与字体集 |
 | AC-020 | 稳定性（里程碑 M4） | 单 Worker | 连续 1000 次转换 | **SDK 侧无失败**（无 Worker/连接泄漏、无 panic、无协议错误、无临时文件残留），LO 侧失败单独归类；内存增长有实测报告；`go test -race` 无数据竞争 |

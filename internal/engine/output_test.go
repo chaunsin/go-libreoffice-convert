@@ -362,7 +362,7 @@ func TestFinalizeOutputWriter(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := c.finalizeOutput(context.Background(), tmp, "", &buf, true); err != nil {
+	if err := c.finalizeOutput(context.Background(), tmp, "", &buf, true, nil); err != nil {
 		t.Fatalf("finalizeOutput writer: %v", err)
 	}
 
@@ -371,7 +371,7 @@ func TestFinalizeOutputWriter(t *testing.T) {
 	}
 
 	// Failure case: missing temp file
-	if err := c.finalizeOutput(context.Background(), filepath.Join(dir, "nonexistent"), "", &buf, true); err == nil {
+	if err := c.finalizeOutput(context.Background(), filepath.Join(dir, "nonexistent"), "", &buf, true, nil); err == nil {
 		t.Fatal("finalizeOutput expected error for nonexistent temp file, got nil")
 	}
 }
@@ -388,7 +388,7 @@ func TestFinalizeOutputFile(t *testing.T) {
 	}
 
 	dest := filepath.Join(dir, "final.pdf")
-	if err := c.finalizeOutput(context.Background(), tmp, dest, nil, true); err != nil {
+	if err := c.finalizeOutput(context.Background(), tmp, dest, nil, true, nil); err != nil {
 		t.Fatalf("finalizeOutput file: %v", err)
 	}
 
@@ -399,7 +399,7 @@ func TestFinalizeOutputFile(t *testing.T) {
 
 	// Destination outside allowed dirs
 	outside := filepath.Join(t.TempDir(), "forbidden.pdf")
-	if err := c.finalizeOutput(context.Background(), tmp, outside, nil, true); !errors.Is(err, ErrInvalidRequest) {
+	if err := c.finalizeOutput(context.Background(), tmp, outside, nil, true, nil); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("finalizeOutput outside allowed dirs err = %v, want ErrInvalidRequest", err)
 	}
 }
@@ -425,7 +425,7 @@ func TestFinalizeOutputOverwrite(t *testing.T) {
 	}
 
 	t.Run("false refuses existing destination", func(t *testing.T) {
-		err := c.finalizeOutput(context.Background(), newTmp(), dest, nil, false)
+		err := c.finalizeOutput(context.Background(), newTmp(), dest, nil, false, nil)
 		if !errors.Is(err, ErrInvalidRequest) {
 			t.Fatalf("err = %v, want ErrInvalidRequest", err)
 		}
@@ -437,7 +437,7 @@ func TestFinalizeOutputOverwrite(t *testing.T) {
 	})
 
 	t.Run("true replaces existing destination", func(t *testing.T) {
-		if err := c.finalizeOutput(context.Background(), newTmp(), dest, nil, true); err != nil {
+		if err := c.finalizeOutput(context.Background(), newTmp(), dest, nil, true, nil); err != nil {
 			t.Fatalf("overwrite=true: %v", err)
 		}
 
@@ -449,7 +449,7 @@ func TestFinalizeOutputOverwrite(t *testing.T) {
 
 	t.Run("false allows missing destination", func(t *testing.T) {
 		fresh := filepath.Join(dir, "fresh.pdf")
-		if err := c.finalizeOutput(context.Background(), newTmp(), fresh, nil, false); err != nil {
+		if err := c.finalizeOutput(context.Background(), newTmp(), fresh, nil, false, nil); err != nil {
 			t.Fatalf("missing destination with overwrite=false: %v", err)
 		}
 	})
@@ -504,20 +504,81 @@ func TestCtxWriter(t *testing.T) {
 }
 
 func TestNextExportWatchInterval(t *testing.T) {
-	want := []time.Duration{
-		2 * exportWatchInterval,
-		4 * exportWatchInterval,
-		8 * exportWatchInterval,
-		exportWatchMaxInterval,
-		exportWatchMaxInterval,
+	tests := []struct {
+		name string
+		base time.Duration
+		want []time.Duration
+	}{
+		{
+			name: "default base",
+			base: DefaultExportWatchInterval,
+			want: []time.Duration{
+				2 * DefaultExportWatchInterval,
+				4 * DefaultExportWatchInterval,
+				8 * DefaultExportWatchInterval,
+				exportWatchMaxInterval,
+				exportWatchMaxInterval,
+			},
+		},
+		{
+			name: "short configured base",
+			base: time.Millisecond,
+			want: []time.Duration{
+				2 * time.Millisecond,
+				4 * time.Millisecond,
+				8 * time.Millisecond,
+				16 * time.Millisecond,
+				32 * time.Millisecond,
+				64 * time.Millisecond,
+				128 * time.Millisecond,
+				256 * time.Millisecond,
+				512 * time.Millisecond,
+				exportWatchMaxInterval,
+				exportWatchMaxInterval,
+			},
+		},
+		{
+			name: "base above the floor becomes the cap",
+			base: 2 * time.Second,
+			want: []time.Duration{2 * time.Second, 2 * time.Second},
+		},
+		{
+			name: "huge base saturates instead of overflowing",
+			base: time.Duration(1<<63 - 1),
+			want: []time.Duration{time.Duration(1<<63 - 1), time.Duration(1<<63 - 1)},
+		},
 	}
 
-	cur := exportWatchInterval
-	for i, exp := range want {
-		cur = nextExportWatchInterval(cur)
-		if cur != exp {
-			t.Fatalf("step %d: interval = %v, want %v", i, cur, exp)
-		}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cur := tt.base
+			for i, exp := range tt.want {
+				cur = nextExportWatchInterval(cur, tt.base)
+				if cur != exp {
+					t.Fatalf("step %d: interval = %v, want %v", i, cur, exp)
+				}
+			}
+		})
+	}
+}
+
+// TestWatchExportUsesConfiguredInterval verifies the watchdog starts from the
+// configured base and that a hand-built Converter falls back to the default.
+func TestWatchExportUsesConfiguredInterval(t *testing.T) {
+	c := watchConv(t.TempDir(), 1<<20, 0)
+	if got := c.exportWatchBase(); got != DefaultExportWatchInterval {
+		t.Fatalf("default base = %v, want %v", got, DefaultExportWatchInterval)
+	}
+
+	WithExportWatchInterval(time.Millisecond)(&c.opts)
+
+	if got := c.exportWatchBase(); got != time.Millisecond {
+		t.Fatalf("configured base = %v, want 1ms", got)
+	}
+
+	c.opts.ExportWatchInterval = 0
+	if got := c.exportWatchBase(); got != DefaultExportWatchInterval {
+		t.Fatalf("zero base = %v, want %v", got, DefaultExportWatchInterval)
 	}
 }
 

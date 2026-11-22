@@ -149,3 +149,68 @@ func TestInteractionEventConversion(t *testing.T) {
 		t.Fatalf("func adapter = %+v", got)
 	}
 }
+
+// TestInteractionChoiceMapping enumerates every public choice and proves the
+// explicit mapping (A6) is bijective and keeps the public numeric values fixed.
+func TestInteractionChoiceMapping(t *testing.T) {
+	publicChoices := []InteractionChoice{
+		InteractionDefault, InteractionApprove, InteractionDisapprove,
+		InteractionAbort, InteractionRetry, InteractionPassword,
+	}
+	for i, choice := range publicChoices {
+		if uint8(choice) != uint8(i) {
+			t.Errorf("public choice %d changed numeric value to %d", i, uint8(choice))
+		}
+	}
+
+	tests := []struct {
+		name     string
+		public   InteractionChoice
+		internal interaction.Choice
+	}{
+		{"default", InteractionDefault, interaction.ChoiceDefault},
+		{"approve", InteractionApprove, interaction.ChoiceApprove},
+		{"disapprove", InteractionDisapprove, interaction.ChoiceDisapprove},
+		{"abort", InteractionAbort, interaction.ChoiceAbort},
+		{"retry", InteractionRetry, interaction.ChoiceRetry},
+		{"password", InteractionPassword, interaction.ChoicePassword},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := toInternalChoice(tc.public); got != tc.internal {
+				t.Errorf("toInternalChoice(%d) = %d, want %d", tc.public, got, tc.internal)
+			}
+
+			if got := fromInternalChoice(tc.internal); got != tc.public {
+				t.Errorf("fromInternalChoice(%d) = %d, want %d", tc.internal, got, tc.public)
+			}
+
+			// Through the adapter used by request-level handlers.
+			h := InteractionHandlerFunc(func(context.Context, InteractionEvent) InteractionResponse {
+				return InteractionResponse{Choice: tc.public}
+			})
+
+			got := toInternalPolicy(h).Handle(context.Background(), interaction.Event{})
+			if got.Choice != tc.internal {
+				t.Errorf("adapter choice = %d, want %d", got.Choice, tc.internal)
+			}
+
+			// Through the built-in policy response adapter.
+			back := fromInternalResponse(interaction.Response{Choice: tc.internal})
+			if back.Choice != tc.public {
+				t.Errorf("fromInternalResponse choice = %d, want %d", back.Choice, tc.public)
+			}
+		})
+	}
+}
+
+func TestInteractionChoiceUnknownDegradesToDefault(t *testing.T) {
+	if got := toInternalChoice(InteractionChoice(200)); got != interaction.ChoiceDefault {
+		t.Errorf("unknown public choice = %d, want default", got)
+	}
+
+	if got := fromInternalChoice(interaction.Choice(200)); got != InteractionDefault {
+		t.Errorf("unknown internal choice = %d, want default", got)
+	}
+}

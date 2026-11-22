@@ -51,6 +51,11 @@ const (
 // pending table forever.
 const pendingReplyTTL = 30 * time.Second
 
+// pendingSweepInterval bounds how often the background sweeper reclaims
+// timed-out pending calls. Half the TTL keeps retention bounded to at most
+// 1.5x the TTL even when the connection goes idle and no further Call happens.
+const pendingSweepInterval = pendingReplyTTL / 2
+
 // dialTimeout bounds the initial TCP connect. Loopback and LAN acceptors
 // answer in milliseconds; the worker layer may impose a shorter deadline.
 // A variable so tests can shorten it.
@@ -78,6 +83,13 @@ type Conn struct {
 
 	rd   *reader
 	done chan struct{}
+
+	// Background expiry sweeper. sweepStop is closed once by Close; sweepWG
+	// lets Close wait for the goroutine to exit. sweepInterval is set once by
+	// newConn before the goroutine starts (shortened in tests).
+	sweepStop     chan struct{}
+	sweepWG       sync.WaitGroup
+	sweepInterval time.Duration
 
 	// exported holds client objects the peer can call back into, keyed by OID
 	// in the client namespace. It is guarded by c.mu together with the writer.
@@ -155,23 +167,7 @@ type incomingCallTask struct {
 
 // NewConn starts serving an established connection. Call Handshake before Call.
 func NewConn(nc net.Conn, reg *Registry) *Conn { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
-	c := &Conn{
-		nc:       nc,
-		w:        newWriter(),
-		pending:  make(map[string]*Request),
-		waiters:  make(map[string]chan *incomingReply),
-		expired:  make(map[string]time.Time),
-		rd:       newReader(reg),
-		done:     make(chan struct{}),
-		exported: make(map[string]ExportedObject),
-		inbound:  make(chan *incomingCallTask, maxInboundQueueLen),
-	}
-
-	c.outCond = sync.NewCond(&c.mu)
-	go c.readLoop()
-	go c.writeLoop()
-	go c.dispatchLoop()
-	return c
+	return newConn(nc, reg, pendingSweepInterval)
 }
 
 // Export registers obj for peer callbacks and returns its OID. The object is
@@ -238,6 +234,34 @@ func DialConn(ctx context.Context, nc net.Conn, reg *Registry) (*Conn, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// newConn is NewConn with an injectable expiry sweep interval for tests. The
+// interval must be positive; production always passes pendingSweepInterval.
+func newConn(nc net.Conn, reg *Registry, sweepInterval time.Duration) *Conn { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
+	c := &Conn{
+		nc:            nc,
+		w:             newWriter(),
+		pending:       make(map[string]*Request),
+		waiters:       make(map[string]chan *incomingReply),
+		expired:       make(map[string]time.Time),
+		rd:            newReader(reg),
+		done:          make(chan struct{}),
+		sweepStop:     make(chan struct{}),
+		sweepInterval: sweepInterval,
+		exported:      make(map[string]ExportedObject),
+		inbound:       make(chan *incomingCallTask, maxInboundQueueLen),
+	}
+
+	c.outCond = sync.NewCond(&c.mu)
+	// Add before launching any loop: readLoop may fail immediately and call
+	// Close, which waits on this WaitGroup.
+	c.sweepWG.Add(1)
+	go c.readLoop()
+	go c.writeLoop()
+	go c.dispatchLoop()
+	go c.sweepLoop()
+	return c
 }
 
 // Handshake negotiates protocol properties (bridge.cxx:619-809). It must be
@@ -352,6 +376,12 @@ func (c *Conn) Close() error {
 		c.err = ErrClosed
 	}
 
+	// Closing the stop channel never blocks, so it is safe under c.mu. Only
+	// the first Close (the one that flips c.closed) reaches this point.
+	if c.sweepStop != nil {
+		close(c.sweepStop)
+	}
+
 	clear(c.pending)
 	clear(c.expired)
 	clear(c.waiters)
@@ -367,6 +397,9 @@ func (c *Conn) Close() error {
 
 	c.outCond.Broadcast()
 	c.mu.Unlock()
+
+	// sweepLoop needs c.mu for each sweep, so wait only after unlocking.
+	c.sweepWG.Wait()
 	return c.nc.Close()
 }
 
@@ -682,6 +715,39 @@ func (c *Conn) queueBody() error {
 	c.queue = append(c.queue, frame(c.w.enc.buf))
 	c.outCond.Broadcast()
 	return nil
+}
+
+// sweepLoop reclaims timed-out pending calls on a fixed tick so an idle
+// connection cannot retain them forever. It exits when Close closes sweepStop;
+// sweepWG signals that exit to Close.
+func (c *Conn) sweepLoop() {
+	defer c.sweepWG.Done()
+
+	interval := c.sweepInterval
+	if interval <= 0 {
+		interval = pendingSweepInterval
+	}
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		// Give the stop signal priority so Close never waits an extra tick.
+		select {
+		case <-c.sweepStop:
+			return
+		default:
+		}
+
+		select {
+		case <-c.sweepStop:
+			return
+		case <-ticker.C:
+			c.mu.Lock()
+			c.sweepExpiredLocked()
+			c.mu.Unlock()
+		}
+	}
 }
 
 // sweepExpiredLocked drops timed-out calls whose late-reply grace period has

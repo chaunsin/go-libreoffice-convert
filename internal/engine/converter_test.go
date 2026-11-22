@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -361,6 +362,7 @@ type scriptedSession struct {
 	probeErr   error
 	refreshErr error
 	closeErr   error
+	onClose    func()
 }
 
 func (s *scriptedSession) Probe(context.Context) error { return s.probeErr }
@@ -374,7 +376,12 @@ func (s *scriptedSession) RefreshCapabilities(context.Context) (*uno.Capabilitie
 	return s.caps, nil
 }
 
-func (s *scriptedSession) Close() error { return s.closeErr }
+func (s *scriptedSession) Close() error {
+	if s.onClose != nil {
+		s.onClose()
+	}
+	return s.closeErr
+}
 
 func TestNewAndCloseOwnedTempDir(t *testing.T) {
 	c, err := New(
@@ -430,6 +437,89 @@ func TestCloseJoinsSessionError(t *testing.T) {
 
 	if err := c.Close(); err == nil {
 		t.Fatal("Close swallowed the session error")
+	}
+}
+
+// TestCloseMarksClosedBeforePoolClose verifies B16: once Close starts, new
+// tasks must be rejected even while session cleanup is still running.
+func TestCloseMarksClosedBeforePoolClose(t *testing.T) {
+	var (
+		c          *Converter
+		closedAt   atomic.Bool
+		closeCalls atomic.Int32
+	)
+
+	sess := &scriptedSession{
+		caps: scriptedCaps(),
+		onClose: func() {
+			closeCalls.Add(1)
+			closedAt.Store(c.Closed())
+		},
+	}
+
+	var err error
+
+	c, err = New(
+		WithEndpoint("127.0.0.1:2002"),
+		WithPoolDial(func(context.Context, string, *slog.Logger) (worker.Session, error) {
+			return sess, nil
+		}),
+		WithLogger(testLogger()),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if !closedAt.Load() {
+		t.Fatal("Closed() was false while the pool was closing")
+	}
+
+	if got := closeCalls.Load(); got != 1 {
+		t.Fatalf("session Close calls = %d, want 1", got)
+	}
+}
+
+// TestCloseCachesError verifies repeated Close calls report the same shutdown
+// result instead of re-running the pool close (B16).
+func TestCloseCachesError(t *testing.T) {
+	wantErr := errors.New("scripted close failure")
+
+	var closeCalls atomic.Int32
+
+	sess := &scriptedSession{
+		caps:     scriptedCaps(),
+		closeErr: wantErr,
+		onClose:  func() { closeCalls.Add(1) },
+	}
+
+	c, err := New(
+		WithEndpoint("127.0.0.1:2002"),
+		WithPoolDial(func(context.Context, string, *slog.Logger) (worker.Session, error) {
+			return sess, nil
+		}),
+		WithLogger(testLogger()),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	first := c.Close()
+	second := c.Close()
+
+	if first == nil || !errors.Is(first, wantErr) {
+		t.Fatalf("first Close = %v, want %v", first, wantErr)
+	}
+
+	if !errors.Is(second, first) {
+		t.Fatalf("second Close = %v, want the cached %v", second, first)
+	}
+
+	if got := closeCalls.Load(); got != 1 {
+		t.Fatalf("session Close calls = %d, want 1", got)
 	}
 }
 

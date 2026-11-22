@@ -23,6 +23,8 @@ Flags:
 
 Check LibreOffice endpoint health.
 
+Exit Codes: 0 healthy, 4 unhealthy (distinct from 1 usage error).
+
 Notes:
   Global flags such as -e/--endpoint and -t/--timeout must precede the
   subcommand (e.g. 'lo-convert --remote -e 127.0.0.1:2002 health'). By default the CLI
@@ -31,7 +33,7 @@ Notes:
 }
 
 // cmdHealth implements `health`: probe capabilities and require a non-empty
-// filter table (FR-11). Exit 0 healthy, 1 not.
+// filter table (FR-11). Exit 0 healthy, 4 unhealthy (1 remains usage error).
 func cmdHealth(parent context.Context, args []string, cfg func() []loconvert.Option) int {
 	fs := flag.NewFlagSet("health", flag.ContinueOnError)
 	fs.Usage = healthUsage

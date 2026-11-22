@@ -15,6 +15,7 @@ func TestHealthUsage(t *testing.T) {
 		"-h, --help",
 		"Check LibreOffice endpoint health.",
 		"Global flags such as -e/--endpoint and -t/--timeout must precede the",
+		"Exit Codes: 0 healthy, 4 unhealthy",
 	} {
 		if !strings.Contains(out, exp) {
 			t.Errorf("healthUsage output missing %q, got:\n%s", exp, out)

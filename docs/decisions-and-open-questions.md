@@ -246,7 +246,7 @@ FR-03 起的转换链路、池、流式、CLI 属 M2~M4，**尚未实现**，不
 - **Unknown 口径**（引擎 `taskStatus`）：`storeToURL` **已派发后**，在 export/close/finalize/cleanup 阶段发生 `CodeTimeout`/`CodeConnection`/`CodeProtocol`/`CodeCleanupFailed` → Unknown，**优先级高于 Canceled/Failed**（即使 ctx 取消，远端导出也可能已生效）；派发前失败 → Failed/Canceled；`context.Canceled` → Canceled；其余确定性失败 → Failed。Unknown 表示远端效果无法确认（输出文件可能已生成/部分生成），调用方**不应盲目重试**，应先检查目标路径；引擎对不确定失败仍按 FR-08 排空/回收 Worker。
 - **错误码 20 → 21**：新增 `ErrInternal = "INTERNAL_ERROR"` 接管「非引擎错误 / 未识别引擎码」兜底（`mapConverterError` 非 `*engine.Error` 分支、`converterCode` default 分支）；既有 20 个码的字符串值一律不变。`EXECUTION_UNKNOWN` 语义**收窄**为引擎无法分类的执行结果，即 `CodeIO` 落在 load/export/finalize 之外的 op（如 stage/acquire）；`CodeIO` 在 OpLoad → `DOCUMENT_LOAD_FAILED`、OpExport/OpFinalize → `DOCUMENT_EXPORT_FAILED` 的映射保留。`mapConverterError` 签名改为 `(err error, op, workerID string)`，Op 由调用方给出（convert/batch/capabilities/health/runtime），不再硬编码 "convert"。
 - **计数与日志**：`engine.Metrics.TasksUnknown`（根包 `loconvert.Metrics` 别名自动暴露）为 **`TasksFailed` 的子集**，既有 TasksStarted/TasksSucceeded/TasksFailed 等计数语义不变；任务结果日志新增 `task_status` 字段（值为 `String()`）。
-- **CLI 输出契约**：`errorCode` 兜底改为 `INTERNAL_ERROR`（CLI 与 SDK 共用 21 码词表）；convert 成功行不变（`<input> -> <output> (<filter>, <size> bytes)`），失败行 `lo-convert: convert <src>: <CODE>: <err>`，部分 Result 的 Status 为 Unknown 时行尾追加 ` (status=unknown)`；batch 成功行不变（`OK <input> -> <output> (<filter>, <size> bytes)`），失败行 `FAIL <input> -> <output> (<CODE>: <err>)`，Unknown 时括号内追加 `, status=unknown`（仍是 FAIL 前缀）；退出码 0/1/2/3 语义完全不变，Unknown 计入 failed。
+- **CLI 输出契约**：`errorCode` 兜底改为 `INTERNAL_ERROR`（CLI 与 SDK 共用 21 码词表）；convert 成功行不变（`<input> -> <output> (<filter>, <size> bytes)`），失败行 `lo-convert: convert <src>: <CODE>: <err>`，部分 Result 的 Status 为 Unknown 时行尾追加 ` (status=unknown)`；batch 成功行不变（`OK <input> -> <output> (<filter>, <size> bytes)`），失败行 `FAIL <input> -> <output> (<CODE>: <err>)`，Unknown 时括号内追加 `, status=unknown`（仍是 FAIL 前缀）；退出码 0/1/2/3 语义完全不变（health 不健康码随后调整为 4，见 §6.24），Unknown 计入 failed。
 
 **影响**: design.md §8.7/§11.3/§13 更新为已落地基线（含判定口径表）；design-landing §3/§4 偏差项关闭；sdk-guide（§3.2/§5）、architecture、deployment、streaming、prd-001-fr-ac C.2 同步。
 
@@ -1156,3 +1156,42 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 **未改**：`AbortAllHandler` / `ObserveHandler` / `PasswordAwareHandler` 是真实策略类型名，`XInteractionHandler` 是 UNO 接口名，均不属于重命名残留；私有常量 `maxHandlerQueueLen` 仅为减少改动面保留原名。
 
 **验证**：`make check` / `make cover` / `make purego` / `make cross` 全绿，覆盖率 86.4%（≥85%，较含被删测试分支时的 86.6% 略降）；重命名后的两个 benchmark 实际运行通过。基准名变更后，新旧数据不可直接对比。
+
+### 6.24 架构复核 P3 遗留项修复（2026-11-23）
+
+依据 `docs/reports/architecture-review-2026-11-21.md` 的复核结论，对上一轮未覆盖的 P3 遗留项及少量剩余项做一轮修复并同步文档：
+
+| 发现 | 落地方式 | 语义 / 理由 |
+| --- | --- | --- |
+| A6 | `interaction.go` 公共 `InteractionChoice` 与内部 `interaction.Choice` 解耦，改用显式映射（公共枚举 → 内部 Choice） | 内部枚举重排不再静默错位，映射集中在单一可测点 |
+| A7 | `RefreshCapabilities` 成功后重读能力快照，用其版本信息刷新 `c.version`（`versionMu` 保护）；`Version()` 与 `Result.LibreOfficeVersion` 同步 | 重连到不同 LO 版本后不再返回过期启动快照 |
+| A8 | root `Converter.Close()` 保存首次 `errors.Join(engine.Close(), runtime.Close())` 到 `closeErr`，对后续所有调用返回同一错误 | 幂等且首次关闭错误不丢失；architecture.md §2 同步 |
+| B1 残留 | `finalizeOutput` 在重命名前用校验时捕获的 `sourceRef` 再跑一次 `sameFileOrPath`；源已被外部删除时跳过复检（§5.3） | 堵住校验→重命名之间最后一次符号链接替换窗口；源被清理时不误拒无关目标 |
+| B7 | 导出看门狗基础间隔可配置：engine `WithExportWatchInterval` + 根包 `WithExportWatchInterval(d)`，默认 100ms、≥1ms，稳定期仍指数退避至 1s | 高频 `Stat` 可按部署调优；不取消每任务 goroutine（Go 无法强制回收阻塞 IO） |
+| B8 | `realPath` 对非 `NotExist` 的 `os.Stat` 错误（权限/IO）原样上抛，不再当作「不存在」继续向上爬 | fail fast，避免把权限错误误判为路径不存在 |
+| B9 | URP `Conn` 后台 sweep ticker 以 `pendingReplyTTL/2`（15s）周期回收过期 pending 条目；`Close` 停 ticker 并等待 goroutine 退出，`sweepInterval` 可注入测试 | 空闲连接不再滞留过期条目，且关闭时不留后台 goroutine |
+| B12 | `pool.Acquire` 由 LIFO 改为 FIFO（取 idle 队首） | 租约公平，最长空闲的 worker 优先复用 |
+| B13 | 重连首拨不再先等 `InitialInterval`，退避只作用于失败后的重试 | 恢复延迟不再凭空多一个 200ms |
+| B14 | CLI `health` 不健康由 `exitUsage=1` 改为 `exitUnhealth=4`；help 文本 `Exit Codes` 同步为 0/1/2/3/4 | 脚本可区分「不健康」与「用法错误」；spec-002/spec-005/fr-ac 同步 |
+| B16 | engine `Close` 先置 `closed` 再关 pool | 关闭窗口消除，关闭期间的新任务直接被拒 |
+| C7 | `internal/uno` 对 `GetSupportedServiceNames` 结果按对象缓存，同一文档的多次 Filter 解析不再每任务往返 | 缓存随对象生命周期失效，保留 UNO 调用的语义边界 |
+| C13 | `ValidateEndpoints` 用 `endpointDuplicateKey` 规范化主机（去括号/小写/字面 IP 规范形式），并把服务名解析为数字端口后做重复检测；返回字符串保持原样 | 服务名/大小写/IPv6 写法差异不再绕过重复端点检查，且不改变调用方看到的端点 |
+| C15 | `Pool.Capabilities` 不再持池锁调用 worker `Capabilities()`，先取 worker 快照再逐个查询 | 避免持锁做 UNO 往返导致 `Acquire` 长时间阻塞 |
+| D5 | 新增 `cmd/lo-convert/passwordfile.go:openPasswordFile`，`--password-file`（convert/batch）读取前 `Stat`，`mode & 0o077 != 0` 即 fail closed，错误提示 `chmod 600`；`-` 读 stdin 不适用 | 从「建议 0600」变为强制，避免 world-readable 密码文件被静默使用 |
+| root export-watch 选项 | 根包 `StreamConfig.ExportWatchInterval` + `WithExportWatchInterval(d)` 把引擎基础间隔暴露到公共 API，零值保持 100ms、<1ms 以 `INVALID_CONFIG` 拒绝 | B7 的调优能力对 SDK 用户可用 |
+
+**不修复项（保留为已接受限制）**：
+
+| 发现 | 结论 | 理由 |
+| --- | --- | --- |
+| A5 | `Config` 值传递 + 字段公开 | 改为指针/私有字段并加构造器是公共 API 破坏，收益不足以在 v1.0 做；保持现状 |
+| A2 | `Options map[string]any` 弱类型 | 已补一组类型化字段（`Password`/`FilterName`/`Timeout`/`ReadOnly`/`Overwrite`/`InteractionHandler`）覆盖常见用法；map 底座兼容旧代码，未知键/类型错仍在 `Convert` 入口 fail fast，作为已知限制保留 |
+| A4 | SDK `ReadOnly=false` / CLI `true` | 文档已写明是显式产品决策（sdk-guide.md §3），不是违反 design §14.1；SDK 调用方自行决定是否只读加载 |
+| B5 | `runIO` 对不合作 IO 的 goroutine/临时文件滞留 | Go 无法强制终止阻塞中的第三方 `io.Reader`/`io.Writer`；已通过 `Metrics.IOLeaks` + 告警日志使泄漏可观测，契约要求 IO 自行检查 ctx 并清理 |
+| C11 | `ConvertBatch` O(n) 内存 | 等长同序返回 `[]*Result` 的内在成本；需要增量产出时改用 `ConvertStream`/`ConvertIter`（背压 + 逐项消费） |
+| C10 | SSH 每 worker 独立连接 + keepalive | 刻意拒绝复用：共享 client 会让一个 worker 的断连/重连误伤其他 worker，破坏 FR-08 摘除边界；容量口径与扩容建议见 deployment.md §1.1 |
+| C14 | `allocPort` TOCTOU（端口冒充） | 无可移植缓解：LO 自管 acceptor（无法接管已监听 fd，`SO_REUSEPORT` 只做负载分发），TCP loopback 无可校验监听方 PID 的凭证；UNO/URP 握手只能检测非 URP 占位进程，无法阻止实现 URP 的本地攻击者。作为已接受残余风险保留，仅建议受信任单机/单租户主机（design.md §6.6、deployment.md §1、architecture.md §8） |
+
+**影响**：约束 —— D5 从「建议 0600」收紧为强制（CLI help 同步），C14 记为已接受残余风险（design/deployment/architecture 同步）；测试 —— 新增并合并 Converter 版本/Close、密码文件权限、对象服务缓存、URP sweeper、重连与端点规范化等用例，按被测领域合并、删除按场景拆分的重复测试文件；覆盖率 —— 87.0%（≥85%）。
+
+**质量门**：`make check` / `make cover`（87.0%）/ `make purego` / `make cross` 全绿，`golangci-lint` 0 issues，`go test -race` 干净。

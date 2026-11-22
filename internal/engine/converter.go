@@ -48,6 +48,9 @@ type Converter struct {
 
 	closed    atomic.Bool
 	closeOnce sync.Once
+	// closeErr holds the one pool Close result so repeated Close calls return
+	// the same error instead of re-running (or re-reporting) the shutdown.
+	closeErr error
 }
 
 // New validates the options, establishes one session per endpoint (including
@@ -127,15 +130,19 @@ func NewWithContext(ctx context.Context, opts ...Option) (*Converter, error) {
 // connection errors once the sessions close. Every entry point returns
 // ErrClosed after Close.
 func (c *Converter) Close() error {
-	err := c.p.Close()
+	// Mark closed before tearing the pool down: a session Close can still run
+	// while callers are entering, and they must see ErrClosed from checkOpen
+	// rather than acquire a worker that is being shut down (B16).
 	c.closed.Store(true)
 
-	if c.ownsTemp {
-		c.closeOnce.Do(func() {
+	c.closeOnce.Do(func() {
+		c.closeErr = c.p.Close()
+
+		if c.ownsTemp {
 			_ = os.RemoveAll(c.temp.dir)
-		})
-	}
-	return err
+		}
+	})
+	return c.closeErr
 }
 
 // Closed reports whether the converter has been closed.

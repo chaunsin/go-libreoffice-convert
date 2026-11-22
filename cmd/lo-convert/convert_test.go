@@ -44,11 +44,17 @@ func TestResolveConvertPasswordSources(t *testing.T) {
 }
 
 // TestResolveConvertPasswordStdin checks the '-' form reads the first line
-// from stdin.
+// from stdin. The stand-in is deliberately world-readable: the '-' form must
+// bypass the password-file permission check entirely, so a 0600 file would
+// hide a regression that applies that check to stdin.
 func TestResolveConvertPasswordStdin(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stdin.txt")
-	if err := os.WriteFile(path, []byte("from-stdin\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("from-stdin\n"), 0o666); err != nil { //nolint:gosec // deliberately world-readable stdin stand-in to prove '-' bypasses permission checks.
 		t.Fatalf("write stdin stand-in: %v", err)
+	}
+
+	if err := os.Chmod(path, 0o666); err != nil { //nolint:gosec // deliberately world-readable stdin stand-in to prove '-' bypasses permission checks.
+		t.Fatalf("chmod stdin stand-in: %v", err)
 	}
 
 	f, err := os.Open(path) //nolint:gosec // test-controlled path.
@@ -86,6 +92,52 @@ func TestResolveConvertPasswordNoLeak(t *testing.T) {
 	_, err = resolveConvertPassword("", "/nonexistent/password-file")
 	if err == nil || strings.Contains(err.Error(), secret) {
 		t.Fatalf("missing-file error = %v", err)
+	}
+}
+
+// TestResolveConvertPasswordFilePermissions checks the convert-side password
+// file consumer accepts owner-only files and rejects group/world-accessible
+// ones with actionable guidance that never echoes the secret.
+func TestResolveConvertPasswordFilePermissions(t *testing.T) {
+	const secret = "do-not-echo-me"
+
+	cases := []struct {
+		name    string
+		mode    os.FileMode
+		allowed bool
+	}{
+		{name: "owner only", mode: 0o600, allowed: true},
+		{name: "group readable", mode: 0o640, allowed: false},
+		{name: "world readable", mode: 0o644, allowed: false},
+		{name: "world readable writable", mode: 0o666, allowed: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pw, err := resolveConvertPassword("", writePasswordFile(t, secret+"\n", tc.mode))
+			if tc.allowed {
+				if err != nil {
+					t.Fatalf("rejected mode %04o: %v", tc.mode, err)
+				}
+
+				if pw != secret {
+					t.Errorf("password = %q, want %q", pw, secret)
+				}
+				return
+			}
+
+			if err == nil {
+				t.Fatalf("accepted mode %04o", tc.mode)
+			}
+
+			if !strings.Contains(err.Error(), "chmod 600") {
+				t.Errorf("error lacks chmod guidance: %v", err)
+			}
+
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("error leaked the password: %v", err)
+			}
+		})
 	}
 }
 
@@ -377,4 +429,21 @@ func TestConvertRejectsInvalidPolicyBeforeStartup(t *testing.T) {
 	if !strings.Contains(stderr, "unknown interaction policy") {
 		t.Fatalf("stderr = %q, want the invalid-policy error before startup", stderr)
 	}
+}
+
+// writePasswordFile creates a password file with exactly the requested mode;
+// umask can otherwise narrow the bits passed to os.WriteFile. Shared by the
+// convert-side and batch-side permission tests in this package.
+func writePasswordFile(t *testing.T, content string, mode os.FileMode) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "pw.txt")
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatalf("write password file: %v", err)
+	}
+
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatalf("chmod password file: %v", err)
+	}
+	return path
 }

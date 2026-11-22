@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"testing"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
@@ -33,16 +34,32 @@ func (s *stubRuntime) Close() error {
 }
 
 // stubSession is a worker.Session carrying a capability snapshot. Conversion
-// requests never reach a real UNO peer in these accessor tests.
+// requests never reach a real UNO peer in these accessor tests. When
+// refreshCaps is set, RefreshCapabilities swaps it in so the engine observes a
+// different runtime build without a live LibreOffice instance (A7). The mutex
+// keeps that swap race-free against concurrent capability reads.
 type stubSession struct {
-	caps *uno.Capabilities
+	mu          sync.RWMutex
+	caps        *uno.Capabilities
+	refreshCaps *uno.Capabilities
 }
 
 func (s *stubSession) Probe(context.Context) error { return nil }
 
-func (s *stubSession) Capabilities() *uno.Capabilities { return s.caps }
+func (s *stubSession) Capabilities() *uno.Capabilities {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.caps
+}
 
 func (s *stubSession) RefreshCapabilities(context.Context) (*uno.Capabilities, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.refreshCaps != nil {
+		s.caps = s.refreshCaps
+	}
 	return s.caps, nil
 }
 
@@ -106,6 +123,58 @@ func TestConverterAccessorsAndClose(t *testing.T) {
 
 	if err := c.RefreshCapabilities(ctx); !isCode(err, ErrClosed) {
 		t.Fatalf("RefreshCapabilities after Close = %v", err)
+	}
+}
+
+// TestRefreshCapabilitiesUpdatesVersion checks that an explicit refresh swaps
+// both Version() and Result.LibreOfficeVersion to the newly connected runtime
+// instead of leaving a stale snapshot behind (A7).
+func TestRefreshCapabilitiesUpdatesVersion(t *testing.T) {
+	ctx := context.Background()
+
+	initial := uno.NewCapabilities(
+		uno.RuntimeInfo{ProductName: "LibreOffice", Version: "26.8.3.1", BuildID: "build-1", Platform: "test"},
+		nil,
+	)
+	refreshed := uno.NewCapabilities(
+		uno.RuntimeInfo{ProductName: "LibreOffice", Version: "27.2.1.1", BuildID: "build-2", Platform: "test"},
+		nil,
+	)
+	session := &stubSession{caps: initial, refreshCaps: refreshed}
+
+	eng, err := engine.NewWithContext(ctx,
+		engine.WithEndpoint("127.0.0.1:2002"),
+		engine.WithPoolDial(func(context.Context, string, *slog.Logger) (worker.Session, error) {
+			return session, nil
+		}),
+		engine.WithLogger(slog.New(slog.NewTextHandler(&discardWriter{}, nil))),
+	)
+	if err != nil {
+		t.Fatalf("engine.NewWithContext: %v", err)
+	}
+
+	c := &Converter{engine: eng, rt: &stubRuntime{}, version: parseVersion("26.8.3.1", "build-1")}
+	defer func() { _ = c.Close() }()
+
+	if got := c.Version(); got.Major != 26 || got.BuildID != "build-1" {
+		t.Fatalf("initial Version = %+v", got)
+	}
+	// The stale snapshot must also reach results before the refresh.
+	if got := c.mapResult(nil, engine.Result{}).LibreOfficeVersion.Major; got != 26 {
+		t.Fatalf("initial result version major = %d, want 26", got)
+	}
+
+	if err := c.RefreshCapabilities(ctx); err != nil {
+		t.Fatalf("RefreshCapabilities: %v", err)
+	}
+
+	want := parseVersion("27.2.1.1", "build-2")
+	if got := c.Version(); got != want {
+		t.Errorf("Version after refresh = %+v, want %+v", got, want)
+	}
+
+	if got := c.mapResult(nil, engine.Result{}).LibreOfficeVersion; got != want {
+		t.Errorf("result version after refresh = %+v, want %+v", got, want)
 	}
 }
 
@@ -189,23 +258,74 @@ func TestConvertIterAllInvalid(t *testing.T) {
 	}
 }
 
-func TestConverterCloseJoinsErrors(t *testing.T) {
-	eng, err := engine.NewWithContext(context.Background(),
-		engine.WithEndpoint("127.0.0.1:2002"),
-		engine.WithPoolDial(func(context.Context, string, *slog.Logger) (worker.Session, error) {
-			return &stubSession{}, nil
-		}),
-	)
-	if err != nil {
-		t.Fatalf("engine.NewWithContext: %v", err)
-	}
-
+// TestConverterCloseErrors checks that Close joins the engine and runtime
+// errors, returns the first error to every subsequent caller, and shares that
+// first error across concurrent callers (the close is idempotent).
+func TestConverterCloseErrors(t *testing.T) {
 	want := errors.New("runtime close failed")
-	c := &Converter{engine: eng, rt: &closeErrorRuntime{err: want}}
 
-	if got := c.Close(); !errors.Is(got, want) {
-		t.Fatalf("Close = %v, want %v", got, want)
+	newConverter := func(t *testing.T) *Converter {
+		t.Helper()
+
+		eng, err := engine.NewWithContext(context.Background(),
+			engine.WithEndpoint("127.0.0.1:2002"),
+			engine.WithPoolDial(func(context.Context, string, *slog.Logger) (worker.Session, error) {
+				return &stubSession{}, nil
+			}),
+		)
+		if err != nil {
+			t.Fatalf("engine.NewWithContext: %v", err)
+		}
+		return &Converter{engine: eng, rt: &closeErrorRuntime{err: want}}
 	}
+
+	t.Run("joins engine and runtime errors", func(t *testing.T) {
+		c := newConverter(t)
+		if got := c.Close(); !errors.Is(got, want) {
+			t.Fatalf("Close = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("repeats first error", func(t *testing.T) {
+		c := newConverter(t)
+
+		first := c.Close()
+		second := c.Close()
+
+		if !errors.Is(first, want) {
+			t.Errorf("first Close = %v, want wrapped %v", first, want)
+		}
+
+		if !errors.Is(second, want) {
+			t.Errorf("second Close = %v, want wrapped %v", second, want)
+		}
+	})
+
+	t.Run("concurrent callers share first error", func(t *testing.T) {
+		c := newConverter(t)
+
+		const n = 8
+
+		errs := make([]error, n)
+
+		var wg sync.WaitGroup
+		for i := range errs {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+
+				errs[i] = c.Close()
+			}(i)
+		}
+
+		wg.Wait()
+
+		for i, got := range errs {
+			if !errors.Is(got, want) {
+				t.Errorf("Close call %d = %v, want wrapped %v", i, got, want)
+			}
+		}
+	})
 }
 
 type closeErrorRuntime struct {

@@ -232,7 +232,7 @@ Code 枚举（字符串常量）：`CLOSED / WORKER_UNAVAILABLE / UNSUPPORTED_FO
 | `convert SRC DST --format F [--filter N]` | 单文件转换 | 0 成功；1 参数/配置错；2 转换失败（错误码 stderr 输出） |
 | `batch --format F [--outdir D] FILE...` | 基于 ConvertStream 逐项输出 `OK/FAIL src -> dst (err)` | 全部成功 0；任一失败 3；整体不可用 2 |
 | `filters`（别名 `capabilities`） | 输出 Runtime 信息 + Filter 表（Name/UIName/Service/Type/Flags/Extensions） | 0/2 |
-| `health` | 探测 + 能力非空校验 | 0 健康；1 不健康 |
+| `health` | 探测 + 能力非空校验 | 0 健康；4 不健康（1 为用法错误） |
 | `version` | SDK 版本 +（--endpoint 时）Runtime 版本 | 0/2 |
 
 CLI 不启动 soffice；与库共用 Options/错误码。

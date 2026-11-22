@@ -69,6 +69,7 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `WithTempFileQuota(n)` | 1 GiB | 全局 staging 字节配额（含导出临时文件计费）、背压触发点 |
 | `WithStreamPrefetch(n)` | 2 | 流式结果预取深度（≥0；队列深度，与 MaxWorkers 解耦） |
 | `WithTempDir(path)` | 自动创建 0700 子目录 | 私有 staging 目录（指定时须存在、可写、权限 0700） |
+| `WithExportWatchInterval(d)` | 100ms | 导出看门狗初始轮询间隔（≥1ms；稳定后指数退避至 1s，B7） |
 | `WithHealthCheck(interval, timeout, failures)` | 10s / 5s / 3 次 | 健康仲裁节奏（零值字段各自取默认） |
 | `WithReconnectPolicy(p)` | 3 次 / 200ms / ×2 / 5s / 30s | 重连退避（非零值时 `MaxAttempts≥1`、间隔为正、`BackoffFactor≥1`、`MaxInterval≥InitialInterval`、`TotalWindow>0`） |
 | `WithTaskTimeout(d)` | 90s | 每任务 L3 期限，与 `ctx`、`Options["timeout"]` 取最严格 |
@@ -141,12 +142,12 @@ req := &loconvert.Request{
 | `ConvertStream(ctx, <-chan *Request) <-chan *Result` | 逐项产出、同序、背压、`ctx` 取消停止生产 goroutine；关闭输入 channel 结束流；**已关闭的 Converter 恰好发一条 `Result{Err: SDK_CLOSED}` 后关闭结果通道**（与 `ConvertBatch` 对齐）；根包校验失败的项保留原始根包错误 |
 | `ConvertIter(ctx, func(yield func(*Request) bool)) iter.Seq2[*Result, error]` | 迭代器形式，break 即取消生产 |
 | `HealthCheck(ctx) error` | 是否有健康 Worker 可达 |
-| `Version() VersionInfo` | 连接时捕获的 LibreOffice 版本 |
+| `Version() VersionInfo` | 连接时捕获的 LibreOffice 版本；RefreshCapabilities 成功后同步刷新（A7） |
 | `Capabilities(ctx) (*Capabilities, error)` | 不可变能力快照视图（含 Filter 表与 `Platform` 字段） |
 | `Runtime(ctx) (*RuntimeInfo, error)` | 已连接 Runtime 身份（FR-14）：`ProductName`/`Version`/`BuildID`/`Platform` |
-| `RefreshCapabilities(ctx) error` | 显式重建所有未移除 Worker 的能力快照（FR-04；重连成功也会刷新） |
+| `RefreshCapabilities(ctx) error` | 显式重建所有未移除 Worker 的能力快照（FR-04；重连成功也会刷新）；成功后同步刷新 `Version()` 与 `Result.LibreOfficeVersion`（A7） |
 | `Metrics() Metrics` | 累计计数器 + 时点快照（AC-030），纯值、无 UNO 类型；**`Close` 后仍可读**；`IOLeaks` 统计超过任务期限仍未返回的 `io.Reader`/`io.Writer` 回调（Go 无法强制终止这类 goroutine，故以计数 + 告警日志使其可观测）。新增时点维度：`QueueDepth`（仅单次 `Convert` 的有界准入队列）、`ActiveTasks`（全部入口的在飞任务数）、`WorkersIdle`/`WorkersBusy`/`WorkersUnhealthy`/`WorkersReconnecting`/`WorkersRemoved`/`Reconnects` 与逐 Worker 的 `Workers[]`（endpoint/状态/已服务任务数/连接时间）、`ExportCount`/`ExportTotalNs`/`ExportMaxNs`（导出耗时分布） |
-| `Close() error` | 幂等关闭引擎与 Runtime |
+| `Close() error` | 幂等关闭引擎与 Runtime；首次关闭错误对后续所有调用返回（幂等且错误不丢失，A8） |
 
 `Metrics` 的累计计数器与时点快照不保证同一瞬间的全局一致：各计数器为独立原子读，`Workers[]` 在池锁下拷贝。`Workers[]` 在无池的单元测试中为 nil。导出耗时统计包含成功与失败的导出尝试。
 
@@ -180,7 +181,7 @@ results, err := c.ConvertBatch(ctx, []*loconvert.Request{
 // 单项密码错误 → 该项 Result.Err 为 DOCUMENT_LOAD_FAILED，其余正常完成
 ```
 
-CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--password-file F`（按 FILE 顺序一一对应，详见 [README](../README.md)）。完整实测矩阵见 [决策文档](decisions-and-open-questions.md)（§6.10）。
+CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--password-file F`（按 FILE 顺序一一对应，详见 [README](../README.md)）。`--password-file`（convert 与 batch 均适用）现在**强制校验文件权限**：mode & `077` 非零即 fail closed、报错退出（错误提示 `chmod 600`，D5），不再仅作建议；`-` 读 stdin 无文件权限，不适用。完整实测矩阵见 [决策文档](decisions-and-open-questions.md)（§6.10）。
 
 ## 5. 错误码
 

@@ -58,7 +58,7 @@
 | 实例隔离 | 每任务独立创建/销毁 handler；任务结束（成功/失败/取消/超时）Unexport | US-008 并发隔离；规避 JODConverter 静态 handler 并发隐患；纳入现有清理 defer 链（FR-05） | PRD 已定 |
 | 导出对象解耦 | `urp` 定义最小 `ExportedObject` 接口（入站调用→回复），`interaction` 实现它；`urp` 不 import `interaction` | 保证依赖方向单向：`engine → interaction → urp/uno`；避免 urp 反向依赖能力层 | 本规格定稿 |
 | **Q1 注入点** | 请求级 `Request.Options["interactionHandler"]` **覆盖** Config 级 `WithInteractionHandler(h)`；二者皆支持；均未注入用内置默认策略（`AbortAllHandler` 语义） | 与现有 Options 覆盖模式一致（password/timeout 均请求级优先）；请求级注入天然满足 US-008 每任务不同实例的隔离要求；Config 级作进程默认 | 本规格定稿（依 PRD 授权） |
-| **Q2 退出码** | 三类失败统一返回 `exitFailed=2`；靠 stderr 的公共错误码文本区分（`WRONG_PASSWORD` vs `DOCUMENT_LOAD_FAILED`），**不新增退出码数值**；帮助文本 0/1/2/3 不变，补一行说明 | 既有 0/1/2/3 契约稳定（main.go:39–45），新增数值会破坏脚本；FR-25 称"可辅以退出码细分"为可选项，文本细分已满足"可脚本化" | 本规格定稿（依 PRD 授权） |
+| **Q2 退出码** | 三类失败统一返回 `exitFailed=2`；靠 stderr 的公共错误码文本区分（`WRONG_PASSWORD` vs `DOCUMENT_LOAD_FAILED`），**不新增退出码数值**；帮助文本 0/1/2/3 不变，补一行说明（后续补记：`health` 不健康码改为 **4**，help 文本已同步；转换相关 0/1/2/3 不变） | 既有 0/1/2/3 契约稳定（main.go:39–45），新增数值会破坏脚本；FR-25 称"可辅以退出码细分"为可选项，文本细分已满足"可脚本化" | 本规格定稿（依 PRD 授权） |
 | **Q3 包路径** | 新建 `internal/interaction` 独立包 | FR-23 要求职责单一、高内聚、不散落在 `task.go`/`sniff.go`；独立包以编译期依赖强制分层边界；不重复定义类型 | 本规格定稿（依 PRD 授权） |
 | **Q4 sentinel / 分支归属** | 保留单一 sentinel（语义泛化为"确认的加密证据"），位置由 `sniff.go` 移入 `internal/engine/errors.go`；删除 OLE2 8 字节 magic 判定；ODF zip manifest 探测迁入 `interaction/probe.go` 作兜底；`interaction` 返回**三态证据枚举**（`EvidenceNone`/`EvidenceEncrypted`/`EvidenceWrongPassword`）+ 来源，`task.go` 据此在 engine 内构造对应的 `chainedError`（证据枚举见 §3.2 / §5.1(2)） | FR-26 明确 OLE2 分支必删、zip 分支保留；sentinel 4 处引用全在 engine（`errors.go`/`task.go`/2 处测试），sentinel 留在 engine 改动最小且符合"engine 只消费策略结果"；**布尔证据不足以区分"密码错误"与"仅加密"两态**，故定为枚举 | 本规格定稿（依 PRD 授权） |
 | 错误码扩展 | 新增 engine `CodeWrongPassword` + 哨兵 `ErrWrongPassword` + 公共码 `WRONG_PASSWORD`（21→22）；既有 21 码字符串值与含义不变 | §1.4 已定决策；显式偏离 A13 1:1 契约与 §6.10"不新增哨兵"，交付时登记（PRD-002 §7.1） | PRD 已定（偏离登记） |
@@ -161,7 +161,7 @@ internal/engine/
   {sniff,task,errors,password}_test.go ～ 对应用例调整
 errors.go（根包）      ～ 新增 ErrWrongPassword/WRONG_PASSWORD；改 mapConverterError/converterCode
 cmd/lo-convert/
-  {convert,batch,main}.go ～ 新参数、差异化输出、帮助文本（Exit Codes 保持 0/1/2/3）
+  {convert,batch,main}.go ～ 新参数、差异化输出、帮助文本（Exit Codes 转换相关保持 0/1/2/3；后续补记：health 不健康→4，help 已同步）
 docs/                 ～ PRD-002 §7.1 文档同步清单（逐项见 §10.2 W9：sdk-guide / decisions / README / protocol / deployment / compatibility + 文档体系衔接）
 docs/spec/spec-005-m6-interaction-handler.md ＋ 本文件
 ```
@@ -240,7 +240,7 @@ docs/spec/spec-005-m6-interaction-handler.md ＋ 本文件
 | `--interaction-log <file>` | CLI flag（可选） | 写观察事件（脱敏） | CLI 用户 | 文件路径 | — |
 | 公共码 `WRONG_PASSWORD` | 错误码 | 区分"密码错误" | SDK/CLI | — | `ErrWrongPassword` |
 
-CLI 参数落地位置：`newConvertFlagSet`/`newBatchFlagSet` 的 `StringVar`（convert.go:59/batch.go:61）、子命令帮助文本（`convert.go:30-46`、`batch.go:30-46`，为 const raw string 而非函数）、`main.go` 全局 usage 函数（:150–199，Exit Codes 在 :197）三处同步；退出码说明在 0/1/2/3 前提下补一行文本类别区分（Q2）。新参数与既有 `--passwords`/`--password-file` 协同（batch 按文件顺序一一对应，见 batch.go:252–306）。
+CLI 参数落地位置：`newConvertFlagSet`/`newBatchFlagSet` 的 `StringVar`（convert.go:59/batch.go:61）、子命令帮助文本（`convert.go:30-46`、`batch.go:30-46`，为 const raw string 而非函数）、`main.go` 全局 usage 函数（:150–199，Exit Codes 在 :197）三处同步；退出码说明在 0/1/2/3 前提下补一行文本类别区分（Q2；后续补记：`health` 不健康码改为 4，help 文本已同步）。新参数与既有 `--passwords`/`--password-file` 协同（batch 按文件顺序一一对应，见 batch.go:252–306）。
 
 ### 4.2 输入与输出
 
@@ -265,7 +265,7 @@ CLI 参数落地位置：`newConvertFlagSet`/`newBatchFlagSet` 的 `StringVar`�
 - 公共 API 向后兼容：`Request`/`Result`/`Config` 零改动即可编译运行；零注入策略时行为与 v1.0 一致（AC-036）。
 - 唯一公共扩展：新增 `WRONG_PASSWORD`（21→22）；既有 21 码字符串值与含义不变。
 - 显式偏离登记：新增 Code/哨兵偏离 A13「1 Code ↔ 1 公共码」1:1 契约与 §6.10「不新增 Code/哨兵」；交付时按 PRD-002 §7.1 更新 `decisions-and-open-questions.md`（§6.5/§6.10 + §4 变更记录）与 `sdk-guide.md` §5/§9。
-- CLI 退出码 0/1/2/3 不变；仅补充错误文本类别说明。
+- CLI 退出码 0/1/2/3 不变；仅补充错误文本类别说明。（后续补记：`health` 不健康码改为 4，help 文本已同步；转换相关码不变。）
 
 ## 5. 业务逻辑
 
@@ -491,7 +491,7 @@ M6c（FR-26）：密码误判修复 + codeOf 优先级 + 兜底探测 → AC-038
 | CFB 流名探测兜底的内存上界、耗时与降级阈值须实测 | FR-26.4 / R4 / §5.1、§8.1 | §6.3、§8.1、§9.2 | 阻塞 AC-040 验收口径；禁止引用会话实验数据 |
 | 旧 Runtime 不支持导出对象协商的版本区间 | FR-26.4 / R4 / §5.3 | §6.3 | 实测后写入 `compatibility.md`；区间未定前不宣称兼容 |
 | 回调级超时阈值与 `StatusUnknown`/Worker 摘除的具体数值 | R5 | §5.4 | 实施时定稿并纳入 A9 三层超时语义 |
-| 若要求"按退出码细分三类失败"而非仅文本 | Q2 / FR-25 | §4.3 | 本规格已定稿复用 exitFailed=2；若变更须新增退出码并同步帮助文本与 PRD-002 §7.1 |
+| 若要求"按退出码细分三类失败"而非仅文本 | Q2 / FR-25 | §4.3 | 本规格已定稿复用 exitFailed=2；若变更须新增退出码并同步帮助文本与 PRD-002 §7.1（后续补记：`health` 不健康码已改为 4，help 文本同步；转换退出码仍为 2） |
 
 Q1~Q4 已由本规格定稿（见 §1.3），无需用户再决策。**上表事项的阻塞是分阶段的**：不阻塞 W0 启动与 M6a 框架搭建，但按门禁阻塞对应阶段交付——协议数值/MUSTREPLY/Method 表/入站队列须在 M6a 定稿前解决，CFB 兜底数据须在 AC-040 验收前实测回填。遇门禁项先完成对应 spike/实测再推进该阶段。
 

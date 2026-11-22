@@ -11,6 +11,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -580,6 +581,82 @@ func TestCloseDrainsQueuedFrames(t *testing.T) {
 	if len(c.queue) != 0 {
 		t.Fatalf("queue len = %d after Close, want 0 (frames leaked to the pool)", len(c.queue))
 	}
+}
+
+// The expiry sweeper must reclaim timed-out pending calls even when the peer
+// is silent and no further Call triggers the on-demand sweep. This is the idle
+// connection case that leaves entries stranded without a background ticker.
+func TestBackgroundSweepWithoutCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		defer func() { _ = server.Close() }()
+
+		c := newConn(client, NewRegistry(), 2*time.Millisecond)
+		defer func() { _ = c.Close() }()
+
+		const tid = "expired-tid"
+
+		c.mu.Lock()
+		c.pending[tid] = &Request{TID: tid}
+		c.expired[tid] = time.Now().Add(-time.Second)
+		c.mu.Unlock()
+
+		// Advance the virtual clock past a sweep tick, then let the sweeper
+		// finish and block again before asserting (no real-time polling).
+		time.Sleep(3 * time.Millisecond)
+		synctest.Wait()
+
+		c.mu.Lock()
+		_, inPending := c.pending[tid]
+		_, inExpired := c.expired[tid]
+		c.mu.Unlock()
+
+		if inPending || inExpired {
+			t.Fatal("background sweeper did not remove an expired pending entry")
+		}
+	})
+}
+
+// Close must stop the sweeper before returning (via sweepStop + sweepWG), so no
+// goroutine is left behind. A freshly aged entry planted after Close must stay
+// put: if the goroutine were still alive it would reclaim it on its next tick.
+func TestCloseStopsBackgroundSweeper(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		defer func() { _ = server.Close() }()
+
+		const interval = 2 * time.Millisecond
+
+		c := newConn(client, NewRegistry(), interval)
+
+		if err := c.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		if err := c.Close(); err != nil {
+			t.Fatalf("second Close: %v", err)
+		}
+
+		const tid = "post-close-tid"
+
+		c.mu.Lock()
+		c.pending[tid] = &Request{TID: tid}
+		c.expired[tid] = time.Now().Add(-time.Second)
+		c.mu.Unlock()
+
+		// Even if the virtual clock advances past several ticks, a stopped
+		// sweeper must leave the freshly aged entry untouched.
+		time.Sleep(10 * interval)
+		synctest.Wait()
+
+		c.mu.Lock()
+		_, inPending := c.pending[tid]
+		c.mu.Unlock()
+
+		if !inPending {
+			t.Fatal("sweeper still running after Close")
+		}
+	})
 }
 
 func newFakePeer(nc net.Conn) *fakePeer {

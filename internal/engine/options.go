@@ -76,6 +76,10 @@ type Options struct {
 	// and the L2 Request.Timeout the effective deadline is the strictest of
 	// the three (FR-12 / A9). Defaults to 90s.
 	WorkerTimeout time.Duration
+	// ExportWatchInterval is the initial gap between Stat polls of a remote
+	// export. It backs off exponentially while the file is stable; active
+	// growth returns to this interval. Defaults to 100ms, minimum 1ms (B7).
+	ExportWatchInterval time.Duration
 	// ReconnectPolicy configures FR-09 reconnection. Zero values are replaced
 	// by worker.DefaultReconnectPolicy.
 	ReconnectPolicy worker.ReconnectPolicy
@@ -179,6 +183,12 @@ func WithRecycling(maxTasks int, maxLifetime time.Duration) Option {
 // WithWorkerTimeout sets the L3 per-task deadline (FR-12 / A9).
 func WithWorkerTimeout(d time.Duration) Option {
 	return func(o *Options) { o.WorkerTimeout = d }
+}
+
+// WithExportWatchInterval sets the initial export watchdog poll interval (B7).
+// Values below 1ms are rejected by New; the default is 100ms.
+func WithExportWatchInterval(d time.Duration) Option {
+	return func(o *Options) { o.ExportWatchInterval = d }
 }
 
 // WithReconnectPolicy configures FR-09 reconnection (A7).
@@ -286,18 +296,20 @@ func WithInteractionHandler(p interaction.Policy) Option {
 // for fail-fast config validation (C5). MaxOutputSize is deliberately generous
 // (2x the staging file cap) because exports can legitimately exceed inputs.
 const (
-	DefaultMaxOutputSize    int64         = 512 << 20
-	DefaultStreamBufferSize               = 64 << 10
-	DefaultMaxBufferSize                  = 8 << 20
-	DefaultHealthInterval   time.Duration = 10 * time.Second
-	DefaultHealthTimeout    time.Duration = 5 * time.Second
-	DefaultHealthFailures                 = 3
+	DefaultMaxOutputSize       int64         = 512 << 20
+	DefaultStreamBufferSize                  = 64 << 10
+	DefaultMaxBufferSize                     = 8 << 20
+	DefaultExportWatchInterval time.Duration = 100 * time.Millisecond
+	DefaultHealthInterval      time.Duration = 10 * time.Second
+	DefaultHealthTimeout       time.Duration = 5 * time.Second
+	DefaultHealthFailures                    = 3
 )
 
 // defaultOptions returns the documented defaults (A5 / A9 / FR-12).
 func defaultOptions() Options {
 	return Options{
 		WorkerTimeout:       90 * time.Second,
+		ExportWatchInterval: DefaultExportWatchInterval,
 		QueueSize:           1024,
 		ReconnectPolicy:     worker.DefaultReconnectPolicy,
 		Logger:              slog.Default(),
@@ -340,6 +352,10 @@ func (o *Options) validate(workerCount int) error {
 
 	if o.WorkerTimeout <= 0 {
 		return errors.New("converter: worker timeout must be positive")
+	}
+
+	if o.ExportWatchInterval < time.Millisecond {
+		return errors.New("converter: export watch interval must be >= 1ms")
 	}
 
 	if o.Logger == nil {

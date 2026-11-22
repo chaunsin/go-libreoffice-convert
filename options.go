@@ -93,6 +93,10 @@ func (c *Config) validateTuning() error {
 		return errors.New("stream settings must be >= 0")
 	}
 
+	if s.ExportWatchInterval < 0 || (s.ExportWatchInterval > 0 && s.ExportWatchInterval < time.Millisecond) {
+		return errors.New("export watch interval must be >= 1ms")
+	}
+
 	buffer := s.BufferSize
 	if buffer == 0 {
 		buffer = engine.DefaultStreamBufferSize
@@ -201,6 +205,9 @@ type StreamConfig struct {
 	TempFileQuota   int64
 	Prefetch        int
 	TempDir         string
+	// ExportWatchInterval is the initial poll gap for export watchdogs. Zero
+	// keeps the engine default (100ms); values below 1ms are rejected.
+	ExportWatchInterval time.Duration
 }
 
 // HealthConfig tunes the FR-08 worker health arbitration. Zero fields keep
@@ -285,6 +292,13 @@ func WithStreamPrefetch(n int) Option {
 // WithTempDir selects the private staging directory (0700 required).
 func WithTempDir(path string) Option {
 	return func(c *Config) { c.Stream.TempDir = path }
+}
+
+// WithExportWatchInterval sets the initial poll gap for export watchdogs (B7).
+// Zero keeps the engine default (100ms); values below 1ms are rejected. The
+// watchdog still backs off exponentially once the export size stabilizes.
+func WithExportWatchInterval(d time.Duration) Option {
+	return func(c *Config) { c.Stream.ExportWatchInterval = d }
 }
 
 // WithHealthCheck tunes the FR-08 worker health arbitration (A9).

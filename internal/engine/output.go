@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -80,21 +81,33 @@ func (c *Converter) validateOutput(path, format string) (int64, bool, error) {
 	return info.Size(), true, nil
 }
 
-// exportWatchInterval is the initial gap between Stat polls of a remote export.
-// storeToURL writes through LibreOffice, so the SDK cannot intercept the byte
-// stream and must poll the file and cancel instead.
-const exportWatchInterval = 100 * time.Millisecond
-
-// exportWatchMaxInterval caps the backoff so an idle export is still checked
-// at least once per second. Active growth keeps the short interval (tight
-// MaxOutputSize detection); a stable file backs off to avoid hammering a slow
-// remote filesystem once per task.
+// exportWatchMaxInterval is the floor of the backoff cap: an idle export is
+// still checked at least once per second. Active growth keeps the configured
+// short interval (tight MaxOutputSize detection); a stable file backs off to
+// avoid hammering a slow remote filesystem once per task.
 const exportWatchMaxInterval = time.Second
 
-// nextExportWatchInterval doubles the poll interval up to the cap. Keeping it a
-// pure helper makes the backoff schedule testable without wall-clock waits.
-func nextExportWatchInterval(current time.Duration) time.Duration {
-	return min(2*current, exportWatchMaxInterval)
+// exportWatchBase resolves the configured initial poll interval. Hand-built
+// Converters that omit the option still get the documented default.
+func (c *Converter) exportWatchBase() time.Duration {
+	if c.opts.ExportWatchInterval > 0 {
+		return c.opts.ExportWatchInterval
+	}
+	return DefaultExportWatchInterval
+}
+
+// nextExportWatchInterval doubles the poll interval up to the effective cap.
+// Keeping it a pure helper makes the backoff schedule testable without
+// wall-clock waits; a base above the floor becomes the cap so growth cannot
+// invert the schedule.
+func nextExportWatchInterval(current, base time.Duration) time.Duration {
+	limit := max(exportWatchMaxInterval, base)
+	// Doubling a very large configured base would overflow into a negative
+	// duration and turn the watchdog into a busy loop (5.1). Saturate instead.
+	if current > math.MaxInt64/2 {
+		return limit
+	}
+	return min(2*current, limit)
 }
 
 // exportWatchResult is the watchdog outcome. err is non-nil when the watchdog
@@ -106,11 +119,13 @@ type exportWatchResult struct {
 }
 
 // watchExport polls the export temp file while LibreOffice writes it remotely.
-// It enforces MaxOutputSize and charges observed growth against the staging
-// quota; either violation cancels the export context so storeToURL aborts
-// early instead of filling the disk. Polls start at exportWatchInterval and
-// back off exponentially while the file is stable, so a batch of long exports
-// does not issue a Stat every 100ms per task against a remote filesystem.
+// storeToURL writes through LibreOffice, so the SDK cannot intercept the byte
+// stream and must poll the file and cancel instead. It enforces MaxOutputSize
+// and charges observed growth against the staging quota; either violation
+// cancels the export context so storeToURL aborts early instead of filling the
+// disk. Polls start at the configured base
+// interval and back off exponentially while the file is stable, so a batch of
+// long exports does not hammer a remote filesystem at the short interval.
 // The returned channel receives exactly one result once ctx is done or a
 // violation fired.
 func (c *Converter) watchExport(ctx context.Context, cancel context.CancelFunc, path string) <-chan exportWatchResult {
@@ -120,7 +135,8 @@ func (c *Converter) watchExport(ctx context.Context, cancel context.CancelFunc, 
 		var held int64
 
 		limit := c.opts.Limits.MaxOutputSize
-		interval := exportWatchInterval
+		base := c.exportWatchBase()
+		interval := base
 		timer := time.NewTimer(interval)
 
 		defer timer.Stop()
@@ -170,13 +186,13 @@ func (c *Converter) watchExport(ctx context.Context, cancel context.CancelFunc, 
 				// Active growth: return to the short interval so a breach is
 				// caught before the export grows far past the cap. A file that
 				// later goes stable backs off again.
-				interval = exportWatchInterval
+				interval = base
 				timer.Reset(interval)
 				continue
 			}
 
 			// Stable (or shrinking) file: back off to reduce Stat load.
-			interval = nextExportWatchInterval(interval)
+			interval = nextExportWatchInterval(interval, base)
 			timer.Reset(interval)
 		}
 	}()
@@ -204,8 +220,11 @@ func refuseExistingDest(dest string, overwrite bool) error {
 // rename onto the destination path, or a streamed copy into
 // DestinationWriter. The destination is re-resolved and re-checked here so a
 // symlink swapped after validation cannot redirect the rename (C-L5). When
+// srcRef is present (path-mode source) the source/destination identity check is
+// repeated against the re-resolved destination, closing the final symlink-swap
+// window that would otherwise let the rename overwrite the source (B1). When
 // overwrite is false an existing destination is refused instead of replaced.
-func (c *Converter) finalizeOutput(ctx context.Context, tmp, destination string, writer io.Writer, overwrite bool) error {
+func (c *Converter) finalizeOutput(ctx context.Context, tmp, destination string, writer io.Writer, overwrite bool, srcRef *sourceRef) error {
 	if writer != nil {
 		_, err := copyFile(ctx, writer, tmp, c.opts.StreamBufferSize, c.reportIOLeak)
 		return err
@@ -214,6 +233,27 @@ func (c *Converter) finalizeOutput(ctx context.Context, tmp, destination string,
 	dest, err := c.resolveWhitelisted(destination)
 	if err != nil {
 		return err
+	}
+
+	if srcRef != nil {
+		// The source may have been cleaned up after LO loaded it. With no
+		// source inode left there is nothing to overwrite, so skip the identity
+		// check rather than failing an otherwise safe replace (5.3). Unexpected
+		// stat errors still fail closed.
+		if _, serr := os.Stat(srcRef.path); serr != nil {
+			if !errors.Is(serr, os.ErrNotExist) {
+				return fmt.Errorf("converter: stat source %q: %w", srcRef.path, serr)
+			}
+		} else {
+			same, err := sameFileOrPath(srcRef.path, dest)
+			if err != nil {
+				return err
+			}
+
+			if same {
+				return fmt.Errorf("%w: source and destination refer to the same file %q", ErrInvalidRequest, srcRef.path)
+			}
+		}
 	}
 
 	if err := refuseExistingDest(dest, overwrite); err != nil {

@@ -67,7 +67,7 @@ type handlerAdapter struct{ h InteractionHandler }
 func (a handlerAdapter) Handle(ctx context.Context, ev interaction.Event) interaction.Response {
 	out := a.h.Handle(ctx, toPublicEvent(ev))
 	return interaction.Response{
-		Choice:   interaction.Choice(out.Choice),
+		Choice:   toInternalChoice(out.Choice),
 		Password: out.Password,
 	}
 }
@@ -140,7 +140,51 @@ func toPublicEvent(ev interaction.Event) InteractionEvent {
 }
 
 func fromInternalResponse(r interaction.Response) InteractionResponse {
-	return InteractionResponse{Choice: InteractionChoice(r.Choice), Password: r.Password}
+	return InteractionResponse{Choice: fromInternalChoice(r.Choice), Password: r.Password}
+}
+
+// toInternalChoice maps a public InteractionChoice to the internal policy
+// choice. Both enums are currently in lockstep numerically, but the explicit
+// switch keeps an internal reorder from silently mis-mapping the public API.
+// An unrecognized value degrades to the unhandled default (abort).
+func toInternalChoice(c InteractionChoice) interaction.Choice {
+	switch c {
+	case InteractionDefault:
+		return interaction.ChoiceDefault
+	case InteractionApprove:
+		return interaction.ChoiceApprove
+	case InteractionDisapprove:
+		return interaction.ChoiceDisapprove
+	case InteractionAbort:
+		return interaction.ChoiceAbort
+	case InteractionRetry:
+		return interaction.ChoiceRetry
+	case InteractionPassword:
+		return interaction.ChoicePassword
+	default:
+		return interaction.ChoiceDefault
+	}
+}
+
+// fromInternalChoice maps an internal policy choice to the public
+// InteractionChoice; see toInternalChoice for why the mapping is explicit.
+func fromInternalChoice(c interaction.Choice) InteractionChoice {
+	switch c {
+	case interaction.ChoiceDefault:
+		return InteractionDefault
+	case interaction.ChoiceApprove:
+		return InteractionApprove
+	case interaction.ChoiceDisapprove:
+		return InteractionDisapprove
+	case interaction.ChoiceAbort:
+		return InteractionAbort
+	case interaction.ChoiceRetry:
+		return InteractionRetry
+	case interaction.ChoicePassword:
+		return InteractionPassword
+	default:
+		return InteractionDefault
+	}
 }
 
 // toInternalPolicy adapts a public InteractionHandler to the internal policy

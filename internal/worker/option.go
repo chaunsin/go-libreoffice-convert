@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -165,7 +166,10 @@ func WithRecycling(maxTasks int, maxLifetime time.Duration) Option {
 }
 
 // ValidateEndpoints normalizes and validates the endpoint list: non-empty,
-// unique, valid host:port shapes (A2 / FR-02).
+// unique, valid host:port shapes (A2 / FR-02). Uniqueness is checked on a
+// canonical key (see endpointDuplicateKey) so equivalent spellings such as
+// "host:http"/"host:80" or "::1"/"0:0:0:0:0:0:0:1" are rejected, while the
+// returned slice keeps each original endpoint verbatim.
 func ValidateEndpoints(endpoints []string) ([]string, error) {
 	if len(endpoints) == 0 {
 		return nil, errors.New("pool: at least one endpoint is required")
@@ -185,18 +189,34 @@ func ValidateEndpoints(endpoints []string) ([]string, error) {
 			return nil, fmt.Errorf("pool: endpoint %q is not a valid host:port", ep)
 		}
 
-		if n, err := net.LookupPort("tcp", port); err != nil || n < 1 || n > 65535 {
+		portNum, err := net.LookupPort("tcp", port)
+		if err != nil || portNum < 1 || portNum > 65535 {
 			return nil, fmt.Errorf("pool: endpoint %q has an invalid port", ep)
 		}
 
-		if _, dup := seen[ep]; dup {
+		key := endpointDuplicateKey(host, portNum)
+		if _, dup := seen[key]; dup {
 			return nil, fmt.Errorf("pool: duplicate endpoint %q", ep)
 		}
 
-		seen[ep] = struct{}{}
+		seen[key] = struct{}{}
+
 		out = append(out, ep)
 	}
 	return out, nil
+}
+
+// endpointDuplicateKey builds a stable identity for duplicate detection only.
+// It lowercases and unbrackets the host, canonicalizes literal IPs via
+// net.ParseIP where possible, and uses the numeric port (service names were
+// already resolved by net.LookupPort). The original endpoint string is never
+// modified, so callers keep seeing what they configured.
+func endpointDuplicateKey(host string, port int) string {
+	h := strings.ToLower(strings.Trim(host, "[]"))
+	if ip := net.ParseIP(h); ip != nil {
+		h = ip.String()
+	}
+	return net.JoinHostPort(h, strconv.Itoa(port))
 }
 
 func defaultConfig() Config {

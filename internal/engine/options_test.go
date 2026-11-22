@@ -66,6 +66,28 @@ func TestOptionsValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("export watch interval", func(t *testing.T) {
+		o := optsFor(1)
+		if o.ExportWatchInterval != DefaultExportWatchInterval {
+			t.Fatalf("default export watch interval = %v, want %v", o.ExportWatchInterval, DefaultExportWatchInterval)
+		}
+
+		WithExportWatchInterval(time.Millisecond)(&o)
+
+		if err := o.validate(1); err != nil {
+			t.Fatalf("1ms export watch interval rejected: %v", err)
+		}
+
+		for _, d := range []time.Duration{0, -time.Second, 999 * time.Microsecond} {
+			o = optsFor(1)
+			WithExportWatchInterval(d)(&o)
+
+			if err := o.validate(1); err == nil {
+				t.Fatalf("export watch interval %v accepted", d)
+			}
+		}
+	})
+
 	t.Run("nil logger", func(t *testing.T) {
 		o := optsFor(1)
 
@@ -276,6 +298,10 @@ func TestDefaultOptionsAreDocumentedValues(t *testing.T) {
 	o := defaultOptions()
 	if o.WorkerTimeout != 90*time.Second {
 		t.Errorf("worker timeout = %s", o.WorkerTimeout)
+	}
+
+	if o.ExportWatchInterval != DefaultExportWatchInterval || DefaultExportWatchInterval != 100*time.Millisecond {
+		t.Errorf("default export watch interval = %s", o.ExportWatchInterval)
 	}
 
 	if o.StreamBufferSize != 64<<10 {

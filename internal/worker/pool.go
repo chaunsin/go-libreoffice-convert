@@ -232,7 +232,12 @@ func (p *Pool) Acquire(ctx context.Context) (*Worker, error) {
 		}
 
 		if n := len(p.idle); n > 0 {
-			w := p.idle[n-1]
+			// FIFO keeps leases fair: the longest-idle worker is handed out
+			// first instead of repeatedly reusing the most recently released
+			// one (which would let the others go cold). copy shifts within the
+			// existing backing array so Release's append reuses it (no alloc).
+			w := p.idle[0]
+			copy(p.idle, p.idle[1:])
 			p.idle = p.idle[:n-1]
 
 			if w.State() == StateIdle {
@@ -325,14 +330,23 @@ func (p *Pool) Drain(w *Worker) {
 // alongside the snapshot (FR-14).
 func (p *Pool) Capabilities() (*Worker, *uno.Capabilities) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+
+	var found *Worker
 
 	for _, w := range p.workers {
 		if w.State() == StateIdle || w.State() == StateBusy {
-			return w, w.Conn().Capabilities()
+			found = w
+			break
 		}
 	}
-	return nil, nil
+	p.mu.Unlock()
+
+	if found == nil {
+		return nil, nil
+	}
+	// Call outside p.mu, as RefreshCapabilities does, so a slow session
+	// cannot stall Acquire/Release/Drain/Stats behind the pool lock.
+	return found, found.Conn().Capabilities()
 }
 
 // RefreshCapabilities rebuilds the snapshot on every non-removed worker

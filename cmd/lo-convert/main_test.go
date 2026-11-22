@@ -142,10 +142,45 @@ func TestGlobalUsage(t *testing.T) {
 		"health",
 		"version",
 		"help     [command]",
+		"4 unhealthy",
 	} {
 		if !strings.Contains(out, exp) {
 			t.Errorf("global usage output missing %q, got:\n%s", exp, out)
 		}
+	}
+}
+
+// TestExitCodesAreDistinctAndHealthUsesUnhealth prevents the CLI health probe
+// from reusing the usage-error code: scripts must be able to tell a failing
+// endpoint (4) from a bad invocation (1).
+func TestExitCodesAreDistinctAndHealthUsesUnhealth(t *testing.T) {
+	seen := make(map[int]string)
+	for name, code := range map[string]int{
+		"exitOK":       exitOK,
+		"exitUsage":    exitUsage,
+		"exitFailed":   exitFailed,
+		"exitPartial":  exitPartial,
+		"exitUnhealth": exitUnhealth,
+	} {
+		if previous, exists := seen[code]; exists {
+			t.Errorf("exit code collision: %s and %s both use %d", previous, name, code)
+		}
+
+		seen[code] = name
+	}
+
+	if exitUnhealth != 4 {
+		t.Errorf("exitUnhealth = %d, want 4", exitUnhealth)
+	}
+
+	// A config failure makes health return the unhealthy code, not the usage
+	// code (bad arguments are still rejected with exitUsage).
+	if got := cmdHealth(context.Background(), nil, invalidConfig); got != exitUnhealth || got == exitUsage {
+		t.Fatalf("cmdHealth(config failure) = %d, want unhealthy %d (not usage %d)", got, exitUnhealth, exitUsage)
+	}
+
+	if got := run([]string{"health", "xxx"}); got != exitUsage {
+		t.Fatalf("run(health xxx) = %d, want usage %d", got, exitUsage)
 	}
 }
 

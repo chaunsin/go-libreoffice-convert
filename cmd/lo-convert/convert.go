@@ -26,7 +26,7 @@ Flags:
   -n, --filter N             explicit internal filter name
   -r, --read-only            load the source read-only (default true; pass -r=false or --read-only=false to disable)
   -p, --password P           source password (visible in process list; prefer --password-file)
-  -P, --password-file F      read password from first line of F ('-' for stdin)
+  -P, --password-file F      read password from first line of F (mode 0600 required; '-' for stdin)
       --filter-data JSON     per-filter export options (e.g. '{"Quality":90}')
       --load-options JSON    MediaDescriptor load properties
       --interaction-policy P interaction policy: observe|abort|password (default password)
@@ -40,13 +40,14 @@ Notes:
   and home-relative (~/...) paths. Specifying ~<username> is rejected for user security.
 
   Passwords: -P/--password-file reads the first line of F ('-' for stdin);
+  F must be mode 0600 (group/other bits rejected; '-' is exempt).
   LO_PASSWORD is the environment fallback. Prefer these over -p/--password,
   which is visible in the process list and shell history.
 
   -r/--read-only defaults to true (the safe load mode). Because it is a boolean flag,
   use -r=false or --read-only=false to load editable.
 
-Exit Codes: 0 success, 1 usage error, 2 conversion failure.
+Exit Codes: 0 success, 1 usage error, 2 conversion failure, 4 unhealthy (health only).
 `)
 }
 
@@ -78,7 +79,7 @@ func newConvertFlagSet(flags *convertFlags) *flag.FlagSet {
 	fs.StringVar(&flags.password, "password", "", "password for an encrypted source (visible in the process list; prefer --password-file or LO_PASSWORD)")
 	fs.StringVar(&flags.password, "p", "", "password for an encrypted source (shorthand)")
 
-	fs.StringVar(&flags.passwordFile, "password-file", "", "read the password from the first line of this file ('-' for stdin)")
+	fs.StringVar(&flags.passwordFile, "password-file", "", "read the password from the first line of this file (mode 0600 required; '-' for stdin)")
 	fs.StringVar(&flags.passwordFile, "P", "", "read the password from the first line of this file (shorthand)")
 
 	fs.StringVar(&flags.filterData, "filter-data", "", "JSON object of per-filter export options (e.g. '{\"Quality\":90}')")
@@ -229,14 +230,9 @@ func resolveConvertPassword(flagValue, filePath string) (string, error) {
 	if filePath == "-" {
 		src = os.Stdin
 	} else {
-		expanded, err := expandPath(filePath)
+		f, err := openPasswordFile(filePath)
 		if err != nil {
-			return "", fmt.Errorf("password file: %w", err)
-		}
-
-		f, err := os.Open(expanded) //nolint:gosec // path is the operator-provided password file.
-		if err != nil {
-			return "", fmt.Errorf("open password file: %w", err)
+			return "", err
 		}
 
 		defer func() { _ = f.Close() }()

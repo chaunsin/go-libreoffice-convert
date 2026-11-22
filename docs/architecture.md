@@ -51,12 +51,12 @@ Config 校验（WithConfig 保留 WithLogger 注入）
        任一失败 → 关闭已成功连接，errors.Join 汇总，Converter 不启动（全有或全无）
        全部成功 → worker pool + 健康检查 goroutine
   → eng.Capabilities(ctx)           首个能力快照（失败即关闭并报错，不降级）
-  → Converter{engine, runtime, version}；version 是启动快照，RefreshCapabilities 不更新
+  → Converter{engine, runtime, version}；version 为启动快照；显式 RefreshCapabilities 成功后同步刷新（A7）
 ```
 
 - `New()` 委托 `NewWithContext(context.Background(), ...)`；需要绑定/取消启动的调用方使用后者。
 - 并发拨号把最坏启动耗时从 `N × DialTimeout` 降为一次 `DialTimeout`；自定义 `WithDial` 必须可被并发调用。
-- `Close()`：`errors.Join(engine.Close(), runtime.Close())`，幂等；第二次调用返回 nil（第一次的错误不重放）。
+- `Close()`：`errors.Join(engine.Close(), runtime.Close())`，幂等；首次关闭错误对后续所有调用返回（幂等且错误不丢失，A8）。
 
 ## 3. 单次转换时序（FR-03，`internal/engine/task.go`）
 
@@ -148,6 +148,8 @@ Config 校验（WithConfig 保留 WithLogger 注入）
 | `internal/engine` | staging ctx 感知 + `IOLeaks` 可观测；白名单在文件操作前再解析（TOCTOU）；读侧加载前 `sourceRef` + `verifySource`（`Lstat/Stat/SameFile` + 白名单再解析）复核符号链接/inode 替换，复核点紧贴 `LoadComponent`（残余窗口见 `decisions-and-open-questions.md` §6.19）；`LoadOptions` 拒绝重复敏感键；导出看门狗增长期紧盯/稳定期退避；zip 嗅探有界；`Overwrite=false` 双重检查；fsync 持久化；Metrics 增准入/Worker/导出耗时维度；成功日志 Debug、失败 Warn |
 | `internal/runtime/standalone` | 独立进程组，SIGTERM→SIGKILL 按 `kill(-pgid)` 回收；RuntimeDir/ProfileDir 强制 `0700` |
 
+- **Standalone 端口冒充残余风险（C14，已接受）**：`allocPort` 先绑定 `127.0.0.1:0` 取端口再关闭，关闭与 LO 重新绑定之间存在 TOCTOU 窗口，同主机具备 loopback 绑定权限的进程可抢占并冒充 LO。无 portable 修复（LO 自管 acceptor，TCP loopback 不提供可校验监听方 PID 的对端凭证）。缓解体现在检测而非阻止：`waitReady` 端口探测只能证明有进程监听，身份/协议校验依赖引擎后续的 UNO/URP 握手（协议属性协商 + `StarOffice.ComponentContext` 解析）——不实现 URP 的占位进程会在会话建立时失败，但能实现 URP 并提供组件上下文的本地攻击者仍可冒充。因此 Standalone 仅建议在受信任的单租户主机使用（design.md §6.6、deployment.md §1）。
+
 ## 9. 决策索引
 
-实现决策与实测记录见 `docs/decisions-and-open-questions.md` §5（M0）、§6（M2~M6）、§6.14~§6.16（架构复核 Phase 0/1 与审查修复）和 §6.17（Phase 3 性能与可观测性；含 SSH 复用评估结论，见 `deployment.md` §1.1）；协议层细节见 [URP 协议与 UNO 类型](protocol.md)，性能与资源数据见 [AC-030 基准报告](reports/m4-bench-report.md)。
+实现决策与实测记录见 `docs/decisions-and-open-questions.md` §5（M0）、§6（M2~M6）、§6.14~§6.24（架构复核 Phase 0/1/2/3 与后续审查修复，含 P3 遗留项修复 §6.24；SSH 复用评估结论见 `deployment.md` §1.1）；协议层细节见 [URP 协议与 UNO 类型](protocol.md)，性能与资源数据见 [AC-030 基准报告](reports/m4-bench-report.md)。

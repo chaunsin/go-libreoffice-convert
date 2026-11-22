@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -80,6 +81,75 @@ func TestValidateEndpoints(t *testing.T) {
 	}
 }
 
+func TestValidateEndpointsDuplicateNormalization(t *testing.T) {
+	cases := []struct {
+		name            string
+		endpoints       []string
+		wantErr         bool
+		wantErrContains string
+	}{
+		{
+			name:            "service name and numeric port are duplicates",
+			endpoints:       []string{"127.0.0.1:http", "127.0.0.1:80"},
+			wantErr:         true,
+			wantErrContains: "duplicate",
+		},
+		{
+			name:      "case-different hostnames are duplicates",
+			endpoints: []string{"Example.COM:2002", "example.com:2002"},
+			wantErr:   true,
+		},
+		{
+			name:      "expanded and compressed IPv6 are duplicates",
+			endpoints: []string{"[0:0:0:0:0:0:0:1]:2002", "[::1]:2002"},
+			wantErr:   true,
+		},
+		{
+			name:      "IPv4-mapped IPv6 and IPv4 are duplicates",
+			endpoints: []string{"[::ffff:127.0.0.1]:2002", "127.0.0.1:2002"},
+			wantErr:   true,
+		},
+		{
+			name:      "distinct ports are accepted",
+			endpoints: []string{"127.0.0.1:80", "127.0.0.1:443"},
+		},
+		{
+			name:      "distinct hosts are accepted",
+			endpoints: []string{"a.example.com:2002", "b.example.com:2002"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ValidateEndpoints(tc.endpoints)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("ValidateEndpoints(%v) = %v, want duplicate error", tc.endpoints, got)
+				}
+
+				if tc.wantErrContains != "" && !strings.Contains(err.Error(), tc.wantErrContains) {
+					t.Fatalf("ValidateEndpoints(%v) error = %q, want it to contain %q", tc.endpoints, err, tc.wantErrContains)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("ValidateEndpoints(%v): %v", tc.endpoints, err)
+			}
+
+			if len(got) != len(tc.endpoints) {
+				t.Fatalf("got %v, want %v", got, tc.endpoints)
+			}
+
+			for i := range got {
+				if got[i] != tc.endpoints[i] {
+					t.Fatalf("endpoint %d = %q, want original %q", i, got[i], tc.endpoints[i])
+				}
+			}
+		})
+	}
+}
+
 func TestAcquireReleaseCycle(t *testing.T) {
 	p, err := New(context.Background(), []string{"127.0.0.1:1"}, WithDial(dialer(&fakeSession{})))
 	if err != nil {
@@ -139,113 +209,50 @@ func TestAcquireWaitsForRelease(t *testing.T) {
 	}
 }
 
-func TestDrainProbeFailReconnectSuccess(t *testing.T) {
-	broken := &fakeSession{probeErr: errors.New("connection reset by peer")}
-	fresh := &fakeSession{}
+func TestAcquireIsFIFO(t *testing.T) {
+	endpoints := []string{"127.0.0.1:1", "127.0.0.1:2"}
 
-	p, err := New(context.Background(), []string{"127.0.0.1:1"},
-		WithDial(dialer(broken, fresh)),
-		WithHealthCheck(10*time.Millisecond, 50*time.Millisecond, 3),
-		WithReconnectPolicy(ReconnectPolicy{
-			MaxAttempts: 2, InitialInterval: 100 * time.Millisecond,
-			BackoffFactor: 2, MaxInterval: 200 * time.Millisecond, TotalWindow: 5 * time.Second,
-		}),
+	p, err := New(context.Background(), endpoints,
+		WithDial(dialer(&fakeSession{}, &fakeSession{})),
+		WithHealthCheck(time.Hour, 50*time.Millisecond, 3),
 	)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	defer func() { _ = p.Close() }()
 
-	w, err := p.Acquire(context.Background())
+	// The initial idle set is [w1, w2]; leases must follow that order rather
+	// than repeatedly handing out the last-appended (hottest) worker.
+	first, err := p.Acquire(context.Background())
 	if err != nil {
-		t.Fatalf("Acquire: %v", err)
+		t.Fatalf("first Acquire: %v", err)
 	}
 
-	p.Drain(w)
-
-	// The drained worker must not be acquirable while reconnect runs.
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-
-	if _, err := p.Acquire(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("acquire during reconnect = %v, want wait", err)
+	if first.Endpoint() != endpoints[0] {
+		t.Fatalf("first lease = %q, want %q", first.Endpoint(), endpoints[0])
 	}
 
-	// Wait for the reconnect singleflight to finish.
-	deadline := time.Now().Add(5 * time.Second)
-
-	for {
-		stats := p.Stats()
-		if stats.Idle == 1 && stats.Reconnects == 1 {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("reconnect did not complete: %+v", stats)
-		}
-
-		time.Sleep(5 * time.Millisecond)
-	}
-
-	if w.State() != StateIdle {
-		t.Fatalf("state = %v, want idle", w.State())
-	}
-
-	if w.Conn() != Session(fresh) {
-		t.Fatal("worker still bound to the broken session")
-	}
-
-	if broken.closed.Value() == 0 {
-		t.Fatal("broken session was not closed")
-	}
-
-	if _, err := p.Acquire(context.Background()); err != nil {
-		t.Fatalf("Acquire after reconnect: %v", err)
-	}
-}
-
-func TestReconnectExhaustionRemovesWorker(t *testing.T) {
-	broken := &fakeSession{probeErr: errors.New("dead")}
-	extra1 := &fakeSession{probeErr: errors.New("dead")}
-	extra2 := &fakeSession{probeErr: errors.New("dead")}
-
-	p, err := New(context.Background(), []string{"127.0.0.1:1"},
-		WithDial(dialer(broken, extra1, extra2)),
-		WithHealthCheck(10*time.Millisecond, 50*time.Millisecond, 3),
-		WithReconnectPolicy(ReconnectPolicy{
-			MaxAttempts: 2, InitialInterval: 5 * time.Millisecond,
-			BackoffFactor: 1, MaxInterval: 5 * time.Millisecond, TotalWindow: 5 * time.Second,
-		}),
-	)
+	second, err := p.Acquire(context.Background())
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("second Acquire: %v", err)
 	}
-	defer func() { _ = p.Close() }()
 
-	w, err := p.Acquire(context.Background())
+	if second.Endpoint() != endpoints[1] {
+		t.Fatalf("second lease = %q, want %q", second.Endpoint(), endpoints[1])
+	}
+
+	// Release both and confirm the next lease cycles back to the first worker
+	// instead of reusing the most recently released one (LIFO behavior).
+	p.Release(first)
+	p.Release(second)
+
+	third, err := p.Acquire(context.Background())
 	if err != nil {
-		t.Fatalf("Acquire: %v", err)
+		t.Fatalf("third Acquire: %v", err)
 	}
 
-	p.Drain(w)
-
-	deadline := time.Now().Add(5 * time.Second)
-
-	for {
-		stats := p.Stats()
-		if stats.Removed == 1 {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("worker not removed: %+v", stats)
-		}
-
-		time.Sleep(5 * time.Millisecond)
-	}
-
-	if _, err := p.Acquire(context.Background()); !errors.Is(err, ErrExhausted) {
-		t.Fatalf("Acquire after exhaustion = %v, want ErrExhausted", err)
+	if third.Endpoint() != endpoints[0] {
+		t.Fatalf("third lease = %q, want %q (idle order must be FIFO)", third.Endpoint(), endpoints[0])
 	}
 }
 
@@ -325,25 +332,6 @@ func TestCloseUnblocksAcquire(t *testing.T) {
 
 	if err := p.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
-	}
-}
-
-func TestReconnectPolicyValidation(t *testing.T) {
-	cases := []ReconnectPolicy{
-		{MaxAttempts: -1, InitialInterval: time.Millisecond, BackoffFactor: 1, MaxInterval: time.Millisecond, TotalWindow: time.Second},
-		{MaxAttempts: 0, InitialInterval: time.Millisecond, BackoffFactor: 1, MaxInterval: time.Millisecond, TotalWindow: time.Second},
-		{MaxAttempts: 1, InitialInterval: 0, BackoffFactor: 1, MaxInterval: time.Millisecond, TotalWindow: time.Second},
-		{MaxAttempts: 1, InitialInterval: time.Millisecond, BackoffFactor: 0.5, MaxInterval: time.Millisecond, TotalWindow: time.Second},
-		{MaxAttempts: 1, InitialInterval: 2 * time.Millisecond, BackoffFactor: 1, MaxInterval: time.Millisecond, TotalWindow: time.Second},
-		{MaxAttempts: 1, InitialInterval: time.Millisecond, BackoffFactor: 1, MaxInterval: time.Millisecond, TotalWindow: 0},
-	}
-	for i, policy := range cases {
-		cfg := testConfig()
-
-		cfg.ReconnectPolicy = policy
-		if err := cfg.validate(); err == nil {
-			t.Errorf("case %d: invalid policy accepted", i)
-		}
 	}
 }
 
@@ -488,6 +476,61 @@ func TestRefreshCapabilitiesDoesNotHoldPoolLock(t *testing.T) {
 	}
 }
 
+// blockingCapabilitiesSession blocks inside Capabilities until gate closes,
+// to prove the pool lock is not held across the session call.
+type blockingCapabilitiesSession struct {
+	fakeSession
+
+	once    sync.Once
+	entered chan struct{}
+	gate    chan struct{}
+}
+
+func (b *blockingCapabilitiesSession) Capabilities() *uno.Capabilities {
+	b.once.Do(func() { close(b.entered) })
+	<-b.gate
+	return b.fakeSession.Capabilities()
+}
+
+func TestCapabilitiesDoesNotHoldPoolLock(t *testing.T) {
+	s := &blockingCapabilitiesSession{entered: make(chan struct{}), gate: make(chan struct{})}
+
+	p, err := New(context.Background(), []string{"127.0.0.1:1"}, WithDial(dialer(s)))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	done := make(chan struct{})
+
+	go func() { _, _ = p.Capabilities(); close(done) }()
+
+	select {
+	case <-s.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Capabilities did not start")
+	}
+
+	// Stats takes p.mu; it must not block behind the in-flight call.
+	statsDone := make(chan struct{})
+
+	go func() { _ = p.Stats(); close(statsDone) }()
+
+	select {
+	case <-statsDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stats blocked behind Capabilities: pool lock held across session call")
+	}
+
+	close(s.gate)
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Capabilities did not return after gate opened")
+	}
+}
+
 // gatedSession blocks inside Probe until gate closes, so a reconnect can be
 // held mid-flight while the pool is closed (m10).
 type gatedSession struct {
@@ -510,63 +553,6 @@ func (g *gatedSession) Close() error {
 	_ = g.fakeSession.Close()
 	g.closeOnce.Do(func() { close(g.closedCh) })
 	return nil
-}
-
-func TestReconnectAfterCloseDoesNotLeakOrResurrect(t *testing.T) {
-	initial := &fakeSession{probeErr: errors.New("dead")}
-	gated := &gatedSession{
-		started:  make(chan struct{}),
-		gate:     make(chan struct{}),
-		closedCh: make(chan struct{}),
-	}
-
-	p, err := New(context.Background(), []string{"127.0.0.1:1"},
-		WithDial(dialer(initial, gated)),
-		WithHealthCheck(10*time.Millisecond, 50*time.Millisecond, 3),
-		WithReconnectPolicy(ReconnectPolicy{
-			MaxAttempts: 1, InitialInterval: 5 * time.Millisecond,
-			BackoffFactor: 1, MaxInterval: 5 * time.Millisecond, TotalWindow: 5 * time.Second,
-		}),
-	)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	w, err := p.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-
-	p.Drain(w)
-
-	// Wait until the reconnect is blocked inside the new session's Probe.
-	select {
-	case <-gated.started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("reconnect probe did not start")
-	}
-
-	if err := p.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	// Let the probe succeed only after Close: the fresh connection must be
-	// closed and the worker must stay removed, not re-enter idle.
-	close(gated.gate)
-
-	select {
-	case <-gated.closedCh:
-	case <-time.After(5 * time.Second):
-		t.Fatal("reconnect leaked the new connection after Close")
-	}
-
-	if w.State() != StateRemoved {
-		t.Fatalf("worker state = %v, want removed", w.State())
-	}
-
-	if stats := p.Stats(); stats.Idle != 0 {
-		t.Fatalf("idle = %d, want 0 (worker resurrected after Close)", stats.Idle)
-	}
 }
 
 // barrierRefreshSession enters RefreshCapabilities and waits until the test

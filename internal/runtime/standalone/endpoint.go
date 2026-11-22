@@ -8,11 +8,20 @@ import (
 	"net"
 )
 
-// allocPort reserves a free loopback port. The listener must be closed before
-// soffice can bind the port, leaving a TOCTOU window in which a local process
-// could seize the port and impersonate LibreOffice. Handing the live listener
-// to soffice is impossible (it binds its own socket), so this is an accepted
-// risk on shared hosts; the UNO handshake only filters non-URP impostors
+// allocPort reserves a free loopback port by briefly listening on 127.0.0.1:0
+// and reading the kernel-assigned port. The listener must be closed before
+// soffice can bind, leaving a TOCTOU window between that close and soffice's
+// bind in which a local process able to bind loopback can seize the port and
+// answer in LibreOffice's place.
+//
+// This is an accepted residual risk on shared hosts. LibreOffice opens its own
+// acceptor, so the live listener cannot be handed over (no fd passing, and
+// SO_REUSEPORT load-balances rather than transfers ownership), and TCP loopback
+// exposes no peer credentials that would prove which PID is listening.
+// Detection comes later from the engine's UNO handshake: waitReady only proves
+// something is listening, whereas URP negotiation and resolution of the
+// StarOffice.ComponentContext fail against a squatter that does not speak URP.
+// A local attacker that implements URP can still impersonate LibreOffice
 // (design.md §6.6).
 func allocPort() (int, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")

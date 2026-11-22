@@ -364,6 +364,52 @@ func TestResolvePasswordsFile(t *testing.T) {
 	}
 }
 
+// TestResolvePasswordsFilePermissions checks the batch-side password file
+// consumer accepts owner-only files and rejects group/world-accessible ones
+// with actionable guidance that never echoes the secret.
+func TestResolvePasswordsFilePermissions(t *testing.T) {
+	const secret = "do-not-echo-me"
+
+	cases := []struct {
+		name    string
+		mode    os.FileMode
+		allowed bool
+	}{
+		{name: "owner only", mode: 0o600, allowed: true},
+		{name: "group readable", mode: 0o640, allowed: false},
+		{name: "world readable", mode: 0o644, allowed: false},
+		{name: "world readable writable", mode: 0o666, allowed: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pws, err := resolvePasswords("", writePasswordFile(t, secret+"\n", tc.mode), 1)
+			if tc.allowed {
+				if err != nil {
+					t.Fatalf("rejected mode %04o: %v", tc.mode, err)
+				}
+
+				if len(pws) != 1 || pws[0] != secret {
+					t.Errorf("passwords = %v, want [%s]", pws, secret)
+				}
+				return
+			}
+
+			if err == nil {
+				t.Fatalf("accepted mode %04o", tc.mode)
+			}
+
+			if !strings.Contains(err.Error(), "chmod 600") {
+				t.Errorf("error lacks chmod guidance: %v", err)
+			}
+
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("error leaked the password: %v", err)
+			}
+		})
+	}
+}
+
 // TestBatchPasswordsMutuallyExclusive verifies the CLI rejects both forms at
 // once without contacting LibreOffice.
 func TestBatchPasswordsMutuallyExclusive(t *testing.T) {
@@ -380,12 +426,19 @@ func TestBatchPasswordsMutuallyExclusive(t *testing.T) {
 
 // TestResolvePasswordsStdin checks the '-' form reads passwords from stdin
 // (one password per line, CRLF tolerated, empty line means no encryption).
+// The stand-in is deliberately world-readable: the '-' form must bypass the
+// password-file permission check entirely, so a 0600 file would hide a
+// regression that applies that check to stdin.
 func TestResolvePasswordsStdin(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stdin_passwords.txt")
 
 	content := "alpha,with,commas\r\n\r\ngamma\n"
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0o666); err != nil { //nolint:gosec // deliberately world-readable stdin stand-in to prove '-' bypasses permission checks.
 		t.Fatalf("write stdin stand-in: %v", err)
+	}
+
+	if err := os.Chmod(path, 0o666); err != nil { //nolint:gosec // deliberately world-readable stdin stand-in to prove '-' bypasses permission checks.
+		t.Fatalf("chmod stdin stand-in: %v", err)
 	}
 
 	f, err := os.Open(path) //nolint:gosec // test-controlled path.
@@ -415,13 +468,19 @@ func TestResolvePasswordsStdin(t *testing.T) {
 }
 
 // TestResolvePasswordsStdinLineCountMismatch checks that stdin reading fails
-// when the line count doesn't match the number of files.
+// when the line count doesn't match the number of files. The stand-in is
+// deliberately world-readable: the '-' form must bypass the password-file
+// permission check entirely.
 func TestResolvePasswordsStdinLineCountMismatch(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stdin_mismatch.txt")
 
 	content := "p1\np2\n"
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0o666); err != nil { //nolint:gosec // deliberately world-readable stdin stand-in to prove '-' bypasses permission checks.
 		t.Fatalf("write stdin stand-in: %v", err)
+	}
+
+	if err := os.Chmod(path, 0o666); err != nil { //nolint:gosec // deliberately world-readable stdin stand-in to prove '-' bypasses permission checks.
+		t.Fatalf("chmod stdin stand-in: %v", err)
 	}
 
 	f, err := os.Open(path) //nolint:gosec // test-controlled path.

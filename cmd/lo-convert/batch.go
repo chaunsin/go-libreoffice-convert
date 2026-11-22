@@ -28,7 +28,7 @@ Flags:
   -o, --outdir D             output directory (default: each file's own directory)
   -r, --read-only            load sources read-only (default true; pass -r=false or --read-only=false to disable)
       --passwords P          comma-separated passwords, one per FILE
-  -P, --password-file F      file with one password per line, in FILE order ('-' for stdin)
+  -P, --password-file F      file with one password per line, in FILE order (mode 0600 required; '-' for stdin)
       --filter-data JSON     per-filter export options applied to every FILE
       --load-options JSON    MediaDescriptor load properties applied to every FILE
       --interaction-policy P interaction policy: observe|abort|password (default password)
@@ -42,12 +42,13 @@ Notes:
   relative, and home-relative (~/...) paths. Specifying ~<username> is rejected for user security.
 
   Passwords: -P/--password-file reads one password per line from F ('-' for stdin);
+  F must be mode 0600 (group/other bits rejected; '-' is exempt).
   passwords may also be passed via --passwords as a comma-separated list.
 
   -r/--read-only defaults to true (the safe load mode). Because it is a boolean flag,
   use -r=false or --read-only=false to load editable.
 
-Exit Codes: 0 success, 1 usage error, 2 conversion failure, 3 partial batch failure.
+Exit Codes: 0 success, 1 usage error, 2 conversion failure, 3 partial batch failure, 4 unhealthy (health only).
 `)
 }
 
@@ -82,7 +83,7 @@ func newBatchFlagSet(flags *batchFlags) *flag.FlagSet {
 
 	fs.StringVar(&flags.passwords, "passwords", "", "comma-separated passwords, one per FILE (empty entry = no password)")
 
-	fs.StringVar(&flags.passwordFile, "password-file", "", "file with one password per line, in FILE order ('-' for stdin)")
+	fs.StringVar(&flags.passwordFile, "password-file", "", "file with one password per line, in FILE order (mode 0600 required; '-' for stdin)")
 	fs.StringVar(&flags.passwordFile, "P", "", "file with one password per line (shorthand)")
 
 	fs.StringVar(&flags.filterData, "filter-data", "", "JSON object of per-filter export options applied to every FILE")
@@ -332,14 +333,9 @@ func resolvePasswords(spec, path string, count int) ([]string, error) {
 	if path == "-" {
 		src = os.Stdin
 	} else {
-		exp, err := expandPath(path)
+		f, err := openPasswordFile(path)
 		if err != nil {
-			return nil, fmt.Errorf("password file: %w", err)
-		}
-
-		f, err := os.Open(exp) //nolint:gosec // path is the operator-provided password file.
-		if err != nil {
-			return nil, fmt.Errorf("open password file: %w", err)
+			return nil, err
 		}
 
 		defer func() { _ = f.Close() }()

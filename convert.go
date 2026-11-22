@@ -45,13 +45,19 @@ type Metrics = engine.Metrics
 // Converter owns a runtime and the shared conversion engine. Build it with New
 // and release it with Close.
 type Converter struct {
-	cfg     Config
-	rt      runtime.Runtime
-	engine  *engine.Converter
-	version VersionInfo
+	cfg    Config
+	rt     runtime.Runtime
+	engine *engine.Converter
+
+	// versionMu guards version: RefreshCapabilities replaces the snapshot
+	// while Version and mapResult may read it concurrently.
+	versionMu sync.RWMutex
+	version   VersionInfo
 
 	closed    atomic.Bool
 	closeOnce sync.Once
+	// closeErr holds the first Close error so every call reports it (A8).
+	closeErr error
 }
 
 // New validates the configuration, brings up the selected runtime, connects
@@ -311,8 +317,14 @@ func (c *Converter) HealthCheck(ctx context.Context) error {
 	return nil
 }
 
-// Version returns the LibreOffice version captured when the Converter connected.
-func (c *Converter) Version() VersionInfo { return c.version }
+// Version returns the LibreOffice version captured when the Converter
+// connected, refreshed by RefreshCapabilities.
+func (c *Converter) Version() VersionInfo {
+	c.versionMu.RLock()
+	defer c.versionMu.RUnlock()
+
+	return c.version
+}
 
 // Capabilities returns a healthy Worker's runtime capability snapshot.
 func (c *Converter) Capabilities(ctx context.Context) (*Capabilities, error) {
@@ -342,6 +354,9 @@ func (c *Converter) Runtime(ctx context.Context) (*RuntimeInfo, error) {
 
 // RefreshCapabilities rebuilds every non-removed Worker's capability snapshot
 // from the live runtime (FR-04 explicit trigger; reconnection also refreshes).
+// It also refreshes the version snapshot returned by Version and carried in
+// Result.LibreOfficeVersion, so reconnecting to a different LO build does not
+// leave a stale version behind (A7).
 func (c *Converter) RefreshCapabilities(ctx context.Context) error {
 	if c.closed.Load() {
 		return newError(ErrClosed, "capabilities", "", engine.ErrClosed)
@@ -350,6 +365,15 @@ func (c *Converter) RefreshCapabilities(ctx context.Context) error {
 	if err := c.engine.RefreshCapabilities(ctx); err != nil {
 		return mapConverterError(err, "capabilities", "")
 	}
+
+	caps, err := c.engine.Capabilities(ctx)
+	if err != nil {
+		return mapConverterError(err, "capabilities", "")
+	}
+
+	c.versionMu.Lock()
+	c.version = parseVersion(caps.Version, caps.BuildID)
+	c.versionMu.Unlock()
 	return nil
 }
 
@@ -357,16 +381,15 @@ func (c *Converter) RefreshCapabilities(ctx context.Context) error {
 // readable after Close so callers can report final resource usage.
 func (c *Converter) Metrics() Metrics { return c.engine.Metrics() }
 
-// Close releases the engine and the runtime. It is idempotent. Standalone
-// stops only the processes it started; Remote closes connections only.
+// Close releases the engine and the runtime. It is idempotent: the first
+// error, if any, is returned by every call. Standalone stops only the
+// processes it started; Remote closes connections only.
 func (c *Converter) Close() error {
-	var err error
-
 	c.closeOnce.Do(func() {
 		c.closed.Store(true)
-		err = errors.Join(c.engine.Close(), c.rt.Close())
+		c.closeErr = errors.Join(c.engine.Close(), c.rt.Close())
 	})
-	return err
+	return c.closeErr
 }
 
 // mapResult builds a public Result from an engine result, classifying any
@@ -375,6 +398,10 @@ func (c *Converter) Close() error {
 // already carries the source and destination paths; when present it supplies
 // the authoritative input paths and InputFormat.
 func (c *Converter) mapResult(req *Request, cres engine.Result) *Result {
+	c.versionMu.RLock()
+	version := c.version
+	c.versionMu.RUnlock()
+
 	res := &Result{
 		InputPath:          cres.Source,
 		OutputPath:         cres.Destination,
@@ -386,7 +413,7 @@ func (c *Converter) mapResult(req *Request, cres engine.Result) *Result {
 		ExportDuration:     cres.ExportDuration,
 		OutputValidated:    cres.OutputValidated,
 		WorkerID:           cres.Worker,
-		LibreOfficeVersion: c.version,
+		LibreOfficeVersion: version,
 	}
 
 	if req != nil {
@@ -490,6 +517,10 @@ func buildEngine(ctx context.Context, cfg *Config, rt runtime.Runtime) (*engine.
 
 	if s.TempDir != "" {
 		opts = append(opts, engine.WithTempDir(s.TempDir))
+	}
+
+	if s.ExportWatchInterval > 0 {
+		opts = append(opts, engine.WithExportWatchInterval(s.ExportWatchInterval))
 	}
 
 	if h := cfg.Health; h != (HealthConfig{}) {

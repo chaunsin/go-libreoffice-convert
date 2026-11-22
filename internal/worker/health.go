@@ -145,10 +145,21 @@ func (p *Pool) reconnect(w *Worker) {
 			break
 		}
 
+		// healthStop cancels the sequence on every attempt, including the
+		// first. The first dial is immediate (A7): InitialInterval is the
+		// wait before the first retry, so only later attempts back off.
 		select {
 		case <-p.healthStop:
 			return
-		case <-time.After(interval):
+		default:
+		}
+
+		if attempt > 0 {
+			select {
+			case <-p.healthStop:
+				return
+			case <-time.After(interval):
+			}
 		}
 
 		conn, err := p.dialOnce(context.Background(), w.endpoint)

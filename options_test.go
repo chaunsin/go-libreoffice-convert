@@ -37,6 +37,8 @@ func TestConfigValidate(t *testing.T) {
 		{Mode: ModeStandalone, Stream: StreamConfig{MaxTempFileSize: -1}},
 		{Mode: ModeStandalone, Stream: StreamConfig{TempFileQuota: -1}},
 		{Mode: ModeStandalone, Stream: StreamConfig{Prefetch: -1}},
+		{Mode: ModeStandalone, Stream: StreamConfig{ExportWatchInterval: -time.Second}},
+		{Mode: ModeStandalone, Stream: StreamConfig{ExportWatchInterval: 500 * time.Microsecond}},
 		{Mode: ModeStandalone, Stream: StreamConfig{BufferSize: 16 << 20}},
 		{Mode: ModeStandalone, Stream: StreamConfig{SpillThreshold: 1024}},
 		{Mode: ModeStandalone, Health: HealthConfig{Interval: -time.Second}},
@@ -63,6 +65,7 @@ func TestConfigValidateTuningAccepts(t *testing.T) {
 	valid := []Config{
 		{Mode: ModeStandalone, Limits: Limits{MaxInputSize: 1 << 20, MaxOutputSize: 1 << 20, AllowedDirs: []string{"/tmp"}}},
 		{Mode: ModeStandalone, Stream: StreamConfig{Prefetch: 2}},
+		{Mode: ModeStandalone, Stream: StreamConfig{ExportWatchInterval: time.Second}},
 		{Mode: ModeStandalone, Stream: StreamConfig{BufferSize: 1 << 20, SpillThreshold: 1 << 20, MaxTempFileSize: 1 << 20, TempFileQuota: 1 << 20, Prefetch: 1}},
 		{Mode: ModeRemote, Remote: RemoteConfig{Endpoints: []Endpoint{{Address: "a:1"}, {Address: "b:2"}}}, Stream: StreamConfig{Prefetch: 2}},
 		{Mode: ModeStandalone, Health: HealthConfig{Interval: 5 * time.Second, Timeout: 2 * time.Second, Failures: 3}},
@@ -122,6 +125,15 @@ func TestWithTuningOptions(t *testing.T) {
 
 	if cfg.Reconnect.MaxAttempts != 3 || cfg.Timeout.TaskTimeout != time.Minute {
 		t.Fatalf("Reconnect/Timeout = %+v / %+v", cfg.Reconnect, cfg.Timeout)
+	}
+}
+
+func TestWithExportWatchInterval(t *testing.T) {
+	var cfg Config
+	WithExportWatchInterval(250 * time.Millisecond)(&cfg)
+
+	if cfg.Stream.ExportWatchInterval != 250*time.Millisecond {
+		t.Fatalf("export watch interval = %v, want 250ms", cfg.Stream.ExportWatchInterval)
 	}
 }
 

@@ -19,7 +19,7 @@
 // 127.0.0.1:2002, overridden by LO_ENDPOINT), -t/--timeout duration (default 90s),
 // -v/--version prints the build information and exits, -h/--help displays help
 // and exits. Exit codes: 0 success
-// (or --help), 1 argument/configuration error, 2 conversion failure, 3 partial batch failure.
+// (or --help), 1 argument/configuration error, 2 conversion failure, 3 partial batch failure, 4 unhealthy.
 // SIGINT/SIGTERM cancel the run so staging files and remote documents are
 // cleaned up before exit.
 package main
@@ -43,7 +43,7 @@ const (
 	exitUsage    = 1
 	exitFailed   = 2
 	exitPartial  = 3
-	exitUnhealth = 1
+	exitUnhealth = 4
 )
 
 type globalFlags struct {
@@ -95,7 +95,7 @@ Convert Flags:
   -n, --filter N             explicit internal filter name
   -r, --read-only            load the source read-only (default true; pass -r=false to disable)
   -p, --password P           source password (visible in process list; prefer --password-file)
-  -P, --password-file F      read password from first line of F ('-' for stdin)
+  -P, --password-file F      read password from first line of F (mode 0600 required; '-' for stdin)
       --filter-data JSON     per-filter export options (e.g. '{"Quality":90}')
       --load-options JSON    MediaDescriptor load properties
       --interaction-policy P interaction strategy: observe|abort|password (default password)
@@ -108,7 +108,7 @@ Batch Flags:
   -o, --outdir D             output directory (default: each file's own directory)
   -r, --read-only            load sources read-only (default true; pass -r=false to disable)
       --passwords P          comma-separated passwords, one per FILE
-  -P, --password-file F      file with one password per line, in FILE order ('-' for stdin)
+  -P, --password-file F      file with one password per line, in FILE order (mode 0600 required; '-' for stdin)
       --filter-data JSON     per-filter export options applied to every FILE
       --load-options JSON    MediaDescriptor load properties applied to every FILE
       --interaction-policy P interaction strategy: observe|abort|password (default password)
@@ -121,13 +121,14 @@ Notes:
   LO_ENDPOINT) then selects its URP address; those settings are ignored otherwise.
 
   Passwords: -P/--password-file reads the first line of F ('-' for stdin);
+  F must be mode 0600 (group/other bits rejected; '-' is exempt).
   LO_PASSWORD is the environment fallback. Prefer these over -p/--password,
   which is visible in the process list and shell history.
 
   -r/--read-only defaults to true (the safe load mode); the SDK Request zero
   value is false. Because it is a boolean flag, use -r=false or --read-only=false to load editable.
 
-Exit Codes: 0 success, 1 usage error, 2 conversion failure, 3 partial batch failure.
+Exit Codes: 0 success, 1 usage error, 2 conversion failure, 3 partial batch failure, 4 unhealthy (health only).
   All conversion failures exit 2; stderr shows the public code for scripting:
   WRONG_PASSWORD (rejected password) vs DOCUMENT_LOAD_FAILED (encrypted/corrupt/unreadable).
 `)

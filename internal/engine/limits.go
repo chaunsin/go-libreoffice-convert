@@ -13,7 +13,9 @@ import (
 
 // realPath normalizes a path and resolves the symlinks of its deepest
 // existing ancestor (FR-12: comparison happens on resolved absolute paths,
-// which closes .. traversal and TOCTOU via symlinked directories).
+// which closes .. traversal and TOCTOU via symlinked directories). Only a
+// genuine not-exist error allows climbing to the parent; permission or other
+// stat failures are returned instead of being mistaken for a missing path.
 func realPath(path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -26,8 +28,13 @@ func realPath(path string) (string, error) {
 	suffix := ""
 
 	for {
-		if _, statErr := os.Stat(dir); statErr == nil {
+		_, statErr := os.Stat(dir)
+		if statErr == nil {
 			break
+		}
+
+		if !errors.Is(statErr, os.ErrNotExist) {
+			return "", fmt.Errorf("converter: stat %q: %w", dir, statErr)
 		}
 
 		parent := filepath.Dir(dir)
@@ -70,7 +77,7 @@ func resolveAllowedDirs(dirs []string) []string {
 func (c *Converter) resolveWhitelisted(path string) (string, error) {
 	resolved, err := realPath(path)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrInvalidRequest, err)
+		return "", errors.Join(ErrInvalidRequest, err)
 	}
 
 	if len(c.opts.Limits.AllowedDirs) == 0 {

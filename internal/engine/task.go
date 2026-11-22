@@ -219,7 +219,7 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	// 7. Filter resolution against the loaded document's services (FR-04:
 	// load first, resolve second, so Writer/Calc/Impress PDF targets split
 	// correctly).
-	services, err := documentServices(ctx, doc)
+	services, err := doc.SupportedServiceNames(ctx)
 	if err != nil {
 		return fail(OpFilter, err)
 	}
@@ -287,7 +287,7 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	res.OutputValidated = validated
 
 	// 11. Finalize: atomic replace or stream out.
-	if err := c.finalizeOutput(ctx, tmpOut, req.Destination, req.DestinationWriter, req.Overwrite); err != nil {
+	if err := c.finalizeOutput(ctx, tmpOut, req.Destination, req.DestinationWriter, req.Overwrite, srcRef); err != nil {
 		return fail(OpFinalize, err)
 	}
 
@@ -510,37 +510,6 @@ func formatKey(format string, filter uno.Filter) string {
 		return uno.NormalizeFormat(filter.Extensions[0])
 	}
 	return ""
-}
-
-// documentServices reads XServiceInfo.getSupportedServiceNames.
-func documentServices(ctx context.Context, doc *uno.Object) ([]string, error) {
-	si, err := doc.QueryInterface(ctx, uno.XServiceInfo)
-	if err != nil {
-		return nil, fmt.Errorf("uno: query XServiceInfo: %w", err)
-	}
-
-	defer func() { _ = si.Release() }()
-
-	ret, _, err := si.Call(ctx, uno.GetSupportedServiceNames)
-	if err != nil {
-		return nil, fmt.Errorf("uno: getSupportedServiceNames: %w", err)
-	}
-
-	seq, ok := ret.([]any)
-	if !ok {
-		return nil, urp.MarkProtocol(fmt.Errorf("uno: getSupportedServiceNames returned %T, want a sequence", ret))
-	}
-
-	services := make([]string, 0, len(seq))
-	for _, v := range seq {
-		s, ok := v.(string)
-		if !ok {
-			return nil, urp.MarkProtocol(fmt.Errorf("uno: service names contain %T, want string", v))
-		}
-
-		services = append(services, s)
-	}
-	return services, nil
 }
 
 // storeToURL exports through XStorable.
