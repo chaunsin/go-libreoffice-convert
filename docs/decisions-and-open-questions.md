@@ -1107,3 +1107,10 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 - `cmdConvert` / `cmdBatch` 均接入 `reorderArgs`；arity 报错改为给出实际收到的参数数量、内容和一个正确示例。
 - `convertUsage` / `batchUsage` 的 Notes 补充「flag 可出现在路径前后，用 `--` 结束解析」。
 - 测试 `TestReorderArgsConvert`（9 种排列）、`TestReorderArgsBatch`、`TestReorderArgsUnknownFlagStillErrors`；本地用真实 LO 26.8 端点验证 `convert SRC DST --format md` 成功产出 Markdown。
+
+**审查修正（同日）**：`reorderArgs` 初版有两个确定 bug，已修复并补回归测试：
+
+- **`--` 被丢弃**：初版遇到 `--` 只把后续 token 加入 positionals，终止符本身丢失；重排后 flag 与位置参数拼接，`convert --format md -- -weird.md out.md` 会被重新解析成未知 flag 错误。修复为把 `--` 保留在 `flags` 末尾，使 `flag.Parse` 在此停止，dash 开头的路径保持为位置参数（`TestReorderArgsTerminatorKeepsDashPath`）。
+- **末尾孤立值 flag 吞掉位置参数**：初版把末尾的值 flag（如 `batch a.docx b.docx -f`）单独前移，`flag.Parse` 把第一个位置参数当作它的值，`format="a.docx"` 且 FILES 只剩一个——命令可能静默以垃圾格式成功。修复为 `reorderArgs` 返回 `(args, error)`，末尾无值的值 flag 直接报 `flag needs an argument: -X`，由调用方转 usage 错误（`TestReorderArgsTrailingValueFlag`）。
+
+标准库 `flag` 包（Go 1.27.4）无 interspersed/permute 选项，`parseOne` 在首个非 flag 处即返回；零第三方依赖约束下自定义重排是必要方案。布尔 flag 判定用的 `IsBoolFlag()` 接口与标准库 `flag.go` 内部定义同签名，类型断言有效。

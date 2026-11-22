@@ -5,6 +5,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"strings"
 )
 
@@ -21,10 +22,14 @@ type boolFlag interface {
 // "convert SRC DST --format F" form fail with a misleading arity error.
 //
 // The relative order of flags and of positional arguments is preserved, so
-// "last flag wins" semantics are unchanged. A bare "--" ends flag parsing;
-// everything after it stays positional. Unknown flags are kept untouched for
-// the flag package to report.
-func reorderArgs(fs *flag.FlagSet, args []string) []string {
+// "last flag wins" semantics are unchanged. A bare "--" is kept as the last
+// flag so everything after it stays positional, even if it starts with "-".
+// Unknown flags are kept untouched for the flag package to report.
+//
+// A value flag that is the final token with no value cannot be reordered:
+// moving it ahead of the positionals would make it consume the first one.
+// Such a flag is reported as an error instead of being silently misparsed.
+func reorderArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 	flags := make([]string, 0, len(args))
 	positionals := make([]string, 0, len(args))
 
@@ -32,6 +37,9 @@ func reorderArgs(fs *flag.FlagSet, args []string) []string {
 		a := args[i]
 
 		if a == "--" {
+			// Keep the terminator itself so flag.Parse stops before the
+			// remaining positionals, even when they start with "-".
+			flags = append(flags, "--")
 			positionals = append(positionals, args[i+1:]...)
 			break
 		}
@@ -65,14 +73,13 @@ func reorderArgs(fs *flag.FlagSet, args []string) []string {
 		}
 
 		// Value flag in "-name value" form: keep the pair together.
-		if i+1 < len(args) {
-			flags = append(flags, a, args[i+1])
-			i++
-			continue
+		if i+1 >= len(args) {
+			return nil, fmt.Errorf("flag needs an argument: -%s", name)
 		}
 
-		flags = append(flags, a)
+		flags = append(flags, a, args[i+1])
+		i++
 	}
 
-	return append(flags, positionals...)
+	return append(flags, positionals...), nil
 }

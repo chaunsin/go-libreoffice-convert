@@ -108,7 +108,12 @@ func cmdBatch(args []string, cfg func() []loconvert.Option, parent context.Conte
 
 	fs := newBatchFlagSet(&flags)
 
-	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
+	reordered, argErr := reorderArgs(fs, args)
+	if argErr != nil {
+		return failUsage("%v", argErr)
+	}
+
+	if err := fs.Parse(reordered); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitOK
 		}

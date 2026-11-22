@@ -86,7 +86,12 @@ func TestReorderArgsConvert(t *testing.T) {
 			fs := newConvertFlagSet(&flags)
 			fs.SetOutput(flagOutputDiscard{})
 
-			if err := fs.Parse(reorderArgs(fs, tc.args)); err != nil {
+			reordered, err := reorderArgs(fs, tc.args)
+			if err != nil {
+				t.Fatalf("reorderArgs: %v", err)
+			}
+
+			if err := fs.Parse(reordered); err != nil {
 				t.Fatalf("Parse: %v", err)
 			}
 
@@ -116,7 +121,13 @@ func TestReorderArgsBatch(t *testing.T) {
 	fs.SetOutput(flagOutputDiscard{})
 
 	args := []string{"a.docx", "b.docx", "--format", "md", "-o", "out"}
-	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
+
+	reordered, err := reorderArgs(fs, args)
+	if err != nil {
+		t.Fatalf("reorderArgs: %v", err)
+	}
+
+	if err := fs.Parse(reordered); err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
 
@@ -135,8 +146,58 @@ func TestReorderArgsUnknownFlagStillErrors(t *testing.T) {
 	fs := newConvertFlagSet(&flags)
 	fs.SetOutput(flagOutputDiscard{})
 
-	if err := fs.Parse(reorderArgs(fs, []string{"src.docx", "--bogus", "out.md"})); err == nil {
+	reordered, err := reorderArgs(fs, []string{"src.docx", "--bogus", "out.md"})
+	if err != nil {
+		t.Fatalf("reorderArgs: %v", err)
+	}
+
+	if err := fs.Parse(reordered); err == nil {
 		t.Fatal("unknown flag was silently accepted")
+	}
+}
+
+// TestReorderArgsTerminatorKeepsDashPath guards the "--" terminator: a path
+// beginning with "-" after it must stay positional, not become a flag.
+func TestReorderArgsTerminatorKeepsDashPath(t *testing.T) {
+	var flags convertFlags
+
+	fs := newConvertFlagSet(&flags)
+	fs.SetOutput(flagOutputDiscard{})
+
+	reordered, err := reorderArgs(fs, []string{"--format", "md", "--", "-weird-name.md", "out.md"})
+	if err != nil {
+		t.Fatalf("reorderArgs: %v", err)
+	}
+
+	if err := fs.Parse(reordered); err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	if flags.format != "md" {
+		t.Fatalf("format = %q, want md", flags.format)
+	}
+
+	want := []string{"-weird-name.md", "out.md"}
+	if got := fs.Args(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("positional = %q, want %q", got, want)
+	}
+}
+
+// TestReorderArgsTrailingValueFlag guards against a value flag at the end
+// stealing the first positional argument. reorderArgs must report it so the
+// caller can emit a usage error instead of silently converting with a path
+// string used as the format.
+func TestReorderArgsTrailingValueFlag(t *testing.T) {
+	for _, name := range []string{"-f", "--format", "-p", "--password"} {
+		var flags convertFlags
+
+		fs := newConvertFlagSet(&flags)
+		fs.SetOutput(flagOutputDiscard{})
+
+		_, err := reorderArgs(fs, []string{"a.docx", "b.docx", name})
+		if err == nil {
+			t.Fatalf("%s with no value was accepted", name)
+		}
 	}
 }
 
