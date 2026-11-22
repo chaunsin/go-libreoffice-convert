@@ -34,6 +34,8 @@ Flags:
   -h, --help                 help for convert
 
 Notes:
+  Flags may appear before or after SRC/DST (e.g. "convert SRC DST --format md"
+  and "convert --format md SRC DST" are equivalent). Use "--" to end flag parsing.
   Path arguments (SRC, DST, -P/--password-file) support absolute, relative,
   and home-relative (~/...) paths. Specifying ~<username> is rejected for user security.
 
@@ -97,7 +99,7 @@ func cmdConvert(args []string, cfg func() []loconvert.Option, parent context.Con
 
 	fs := newConvertFlagSet(&flags)
 
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitOK
 		}
@@ -106,7 +108,8 @@ func cmdConvert(args []string, cfg func() []loconvert.Option, parent context.Con
 
 	rest := fs.Args()
 	if len(rest) != 2 {
-		return failUsage("convert requires SRC DST")
+		return failUsage("convert requires exactly 2 arguments: SRC DST (got %d: %q); "+
+			"put flags before or after the paths, e.g. lo-convert convert --format md SRC DST", len(rest), rest)
 	}
 
 	if strings.TrimSpace(flags.format) == "" && strings.TrimSpace(flags.filterName) == "" {

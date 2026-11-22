@@ -36,6 +36,8 @@ Flags:
   -h, --help                 help for batch
 
 Notes:
+  Flags may appear before or after FILE... (e.g. "batch FILE... --format md"
+  and "batch --format md FILE..." are equivalent). Use "--" to end flag parsing.
   Path arguments (FILE..., -o/--outdir, -P/--password-file) support absolute,
   relative, and home-relative (~/...) paths. Specifying ~<username> is rejected for user security.
 
@@ -106,7 +108,7 @@ func cmdBatch(args []string, cfg func() []loconvert.Option, parent context.Conte
 
 	fs := newBatchFlagSet(&flags)
 
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitOK
 		}
@@ -115,7 +117,8 @@ func cmdBatch(args []string, cfg func() []loconvert.Option, parent context.Conte
 
 	files := fs.Args()
 	if len(files) == 0 {
-		return failUsage("batch requires at least one FILE")
+		return failUsage("batch requires at least one FILE; put flags before or after the paths, " +
+			"e.g. lo-convert batch --format pdf FILE...")
 	}
 
 	expandedFiles := make([]string, len(files))

@@ -631,6 +631,7 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
 | 2026-11-22 | **架构复核 Phase 3 完成**：导出看门狗退避 + URP `frame` 缓冲池复用；worker 级 Metrics（准入/Worker/导出耗时维度）与日志级别调整；能力刷新并发化；SSH 连接复用评估结论为保持每 Worker 独立连接并文档化容量口径。`make check` / `make cover` / `make purego` / `make cross` 全绿，详见 §6.17。 |
 | 2026-11-22 | **第二轮代码审查修复**：修复 `ConvertBatch` 派发 nil 任务 context 导致的进程级 panic（HIGH），并修正 `ActiveTasks` 批量路径统计、启动期错误码文档、日志文件权限收紧、URP 关闭时帧归还、交互日志 flag 提示；新增回归测试，`make check` / `make cover`（86.4%）/ `make purego` / `make cross` 全绿，详见 §6.18。 |
 | 2026-11-22 | **B2 读侧 TOCTOU 加固**：校验时捕获的规范路径与文件身份（`sourceRef`）贯穿到加载前，`verifySource` 用 `Lstat/Stat/SameFile` + 白名单再解析复核符号链接/inode 替换，复核点下移到 `LoadComponent` 前一刻；新增交换回归测试，详见 §6.19（含无法完全消除的窗口说明）。 |
+| 2026-11-22 | **CLI flag/位置参数交错**：标准库 `flag` 遇到首个位置参数即停止解析，导致 usage 示例中的 `convert SRC DST --format F` 报 `requires SRC DST`。新增 `reorderArgs` 让 flag 可出现在位置参数前后，`--` 仍可终止解析；convert/batch 的 arity 报错改为指出实际参数数量与正确写法。详见 §6.20。 |
 
 ---
 
@@ -1097,3 +1098,12 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 **残留窗口（如实登记）**：无法彻底消除。`verifySource` 返回后到 LO 真正 `open(2)` 之间仍有一小段间隔；同 inode 的原地内容改写也不会被 stat 类检查发现（除非读取并哈希整个文件，而 LO 自行读取）。该加固检测的是**路径/符号链接/inode 替换**这一类攻击，不承诺检测原地内容改动。多租户/共享目录场景仍应配合 OS/容器级隔离与 `WithLimits` 白名单（见 `sdk-guide.md`、`deployment.md`）。
 
 **测试**：`TestSourcePath`（正常路径与不变 inode 复检通过）、`TestSourceSwapRejected`（符号链接替换、inode 替换、替换为目录、逃逸白名单四种交换均被拒绝并给出明确错误）；`-race` 通过。
+
+### 6.20 CLI flag 与位置参数交错（2026-11-22）
+
+标准库 `flag` 包遇到第一个非 flag 参数即停止解析，因此 usage 中写的 `lo-convert convert SRC DST --format F` 实际会把 `--format`/`F` 当作额外位置参数，报 `convert requires SRC DST`（arity 错误掩盖了真正原因）。
+
+- 新增 `cmd/lo-convert/args.go:reorderArgs`：解析前把 flag（及其值）移到位置参数之前，保留各自相对顺序（"后一个 flag 生效"语义不变），`--` 之后的内容保持为位置参数，未知 flag 交给 `flag.Parse` 报标准错误。通过 `flag.Flag.Value` 的 `IsBoolFlag()` 判断布尔 flag 是否消费下一个 token。
+- `cmdConvert` / `cmdBatch` 均接入 `reorderArgs`；arity 报错改为给出实际收到的参数数量、内容和一个正确示例。
+- `convertUsage` / `batchUsage` 的 Notes 补充「flag 可出现在路径前后，用 `--` 结束解析」。
+- 测试 `TestReorderArgsConvert`（9 种排列）、`TestReorderArgsBatch`、`TestReorderArgsUnknownFlagStillErrors`；本地用真实 LO 26.8 端点验证 `convert SRC DST --format md` 成功产出 Markdown。
