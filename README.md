@@ -120,10 +120,10 @@ func main() {
 
 ```sh
 # 单文件转换
-lo-convert --endpoint 127.0.0.1:2002 --timeout 90s convert --format pdf input.docx output.pdf
+lo-convert --remote --endpoint 127.0.0.1:2002 --timeout 90s convert --format pdf input.docx output.pdf
 
 # 批量转换指定目录中的多个文件
-lo-convert --endpoint 127.0.0.1:2002 batch --format pdf --outdir ./out a.docx b.xlsx c.pptx
+lo-convert --remote --endpoint 127.0.0.1:2002 batch --format pdf --outdir ./out a.docx b.xlsx c.pptx
 
 # 单文件带密码解密转换
 lo-convert convert --format pdf --password 'secret' encrypted.docx out.pdf
@@ -132,10 +132,10 @@ lo-convert convert --format pdf --password 'secret' encrypted.docx out.pdf
 lo-convert batch --format pdf --passwords 'pass1,,pass3' a.odt plain.docx b.docx
 
 # 查看目标 LibreOffice 实例支持的格式与 Filter 表
-lo-convert --endpoint 127.0.0.1:2002 filters
+lo-convert --remote --endpoint 127.0.0.1:2002 filters
 
 # 检查服务实例连通性与健康状态
-lo-convert --endpoint 127.0.0.1:2002 health
+lo-convert --remote --endpoint 127.0.0.1:2002 health
 
 # 打印 CLI 构建版本信息
 lo-convert --version
@@ -143,7 +143,7 @@ lo-convert --version
 
 ### 参数与行为说明
 
-- **全局选项**：`--endpoint host:port`（默认 `127.0.0.1:2002`，也可用环境变量 `LO_ENDPOINT` 覆盖）、`--timeout`（默认 90s）需置于子命令之前。
+- **全局选项**：`--remote` 连接已运行的 LibreOffice（默认自行发现并启动本地实例）；`--endpoint host:port`（默认 `127.0.0.1:2002`，也可用环境变量 `LO_ENDPOINT` 覆盖）仅在 `--remote` 下生效；`--timeout`（默认 90s）。以上选项需置于子命令之前。
 - **密码安全**：当密码包含特殊字符或不希望出现在命令行历史中时，可使用 `--password-file` 从文件中逐行读取密码。密码仅作为属性直接传给同机 LibreOffice，SDK 不在本地解密、不落盘、不打印日志。
 - **退出状态码**：
   - `0`：成功

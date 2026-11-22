@@ -233,7 +233,7 @@ func TestProbeEncryptedPlainZip(t *testing.T) {
 	}
 }
 
-// --- Handler deferred-reply flow with a scripted caller ---
+// --- Interaction deferred-reply flow with a scripted caller ---
 
 type scriptedCaller struct {
 	replies     chan replyCall

@@ -71,9 +71,8 @@ func BenchmarkProbeEncrypted(b *testing.B) {
 		b.Run(tc.name, func(b *testing.B) {
 			path := benchFixture(b, tc.data, tc.ext)
 			b.ReportAllocs()
-			b.ResetTimer()
 
-			for range b.N {
+			for b.Loop() {
 				ProbeEncrypted(path)
 			}
 		})
@@ -94,7 +93,6 @@ func BenchmarkInteractionPerTask(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 
 	for b.Loop() {
 		sc := &scriptedCaller{replies: make(chan replyCall, 4)}
@@ -115,7 +113,6 @@ func BenchmarkInteractionConstruction(b *testing.B) {
 	sc := &scriptedCaller{replies: make(chan replyCall, 4)}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 
 	for b.Loop() {
 		h := NewInteraction(context.Background(), sc, AbortAllHandler{}, nil)

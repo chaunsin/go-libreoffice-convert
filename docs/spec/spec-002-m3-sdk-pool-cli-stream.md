@@ -225,6 +225,8 @@ Code 枚举（字符串常量）：`CLOSED / WORKER_UNAVAILABLE / UNSUPPORTED_FO
 
 `lo-convert <subcommand>`，全局 flag：`--endpoint`（默认 `127.0.0.1:2002`，可用 `LO_ENDPOINT` 覆盖）、`--timeout`（默认 90s）。
 
+> 实现状态补记（2026-11-22）：本段保留为 M3 决策基线。当前 CLI 默认 `ModeStandalone`（自行发现/启动本地 LibreOffice），新增全局 `--remote` 才连接已运行实例；`-e/--endpoint` 与 `LO_ENDPOINT` 仅在 `--remote` 下生效。详见 `docs/decisions-and-open-questions.md` §6.21 与 `docs/prd/prd-001-fr-ac.md` C.3。
+
 | 子命令 | 行为 | 退出码 |
 | --- | --- | --- |
 | `convert SRC DST --format F [--filter N]` | 单文件转换 | 0 成功；1 参数/配置错；2 转换失败（错误码 stderr 输出） |

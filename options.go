@@ -106,10 +106,6 @@ func (c *Config) validateTuning() error {
 		return errors.New("spill threshold must be >= stream buffer size")
 	}
 
-	if s.Prefetch < 0 {
-		return errors.New("stream prefetch must be >= 0")
-	}
-
 	if c.Health.Interval < 0 || c.Health.Timeout < 0 || c.Health.Failures < 0 {
 		return errors.New("health check tuning must be >= 0")
 	}
