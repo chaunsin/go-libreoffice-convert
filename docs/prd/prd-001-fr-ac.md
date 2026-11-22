@@ -558,3 +558,13 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 | FR-07 / A13（错误分类） | **公共码 20 → 21**：新增 `INTERNAL_ERROR`（`ErrInternal`）接管「非引擎错误 / 未识别引擎码」兜底，既有 20 个码字符串值不变；`EXECUTION_UNKNOWN` 收窄为引擎无法分类的执行结果（`CodeIO` 落在 load/export/finalize 之外的 op，如 stage/acquire）。「远端效果不确定」由 `Result.Status == TaskUnknown` 表达，调用方不应盲目重试，应先检查目标路径 |
 | FR-15 / AC-030（可观测性） | `Metrics.TasksUnknown` 新增，为 `TasksFailed` 的**子集**（既有计数语义不变）；任务结果日志新增 `task_status` 字段（`unknown`/`succeeded`/`failed`/`canceled`） |
 | FR-13（任务级重试） | **保持 v1.1 延期**（与 C.1 一致）：终态枚举不引入重试 API；Unknown 任务明确不建议盲目重试 |
+
+### C.3 实现状态补记（2026-11-22，CLI 默认 standalone）
+
+> PRD 正文保留为决策时基线（D1 / FR-11）；本补记登记 CLI 运行模式的实现状态，不改写 FR-11 的需求语义与 AC 编号。决策依据见 `docs/decisions-and-open-questions.md` §6.21。
+
+| 项 | 状态 |
+| --- | --- |
+| FR-11「CLI 不得启动 LibreOffice」 | **约束收窄为 `--remote` 路径**：CLI 默认 `ModeStandalone`，自行发现/启动/管理本地 LO（`internal/runtime/standalone`，D14 已允许 SDK 自启）；显式 `--remote` 时仍为 remote-TCP-only，只连接已运行实例、从不启动 LO。这与 D14 后 `design.md` 的 Standalone 进程管理口径一致 |
+| FR-11「endpoint / 超时参数」 | `-e/--endpoint`（默认 `127.0.0.1:2002`，`LO_ENDPOINT` 可覆盖）与 `--remote` 配套；standalone 下该参数不生效（运行时自分配 loopback 端口） |
+| 兼容性 | 默认行为变更：原先需要预先启动 headless 实例的脚本现在直接自启本地 LO；依赖旧行为的调用需显式加 `--remote` |

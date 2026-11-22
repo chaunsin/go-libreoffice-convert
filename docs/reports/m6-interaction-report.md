@@ -103,8 +103,8 @@ MUSTREPLY 语义：`handle` 由 LO 同步等待回复。实现采用**延迟回�
 
 | 子基准 | ns/op | B/op | allocs/op |
 | --- | --- | --- | --- |
-| `BenchmarkHandlerPerTask`（构造+1 回调+延迟回复+关闭） | 6.5k – 7.9k | **2280 B ≈ 2.2 KiB** | 34 |
-| `BenchmarkHandlerConstruction` | 152 – 159 | 272 B | 3 |
+| `BenchmarkInteractionPerTask`（构造+1 回调+延迟回复+关闭） | 6.5k – 7.9k | **2280 B ≈ 2.2 KiB** | 34 |
+| `BenchmarkInteractionConstruction` | 152 – 159 | 272 B | 3 |
 
 **2.2 KiB/op ≪ 16 KiB 目标**，pass。
 

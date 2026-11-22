@@ -25,7 +25,7 @@ cmd/lo-convert/ ──→ loconvert（根包，公共 SDK）
 
 - `cmd → loconvert → internal/runtime → transport`；`loconvert → internal/engine → internal/worker → internal/uno → internal/urp`。
 - `transport` 不导入任何 `internal/` 包；`internal/engine` 不导入 `internal/runtime`；`internal/worker` 不导入 `internal/engine`。
-- 根包**不直接导入** `internal/worker` / `internal/platform`（C2）：引擎通过 `engine.WithTransportDial` 接收公共 `transport.Transport` 并在内部完成 UNO 会话构建；`runtime.IsNotFound` 把 `platform.ErrNotFound` 收在 `internal/runtime` 边界内。
+- 根包**不直接导入** `internal/worker`（C2）：引擎通过 `engine.WithTransportDial` 接收公共 `transport.Transport` 并在内部完成 UNO 会话构建。根包可直接依赖 `internal/platform` 导出的哨兵/纯值（如 `ErrNotFound`），在使用处用 `errors.Is` 直接分类，不再为隐藏该依赖添加单表达式包装函数（`AGENTS.md` 开发原则 12，决策记录 §6.22）；公共 API 仍不得暴露内部类型。
 - 公共 API 不暴露 UNO 类型：`Capabilities` / `FilterView` / `RuntimeInfo` 都是根包自有视图（`type alias` 指向引擎的纯值结构），`uno.Object` / `urp.Any` 只出现在内部包。
 
 | 包 | 拥有的职责 | 明确不做 |

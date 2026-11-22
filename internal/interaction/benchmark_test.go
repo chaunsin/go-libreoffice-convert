@@ -80,10 +80,10 @@ func BenchmarkProbeEncrypted(b *testing.B) {
 	}
 }
 
-// BenchmarkHandlerPerTask measures the heap cost of one task's handler
+// BenchmarkInteractionPerTask measures the heap cost of one task's interaction
 // lifecycle: construction, one callback, deferred reply, and shutdown. The
 // SPEC §8.1 budget is <= 16 KiB per task.
-func BenchmarkHandlerPerTask(b *testing.B) {
+func BenchmarkInteractionPerTask(b *testing.B) {
 	call := &urp.IncomingCall{
 		TID:        "bench-tid",
 		OID:        "exported",
@@ -96,10 +96,10 @@ func BenchmarkHandlerPerTask(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 
-	for range b.N {
+	for b.Loop() {
 		sc := &scriptedCaller{replies: make(chan replyCall, 4)}
 
-		h := NewHandler(context.Background(), sc, AbortAllHandler{}, nil)
+		h := NewInteraction(context.Background(), sc, AbortAllHandler{}, nil)
 		if _, err := h.Handle(call); err != nil {
 			b.Fatal(err)
 		}
@@ -109,16 +109,16 @@ func BenchmarkHandlerPerTask(b *testing.B) {
 	}
 }
 
-// BenchmarkHandlerConstruction isolates the per-task construction cost from
+// BenchmarkInteractionConstruction isolates the per-task construction cost from
 // the callback path, so the report can separate fixed and per-callback costs.
-func BenchmarkHandlerConstruction(b *testing.B) {
+func BenchmarkInteractionConstruction(b *testing.B) {
 	sc := &scriptedCaller{replies: make(chan replyCall, 4)}
 
 	b.ReportAllocs()
 	b.ResetTimer()
 
-	for range b.N {
-		h := NewHandler(context.Background(), sc, AbortAllHandler{}, nil)
+	for b.Loop() {
+		h := NewInteraction(context.Background(), sc, AbortAllHandler{}, nil)
 		h.Close()
 	}
 }

@@ -94,10 +94,11 @@ func newConvertFlagSet(flags *convertFlags) *flag.FlagSet {
 // cmdConvert implements `convert SRC DST --format F [--filter N]`.
 //
 //nolint:nonamedreturns // the deferred log write can upgrade the exit code.
-func cmdConvert(args []string, cfg func() []loconvert.Option, parent context.Context) (code int) {
-	var flags convertFlags
-
-	fs := newConvertFlagSet(&flags)
+func cmdConvert(parent context.Context, args []string, cfg func() []loconvert.Option) (code int) {
+	var (
+		flags convertFlags
+		fs    = newConvertFlagSet(&flags)
+	)
 
 	reordered, argErr := reorderArgs(fs, args)
 	if argErr != nil {
@@ -165,9 +166,14 @@ func cmdConvert(args []string, cfg func() []loconvert.Option, parent context.Con
 	if err != nil {
 		return failUsage("configuration error: %v", err)
 	}
-	defer func() { _ = c.Close() }()
+
+	ctx, cancel := defaultCtx(parent)
 
 	defer func() {
+		_ = c.Close()
+
+		cancel()
+
 		if logErr := writeInteractionLog(flags.interactionLog, policy); logErr != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "lo-convert: interaction log: %v\n", logErr)
 
@@ -176,9 +182,6 @@ func cmdConvert(args []string, cfg func() []loconvert.Option, parent context.Con
 			}
 		}
 	}()
-
-	ctx, cancel := defaultCtx(parent)
-	defer cancel()
 
 	res, err := c.Convert(ctx, &loconvert.Request{
 		InputPath:    src,

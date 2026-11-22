@@ -29,13 +29,14 @@ List available import/export filters.
 
 Notes:
   Global flags such as -e/--endpoint and -t/--timeout must precede the
-  subcommand (e.g. 'lo-convert -e 127.0.0.1:2002 filters').
+  subcommand (e.g. 'lo-convert --remote -e 127.0.0.1:2002 filters'). By default the CLI
+  starts a local LibreOffice; -e/--endpoint only applies with --remote.
 `)
 }
 
 // cmdFilters implements `filters` (alias `capabilities`): Runtime information
 // plus the Filter table (FR-11 / AC-005, AC-011).
-func cmdFilters(args []string, cfg func() []loconvert.Option, parent context.Context) int {
+func cmdFilters(parent context.Context, args []string, cfg func() []loconvert.Option) int {
 	fs := flag.NewFlagSet("filters", flag.ContinueOnError)
 	fs.Usage = filtersUsage
 

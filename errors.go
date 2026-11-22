@@ -10,7 +10,7 @@ import (
 	"net"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
-	"github.com/chaunsin/go-libreoffice-convert/internal/runtime"
+	"github.com/chaunsin/go-libreoffice-convert/internal/platform"
 	"github.com/chaunsin/go-libreoffice-convert/transport"
 )
 
@@ -189,7 +189,7 @@ func mapRuntimeError(mode Mode, err error) *Error {
 		return newError(code, "runtime", "", err)
 	}
 
-	if runtime.IsNotFound(err) {
+	if errors.Is(err, platform.ErrNotFound) {
 		return newError(ErrLibreOfficeNotFound, "runtime", "", err)
 	}
 

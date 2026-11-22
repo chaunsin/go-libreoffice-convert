@@ -1,22 +1,24 @@
 // Copyright (c) 2026 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
-// Command lo-convert drives the go-libreoffice-convert SDK from a shell. It
-// never starts LibreOffice; an already-running headless instance must listen
-// on the URP endpoint (FR-11).
+// Command lo-convert drives the go-libreoffice-convert SDK from a shell. By
+// default it discovers and manages its own local LibreOffice (standalone mode);
+// pass --remote to connect to an already-running headless URP instance instead.
 //
 // Usage:
 //
-//	lo-convert [-e host:port] [-t d] [-v] [-h] convert SRC DST -f F [-n N]
-//	lo-convert [-e host:port] [-t d] [-v] [-h] batch -f F [-o D] FILE...
-//	lo-convert [-e host:port] [-t d] [-h] filters
-//	lo-convert [-e host:port] [-t d] [-h] health
-//	lo-convert [-e host:port] [-t d] [-h] version
+//	lo-convert [--remote] [-e host:port] [-t d] [-v] [-h] convert SRC DST -f F [-n N]
+//	lo-convert [--remote] [-e host:port] [-t d] [-v] [-h] batch -f F [-o D] FILE...
+//	lo-convert [--remote] [-e host:port] [-t d] [-h] filters
+//	lo-convert [--remote] [-e host:port] [-t d] [-h] health
+//	lo-convert [--remote] [-e host:port] [-t d] [-h] version
 //	lo-convert help [command]
 //
-// Global flags: -e/--endpoint host:port (default 127.0.0.1:2002, overridden by
-// LO_ENDPOINT), -t/--timeout duration (default 90s), -v/--version prints the
-// build information and exits, -h/--help displays help and exits. Exit codes: 0 success
+// Global flags: --remote connects to an already-running LibreOffice instead of
+// starting a local one, -e/--endpoint host:port (remote mode only; default
+// 127.0.0.1:2002, overridden by LO_ENDPOINT), -t/--timeout duration (default 90s),
+// -v/--version prints the build information and exits, -h/--help displays help
+// and exits. Exit codes: 0 success
 // (or --help), 1 argument/configuration error, 2 conversion failure, 3 partial batch failure.
 // SIGINT/SIGTERM cancel the run so staging files and remote documents are
 // cleaned up before exit.
@@ -44,13 +46,10 @@ const (
 	exitUnhealth = 1
 )
 
-func main() {
-	os.Exit(run(os.Args[1:]))
-}
-
 type globalFlags struct {
 	endpoint    string
 	timeout     time.Duration
+	remote      bool
 	showVersion bool
 }
 
@@ -64,87 +63,12 @@ func newGlobalFlagSet(flags *globalFlags) *flag.FlagSet {
 	fs.DurationVar(&flags.timeout, "timeout", 90*time.Second, "worker timeout per task")
 	fs.DurationVar(&flags.timeout, "t", 90*time.Second, "worker timeout per task (shorthand)")
 
+	fs.BoolVar(&flags.remote, "remote", false, "connect to an already-running LibreOffice endpoint instead of starting a local one")
+
 	fs.BoolVar(&flags.showVersion, "version", false, "print build version, build time and commit hash, then exit")
 	fs.BoolVar(&flags.showVersion, "v", false, "print build version, build time and commit hash, then exit (shorthand)")
 
 	return fs
-}
-
-func run(args []string) int {
-	var flags globalFlags
-
-	fs := newGlobalFlagSet(&flags)
-
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return exitOK
-		}
-		return exitUsage
-	}
-
-	// --version / -v must work without a COMMAND or a running LibreOffice.
-	if flags.showVersion {
-		_, _ = fmt.Fprintln(os.Stdout, buildInfo())
-		return exitOK
-	}
-
-	rest := fs.Args()
-	if len(rest) == 0 {
-		usage(fs)
-		return exitUsage
-	}
-
-	// SIGINT/SIGTERM cancel the root context: in-flight conversions stop and
-	// the deferred Converter.Close cleans up staging files and remote
-	// documents instead of leaving them behind on a hard exit.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	cfg := func() []loconvert.Option {
-		return []loconvert.Option{loconvert.WithConfig(cliConfig(flags.endpoint, flags.timeout))}
-	}
-
-	switch rest[0] {
-	case "convert":
-		return cmdConvert(rest[1:], cfg, ctx)
-	case "batch":
-		return cmdBatch(rest[1:], cfg, ctx)
-	case "filters", "capabilities":
-		return cmdFilters(rest[1:], cfg, ctx)
-	case "health":
-		return cmdHealth(rest[1:], cfg, ctx)
-	case "version":
-		return cmdVersion(rest[1:], flags.endpoint, flags.timeout, ctx)
-	case "help":
-		return cmdHelp(rest[1:], fs)
-	default:
-		fmt.Fprintf(os.Stderr, "lo-convert: unknown command %q\n", rest[0])
-		usage(fs)
-		return exitUsage
-	}
-}
-
-// cliConfig targets an already-running LibreOffice through the public SDK
-// (FR-11: the CLI never starts one). Remote mode requires an explicit
-// transport; TCPTransport is the operator's explicit trust decision for the
-// configured endpoint (loopback by default), never a silent plaintext
-// fallback.
-func cliConfig(endpoint string, timeout time.Duration) loconvert.Config {
-	return loconvert.Config{
-		Mode: loconvert.ModeRemote,
-		Remote: loconvert.RemoteConfig{
-			Endpoints: []loconvert.Endpoint{{ID: "cli", Address: endpoint}},
-			Transport: transport.NewTCP(),
-		},
-		Timeout: loconvert.TimeoutConfig{TaskTimeout: timeout},
-	}
-}
-
-func defaultEndpoint() string {
-	if env := os.Getenv("LO_ENDPOINT"); env != "" {
-		return env
-	}
-	return "127.0.0.1:2002"
 }
 
 func usage(_ *flag.FlagSet) {
@@ -152,7 +76,8 @@ func usage(_ *flag.FlagSet) {
   lo-convert [global flags] <command> [command flags]
 
 Global Flags:
-  -e, --endpoint host:port   LibreOffice URP endpoint (default "127.0.0.1:2002", env LO_ENDPOINT)
+      --remote               connect to an already-running LibreOffice instead of starting a local one
+  -e, --endpoint host:port   LibreOffice URP endpoint (remote mode only; default "127.0.0.1:2002", env LO_ENDPOINT)
   -t, --timeout  duration    worker timeout per task (default 1m30s)
   -v, --version              print build version, build time and commit hash, then exit
   -h, --help                 help for lo-convert
@@ -191,6 +116,10 @@ Batch Flags:
   -h, --help                 help for batch
 
 Notes:
+  By default the CLI discovers and starts a local LibreOffice (standalone mode).
+  Pass --remote to connect to an already-running instance: -e/--endpoint (or
+  LO_ENDPOINT) then selects its URP address; those settings are ignored otherwise.
+
   Passwords: -P/--password-file reads the first line of F ('-' for stdin);
   LO_PASSWORD is the environment fallback. Prefer these over -p/--password,
   which is visible in the process list and shell history.
@@ -202,6 +131,33 @@ Exit Codes: 0 success, 1 usage error, 2 conversion failure, 3 partial batch fail
   All conversion failures exit 2; stderr shows the public code for scripting:
   WRONG_PASSWORD (rejected password) vs DOCUMENT_LOAD_FAILED (encrypted/corrupt/unreadable).
 `)
+}
+
+// cliConfig builds the CLI's SDK config. By default the CLI discovers and
+// manages its own local LibreOffice (standalone mode); --remote switches to a
+// separately deployed instance on the configured endpoint. Remote mode requires
+// an explicit transport; TCPTransport is the operator's explicit trust decision
+// for that endpoint (loopback by default), never a silent plaintext fallback.
+func cliConfig(endpoint string, timeout time.Duration, remote bool) loconvert.Config {
+	cfg := loconvert.Config{
+		Mode:    loconvert.ModeStandalone,
+		Timeout: loconvert.TimeoutConfig{TaskTimeout: timeout},
+	}
+	if remote {
+		cfg.Mode = loconvert.ModeRemote
+		cfg.Remote = loconvert.RemoteConfig{
+			Endpoints: []loconvert.Endpoint{{ID: "cli", Address: endpoint}},
+			Transport: transport.NewTCP(),
+		}
+	}
+	return cfg
+}
+
+func defaultEndpoint() string {
+	if env := os.Getenv("LO_ENDPOINT"); env != "" {
+		return env
+	}
+	return "127.0.0.1:2002"
 }
 
 // defaultCtx bounds the CLI process with a generous cancelable context so a
@@ -226,4 +182,63 @@ func errorCode(err error) string {
 		return string(cerr.Code)
 	}
 	return string(loconvert.ErrInternal)
+}
+
+func run(args []string) int {
+	var (
+		flags globalFlags
+		fs    = newGlobalFlagSet(&flags)
+	)
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
+		return exitUsage
+	}
+
+	// --version / -v must work without a COMMAND or a running LibreOffice.
+	if flags.showVersion {
+		_, _ = fmt.Fprintln(os.Stdout, buildInfo())
+		return exitOK
+	}
+
+	rest := fs.Args()
+	if len(rest) == 0 {
+		usage(fs)
+		return exitUsage
+	}
+
+	// SIGINT/SIGTERM cancel the root context: in-flight conversions stop and
+	// the deferred Converter.Close cleans up staging files and remote
+	// documents instead of leaving them behind on a hard exit.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cfg := func() []loconvert.Option {
+		return []loconvert.Option{loconvert.WithConfig(cliConfig(flags.endpoint, flags.timeout, flags.remote))}
+	}
+
+	switch rest[0] {
+	case "convert":
+		return cmdConvert(ctx, rest[1:], cfg)
+	case "batch":
+		return cmdBatch(ctx, rest[1:], cfg)
+	case "filters", "capabilities":
+		return cmdFilters(ctx, rest[1:], cfg)
+	case "health":
+		return cmdHealth(ctx, rest[1:], cfg)
+	case "version":
+		return cmdVersion(ctx, rest[1:], flags.endpoint, flags.timeout, flags.remote)
+	case "help":
+		return cmdHelp(rest[1:], fs)
+	default:
+		fmt.Fprintf(os.Stderr, "lo-convert: unknown command %q\n", rest[0])
+		usage(fs)
+		return exitUsage
+	}
+}
+
+func main() {
+	os.Exit(run(os.Args[1:]))
 }

@@ -31,22 +31,16 @@ import (
 // zero SDK-side failures, no staging residue, no goroutine growth, and a
 // measured memory curve.
 func TestStabilityConversions(t *testing.T) {
-	n := stabilityN(t)
-
-	c := newConverterForTest(t)
-
-	outDir := t.TempDir()
-
-	base := runtime.NumGoroutine()
-
-	curve := []memSample{sampleMemory(0)}
-
 	var (
 		loFailures int
 		mu         sync.Mutex
+		n          = stabilityN(t)
+		c          = newConverterForTest(t)
+		outDir     = t.TempDir()
+		base       = runtime.NumGoroutine()
+		curve      = []memSample{sampleMemory(0)}
+		start      = time.Now()
 	)
-
-	start := time.Now()
 
 	for i := 1; i <= n; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

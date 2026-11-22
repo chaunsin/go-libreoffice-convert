@@ -7,10 +7,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -525,14 +528,6 @@ func (w sliceWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// watchConv builds a Converter wired only for the export watchdog: a staging
-// quota and an output cap, no pool or LibreOffice.
-func watchConv(dir string, quota, maxOutput int64) *Converter {
-	c := &Converter{opts: defaultOptions(), temp: newTempSpace(dir, quota)}
-	c.opts.Limits.MaxOutputSize = maxOutput
-	return c
-}
-
 // blockWriter blocks Write until release is closed, to simulate a hung
 // destination stream. started is closed on the first Write so tests can wait
 // for the copy to enter the writer.
@@ -542,12 +537,72 @@ type blockWriter struct {
 	once    sync.Once
 }
 
-func newBlockWriter() *blockWriter {
-	return &blockWriter{release: make(chan struct{}), started: make(chan struct{})}
-}
-
 func (w *blockWriter) Write(p []byte) (int, error) {
 	w.once.Do(func() { close(w.started) })
 	<-w.release
 	return len(p), nil
+}
+
+func TestSyncHelpers(t *testing.T) {
+	dir := t.TempDir()
+
+	path := filepath.Join(dir, "data")
+	if err := os.WriteFile(path, []byte("payload"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	if err := syncFile(path); err != nil {
+		t.Fatalf("syncFile: %v", err)
+	}
+
+	if err := syncFile(filepath.Join(dir, "missing")); err == nil {
+		t.Fatal("syncFile accepted a missing file")
+	}
+
+	if runtime.GOOS != "windows" {
+		if err := syncDir(dir); err != nil {
+			t.Fatalf("syncDir: %v", err)
+		}
+
+		if err := syncDir(filepath.Join(dir, "missing-dir")); err == nil {
+			t.Fatal("syncDir accepted a missing directory")
+		}
+	}
+}
+
+func TestReplaceFileMissingTemp(t *testing.T) {
+	dir := t.TempDir()
+
+	if err := replaceFile(filepath.Join(dir, "missing"), filepath.Join(dir, "final")); err == nil {
+		t.Fatal("replaceFile accepted a missing temp file")
+	}
+}
+
+func TestUnsupportedSync(t *testing.T) {
+	for _, err := range []error{
+		syscall.EINVAL,
+		syscall.EOPNOTSUPP,
+		syscall.ENOTSUP,
+		fmt.Errorf("wrapped: %w", syscall.EINVAL),
+	} {
+		if !unsupportedSync(err) {
+			t.Fatalf("unsupportedSync(%v) = false, want true", err)
+		}
+	}
+
+	if unsupportedSync(errors.New("disk I/O error")) {
+		t.Fatal("unsupportedSync accepted an unrelated error")
+	}
+}
+
+// watchConv builds a Converter wired only for the export watchdog: a staging
+// quota and an output cap, no pool or LibreOffice.
+func watchConv(dir string, quota, maxOutput int64) *Converter {
+	c := &Converter{opts: defaultOptions(), temp: newTempSpace(dir, quota)}
+	c.opts.Limits.MaxOutputSize = maxOutput
+	return c
+}
+
+func newBlockWriter() *blockWriter {
+	return &blockWriter{release: make(chan struct{}), started: make(chan struct{})}
 }

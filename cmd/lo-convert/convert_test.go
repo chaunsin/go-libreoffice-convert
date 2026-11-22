@@ -364,9 +364,10 @@ func TestConvertRejectsInvalidPolicyBeforeStartup(t *testing.T) {
 	var code int
 
 	stderr := captureStderr(t, func() {
-		code = cmdConvert([]string{
-			"--format", "pdf", "--interaction-policy", "bogus", src, dst,
-		}, badConfig, context.Background())
+		code = cmdConvert(
+			context.Background(),
+			[]string{"--format", "pdf", "--interaction-policy", "bogus", src, dst},
+			badConfig)
 	})
 
 	if code != exitUsage {

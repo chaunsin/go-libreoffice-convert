@@ -421,6 +421,501 @@ func TestCloseDoesNotHoldPoolLock(t *testing.T) {
 	}
 }
 
+type ioDiscard struct{}
+
+func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }
+
+// blockingRefreshSession blocks inside RefreshCapabilities until gate closes,
+// to prove the pool lock is not held across the refresh round-trip (M3).
+type blockingRefreshSession struct {
+	fakeSession
+
+	once    sync.Once
+	entered chan struct{}
+	gate    chan struct{}
+}
+
+func (b *blockingRefreshSession) RefreshCapabilities(context.Context) (*uno.Capabilities, error) {
+	b.once.Do(func() { close(b.entered) })
+	<-b.gate
+	return b.Capabilities(), nil
+}
+
+func TestRefreshCapabilitiesDoesNotHoldPoolLock(t *testing.T) {
+	s := &blockingRefreshSession{entered: make(chan struct{}), gate: make(chan struct{})}
+
+	p, err := New(context.Background(), []string{"127.0.0.1:1"}, WithDial(dialer(s)))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	done := make(chan error, 1)
+	go func() { done <- p.RefreshCapabilities(context.Background()) }()
+
+	select {
+	case <-s.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("refresh did not start")
+	}
+
+	// Stats takes p.mu; it must not block behind the in-flight refresh.
+	statsDone := make(chan struct{})
+
+	go func() { _ = p.Stats(); close(statsDone) }()
+
+	select {
+	case <-statsDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stats blocked behind RefreshCapabilities: pool lock held across I/O")
+	}
+
+	close(s.gate)
+
+	if err := <-done; err != nil {
+		t.Fatalf("RefreshCapabilities: %v", err)
+	}
+}
+
+// gatedSession blocks inside Probe until gate closes, so a reconnect can be
+// held mid-flight while the pool is closed (m10).
+type gatedSession struct {
+	fakeSession
+
+	startOnce sync.Once
+	started   chan struct{}
+	gate      chan struct{}
+	closeOnce sync.Once
+	closedCh  chan struct{}
+}
+
+func (g *gatedSession) Probe(context.Context) error {
+	g.startOnce.Do(func() { close(g.started) })
+	<-g.gate
+	return nil
+}
+
+func (g *gatedSession) Close() error {
+	_ = g.fakeSession.Close()
+	g.closeOnce.Do(func() { close(g.closedCh) })
+	return nil
+}
+
+func TestReconnectAfterCloseDoesNotLeakOrResurrect(t *testing.T) {
+	initial := &fakeSession{probeErr: errors.New("dead")}
+	gated := &gatedSession{
+		started:  make(chan struct{}),
+		gate:     make(chan struct{}),
+		closedCh: make(chan struct{}),
+	}
+
+	p, err := New(context.Background(), []string{"127.0.0.1:1"},
+		WithDial(dialer(initial, gated)),
+		WithHealthCheck(10*time.Millisecond, 50*time.Millisecond, 3),
+		WithReconnectPolicy(ReconnectPolicy{
+			MaxAttempts: 1, InitialInterval: 5 * time.Millisecond,
+			BackoffFactor: 1, MaxInterval: 5 * time.Millisecond, TotalWindow: 5 * time.Second,
+		}),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	w, err := p.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+
+	p.Drain(w)
+
+	// Wait until the reconnect is blocked inside the new session's Probe.
+	select {
+	case <-gated.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reconnect probe did not start")
+	}
+
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Let the probe succeed only after Close: the fresh connection must be
+	// closed and the worker must stay removed, not re-enter idle.
+	close(gated.gate)
+
+	select {
+	case <-gated.closedCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reconnect leaked the new connection after Close")
+	}
+
+	if w.State() != StateRemoved {
+		t.Fatalf("worker state = %v, want removed", w.State())
+	}
+
+	if stats := p.Stats(); stats.Idle != 0 {
+		t.Fatalf("idle = %d, want 0 (worker resurrected after Close)", stats.Idle)
+	}
+}
+
+// barrierRefreshSession enters RefreshCapabilities and waits until the test
+// releases it. If the pool refreshed workers serially, every round-trip except
+// the first would wait forever for a gate the test cannot close yet.
+type barrierRefreshSession struct {
+	fakeSession
+
+	refreshErr error
+	entered    chan struct{}
+	release    chan struct{}
+	once       sync.Once
+}
+
+func (b *barrierRefreshSession) RefreshCapabilities(context.Context) (*uno.Capabilities, error) {
+	b.once.Do(func() { close(b.entered) })
+	<-b.release
+	return b.Capabilities(), b.refreshErr
+}
+
+func TestRefreshCapabilitiesRunsConcurrently(t *testing.T) {
+	const n = 3
+
+	errSecond := errors.New("refresh failed")
+	sessions := make([]Session, n)
+	barriers := make([]*barrierRefreshSession, n)
+	endpoints := []string{"127.0.0.1:1", "127.0.0.1:2", "127.0.0.1:3"}
+
+	for i := range sessions {
+		b := &barrierRefreshSession{
+			entered: make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		if i == 1 {
+			b.refreshErr = errSecond
+		}
+
+		barriers[i] = b
+		sessions[i] = b
+	}
+
+	p, err := New(context.Background(), endpoints, WithDial(dialer(sessions...)))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	done := make(chan error, 1)
+	go func() { done <- p.RefreshCapabilities(context.Background()) }()
+
+	// Every refresh must be in flight before any gate opens.
+	for i, b := range barriers {
+		select {
+		case <-b.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("refresh %d did not start concurrently", i)
+		}
+	}
+
+	for _, b := range barriers {
+		close(b.release)
+	}
+
+	err = <-done
+	if !errors.Is(err, errSecond) {
+		t.Fatalf("RefreshCapabilities error = %v, want the joined refresh failure", err)
+	}
+}
+
+func TestWorkerStats(t *testing.T) {
+	p, err := New(context.Background(),
+		[]string{"127.0.0.1:1", "127.0.0.1:2"},
+		WithDial(dialer(&fakeSession{}, &fakeSession{})),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	stats := p.WorkerStats()
+	if len(stats) != 2 {
+		t.Fatalf("WorkerStats len = %d, want 2", len(stats))
+	}
+
+	if stats[0].Endpoint != "127.0.0.1:1" || stats[1].Endpoint != "127.0.0.1:2" {
+		t.Fatalf("WorkerStats endpoints = %q, %q", stats[0].Endpoint, stats[1].Endpoint)
+	}
+
+	for i, s := range stats {
+		if s.State != StateIdle {
+			t.Fatalf("worker %d state = %v, want idle", i, s.State)
+		}
+
+		if s.ConnectedAt.IsZero() {
+			t.Fatalf("worker %d has zero ConnectedAt", i)
+		}
+	}
+}
+
+// countingDial serves a fresh fakeSession per call and records every dial, so
+// recycling (which rebuilds the connection through the reconnect path) is
+// observable without LibreOffice.
+type countingDial struct {
+	mu       sync.Mutex
+	n        int
+	sessions []*fakeSession
+}
+
+func (d *countingDial) dial(context.Context, string, *slog.Logger) (Session, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	s := &fakeSession{}
+	d.sessions = append(d.sessions, s)
+	d.n++
+	return s, nil
+}
+
+func (d *countingDial) count() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return d.n
+}
+
+func (d *countingDial) session(i int) *fakeSession {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return d.sessions[i]
+}
+
+func TestRecycleAfterMaxTasks(t *testing.T) {
+	d := &countingDial{}
+
+	p, err := New(context.Background(), []string{"127.0.0.1:1"}, recycleOptions(d, 1, 0)...)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	defer func() { _ = p.Close() }()
+
+	w, err := p.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+
+	p.Release(w)
+
+	// One served task hits the threshold: the connection is rebuilt.
+	waitFor(t, func() bool { return p.Stats().Reconnects >= 1 })
+
+	if d.count() < 2 {
+		t.Fatalf("dial count = %d, want >= 2 after recycling", d.count())
+	}
+
+	if d.session(0).closed.Value() == 0 {
+		t.Fatal("recycled connection was not closed")
+	}
+
+	// The rebuilt worker accepts work again and the task counter reset.
+	w2, err := p.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("Acquire after recycle: %v", err)
+	}
+
+	if w2.tasks.Load() != 0 {
+		t.Fatalf("task counter = %d, want 0 after rebuild", w2.tasks.Load())
+	}
+
+	p.Release(w2)
+
+	waitFor(t, func() bool { return p.Stats().Reconnects >= 2 })
+}
+
+func TestRecycleAfterLifetime(t *testing.T) {
+	d := &countingDial{}
+
+	p, err := New(context.Background(), []string{"127.0.0.1:1"}, recycleOptions(d, 0, time.Millisecond)...)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	defer func() { _ = p.Close() }()
+
+	w, err := p.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	p.Release(w)
+
+	waitFor(t, func() bool { return p.Stats().Reconnects >= 1 })
+
+	if d.count() < 2 {
+		t.Fatalf("dial count = %d, want >= 2 after lifetime recycling", d.count())
+	}
+}
+
+func TestRecyclingDisabledByDefault(t *testing.T) {
+	d := &countingDial{}
+
+	p, err := New(context.Background(), []string{"127.0.0.1:1"}, recycleOptions(d, 0, 0)...)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	defer func() { _ = p.Close() }()
+
+	for range 5 {
+		w, err := p.Acquire(context.Background())
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+
+		p.Release(w)
+	}
+
+	if d.count() != 1 {
+		t.Fatalf("dial count = %d, want 1 with recycling disabled", d.count())
+	}
+}
+
+// closeErrorSession fails on Close so Pool.Close must report every failure.
+type closeErrorSession struct {
+	fakeSession
+
+	err error
+}
+
+func (s *closeErrorSession) Close() error {
+	_ = s.fakeSession.Close()
+	return s.err
+}
+
+func TestNewDialsEndpointsConcurrently(t *testing.T) {
+	entered := make(chan string, 2)
+	gate := make(chan struct{})
+
+	//nolint:unparam // the Dial signature is fixed by worker.Config.
+	dial := func(_ context.Context, endpoint string, _ *slog.Logger) (Session, error) {
+		entered <- endpoint
+
+		<-gate
+		return &fakeSession{}, nil
+	}
+
+	done := make(chan error, 1)
+
+	go func() {
+		p, err := New(context.Background(), []string{"127.0.0.1:2002", "127.0.0.1:2003"},
+			WithDial(dial))
+		if p != nil {
+			_ = p.Close()
+		}
+
+		done <- err
+	}()
+
+	// A serial implementation would block in the first dial and never send
+	// a second endpoint; the gate is always closed so neither side leaks.
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			close(gate)
+			t.Fatal("dials were serialized")
+		}
+	}
+
+	close(gate)
+
+	if err := <-done; err != nil {
+		t.Fatalf("New: %v", err)
+	}
+}
+
+func TestNewAllOrNothingJoinsDialErrors(t *testing.T) {
+	first := errors.New("first endpoint failed")
+	second := errors.New("second endpoint failed")
+
+	var (
+		closedMu sync.Mutex
+		closed   int
+	)
+
+	dial := func(_ context.Context, endpoint string, _ *slog.Logger) (Session, error) {
+		if endpoint == "127.0.0.1:2002" {
+			return &closeTrackingSession{closed: &closed, mu: &closedMu}, nil
+		}
+
+		if endpoint == "127.0.0.1:2003" {
+			return nil, first
+		}
+		return nil, second
+	}
+
+	_, err := New(context.Background(),
+		[]string{"127.0.0.1:2002", "127.0.0.1:2003", "127.0.0.1:2004"},
+		WithDial(dial))
+	if err == nil {
+		t.Fatal("New accepted a partial startup")
+	}
+
+	if !errors.Is(err, first) || !errors.Is(err, second) {
+		t.Fatalf("New error = %v, want both dial failures", err)
+	}
+
+	closedMu.Lock()
+	defer closedMu.Unlock()
+
+	if closed != 1 {
+		t.Fatalf("successful dials closed = %d, want 1", closed)
+	}
+}
+
+type closeTrackingSession struct {
+	fakeSession
+
+	mu     *sync.Mutex
+	closed *int
+}
+
+func (s *closeTrackingSession) Close() error {
+	s.mu.Lock()
+	(*s.closed)++
+	s.mu.Unlock()
+	return nil
+}
+
+func TestCloseJoinsSessionErrors(t *testing.T) {
+	first := errors.New("first close failed")
+	second := errors.New("second close failed")
+
+	s1 := &closeErrorSession{err: first}
+	s2 := &closeErrorSession{err: second}
+
+	p, err := New(context.Background(), []string{"127.0.0.1:2002", "127.0.0.1:2003"},
+		func(o *Config) {
+			o.Dial = func(_ context.Context, endpoint string, _ *slog.Logger) (Session, error) {
+				if endpoint == "127.0.0.1:2002" {
+					return s1, nil
+				}
+				return s2, nil
+			}
+		})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if err := p.Close(); !errors.Is(err, first) || !errors.Is(err, second) {
+		t.Fatalf("Close error = %v, want both session failures", err)
+	}
+
+	if s1.closed.Value() != 1 || s2.closed.Value() != 1 {
+		t.Fatalf("sessions closed = %d/%d, want 1/1", s1.closed.Value(), s2.closed.Value())
+	}
+}
+
 // blackHoleDial blocks until the dial context expires, simulating an endpoint
 // that accepts TCP but never answers the URP handshake.
 func blackHoleDial(ctx context.Context, _ string, _ *slog.Logger) (Session, error) {
@@ -431,10 +926,6 @@ func blackHoleDial(ctx context.Context, _ string, _ *slog.Logger) (Session, erro
 func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(ioDiscard{}, &slog.HandlerOptions{Level: slog.LevelError}))
 }
-
-type ioDiscard struct{}
-
-func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }
 
 // dialer returns a Dial that serves scripted sessions from a slice.
 func dialer(sessions ...Session) func(context.Context, string, *slog.Logger) (Session, error) {
@@ -472,4 +963,35 @@ func testConfig() Config {
 		Logger:      discardLogger(),
 		Dial:        dialer(&fakeSession{}),
 	}
+}
+
+func recycleOptions(d *countingDial, maxTasks int, maxLifetime time.Duration) []Option {
+	return []Option{
+		WithHealthCheck(20*time.Millisecond, 50*time.Millisecond, 3),
+		WithReconnectPolicy(ReconnectPolicy{
+			MaxAttempts:     3,
+			InitialInterval: time.Millisecond,
+			BackoffFactor:   2,
+			MaxInterval:     5 * time.Millisecond,
+			TotalWindow:     time.Second,
+		}),
+		WithRecycling(maxTasks, maxLifetime),
+		WithLogger(discardLogger()),
+		WithDial(d.dial),
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+
+		time.Sleep(time.Millisecond)
+	}
+
+	t.Fatal("condition not met before deadline")
 }

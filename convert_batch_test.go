@@ -97,9 +97,9 @@ func TestPDFExportOptionsFilterData(t *testing.T) {
 	}
 
 	m := PDFExportOptions{
-		PageRange:       Ptr("1-3"),
-		Quality:         Ptr(int32(90)),
-		ExportBookmarks: Ptr(true),
+		PageRange:       new("1-3"),
+		Quality:         new(int32(90)),
+		ExportBookmarks: new(true),
 	}.FilterData()
 
 	if m["PageRange"] != "1-3" || m["Quality"] != int32(90) || m["ExportBookmarks"] != true {

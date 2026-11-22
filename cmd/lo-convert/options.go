@@ -24,10 +24,11 @@ func parseOptionMap(spec string) (map[string]any, error) {
 		return map[string]any{}, nil
 	}
 
+	var raw map[string]any
+
 	dec := json.NewDecoder(strings.NewReader(spec))
 	dec.UseNumber()
 
-	var raw map[string]any
 	if err := dec.Decode(&raw); err != nil {
 		return nil, fmt.Errorf("option map must be a JSON object: %w", err)
 	}

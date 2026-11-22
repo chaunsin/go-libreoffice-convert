@@ -25,13 +25,14 @@ Check LibreOffice endpoint health.
 
 Notes:
   Global flags such as -e/--endpoint and -t/--timeout must precede the
-  subcommand (e.g. 'lo-convert -e 127.0.0.1:2002 health').
+  subcommand (e.g. 'lo-convert --remote -e 127.0.0.1:2002 health'). By default the CLI
+  starts a local LibreOffice; -e/--endpoint only applies with --remote.
 `)
 }
 
 // cmdHealth implements `health`: probe the Runtime and require a non-empty
 // capability table (FR-11). Exit 0 healthy, 1 not.
-func cmdHealth(args []string, cfg func() []loconvert.Option, parent context.Context) int {
+func cmdHealth(parent context.Context, args []string, cfg func() []loconvert.Option) int {
 	fs := flag.NewFlagSet("health", flag.ContinueOnError)
 	fs.Usage = healthUsage
 

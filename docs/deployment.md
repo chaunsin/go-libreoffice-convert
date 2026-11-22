@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | SDK `ModeStandalone` | **SDK 自行发现/启动/管理** | 仅 loopback endpoint、仅自有进程：独立 Profile、进程组隔离，优雅关闭 SIGTERM→超时升级 SIGKILL 按进程组回收（`kill(-pgid)`），意外退出按 `RestartLimit`/`RestartBackoff` 重启 |
 | SDK `ModeRemote` | **部署侧** | SDK 经 SSH 隧道（或显式自定义 Transport）连接单独部署的 LO，只重连、不启动/不杀远程进程 |
-| CLI `lo-convert` | **部署侧** | CLI 当前为 remote-TCP-only（FR-11）：只连接已运行的 headless 实例，从不启动 LO |
+| CLI `lo-convert` | **默认 SDK 自启（standalone）** | 默认发现/启动/管理本地 LO；显式 `--remote` 时切回部署侧模型，只连接已运行的 headless 实例（FR-11 的原始约束仅适用于 `--remote` 路径，见决策记录 §6.21） |
 
 `scripts/check-purego.sh` 检查**转换路径**无 `os/exec`/语言桥（Standalone 运行时 `internal/runtime/standalone` 与进程发现/信号 `internal/platform` 是唯一例外），并禁止任何生产代码 shell out 到 `soffice --convert-to`。
 

@@ -5,7 +5,9 @@ package loconvert
 
 // Ptr returns a pointer to v. It is a convenience for setting optional fields on
 // the typed export-option helpers, e.g. PDFExportOptions{Quality: Ptr(int32(90))}.
-func Ptr[T any](v T) *T { return &v }
+//
+//go:fix inline
+func Ptr[T any](v T) *T { return new(v) }
 
 // PDFExportOptions is a typed helper for the common PDF export FilterData keys
 // (filter/source/pdf/pdfexport.cxx, references/libreoffice/core commit

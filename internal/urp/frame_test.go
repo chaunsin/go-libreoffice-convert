@@ -61,7 +61,7 @@ func TestFrameReuseCycles(t *testing.T) {
 
 func BenchmarkFrame(b *testing.B) {
 	body := make([]byte, 128)
-	for range b.N {
+	for b.Loop() {
 		out := frame(body)
 		releaseFrame(out)
 	}

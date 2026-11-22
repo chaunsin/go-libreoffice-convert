@@ -132,9 +132,11 @@ func (s *scriptedTransport) closeCount() int {
 }
 
 func TestConvertPipelineSucceeds(t *testing.T) {
-	tr := newScriptedTransport()
-	c := newScriptedConverter(t, tr, scriptedCapabilities())
-	req := scriptedRequest(t)
+	var (
+		tr  = newScriptedTransport()
+		c   = newScriptedConverter(t, tr, scriptedCapabilities())
+		req = scriptedRequest(t)
+	)
 
 	res, err := c.Convert(context.Background(), req)
 	if err != nil {
@@ -160,12 +162,13 @@ func TestConvertPipelineSucceeds(t *testing.T) {
 }
 
 func TestConvertPipelineStreamsToWriter(t *testing.T) {
-	tr := newScriptedTransport()
-	c := newScriptedConverter(t, tr, scriptedCapabilities())
+	var (
+		tr  = newScriptedTransport()
+		c   = newScriptedConverter(t, tr, scriptedCapabilities())
+		dir = t.TempDir()
+		src = filepath.Join(dir, "source.bin")
+	)
 
-	dir := t.TempDir()
-
-	src := filepath.Join(dir, "source.bin")
 	if err := os.WriteFile(src, []byte("source bytes"), 0o600); err != nil {
 		t.Fatalf("write source: %v", err)
 	}
@@ -190,9 +193,8 @@ func TestConvertPipelineStreamsToWriter(t *testing.T) {
 func TestConvertPipelineLoadFailure(t *testing.T) {
 	tr := newScriptedTransport()
 	tr.loadErr = errors.New("uno: scripted load failure")
-	c := newScriptedConverter(t, tr, scriptedCapabilities())
 
-	res, err := c.Convert(context.Background(), scriptedRequest(t))
+	res, err := newScriptedConverter(t, tr, scriptedCapabilities()).Convert(context.Background(), scriptedRequest(t))
 	if err == nil {
 		t.Fatal("Convert accepted a failed load")
 	}
@@ -203,10 +205,12 @@ func TestConvertPipelineLoadFailure(t *testing.T) {
 }
 
 func TestConvertPipelineFilterFailure(t *testing.T) {
-	tr := newScriptedTransport()
-	c := newScriptedConverter(t, tr, scriptedCapabilities())
+	var (
+		tr  = newScriptedTransport()
+		c   = newScriptedConverter(t, tr, scriptedCapabilities())
+		req = scriptedRequest(t)
+	)
 
-	req := scriptedRequest(t)
 	req.Format = "docx"
 
 	res, err := c.Convert(context.Background(), req)
@@ -280,12 +284,13 @@ func TestConvertPipelineCloseVetoExhausted(t *testing.T) {
 }
 
 func TestConvertPipelineWriterFailure(t *testing.T) {
-	tr := newScriptedTransport()
-	c := newScriptedConverter(t, tr, scriptedCapabilities())
+	var (
+		tr  = newScriptedTransport()
+		c   = newScriptedConverter(t, tr, scriptedCapabilities())
+		dir = t.TempDir()
+		src = filepath.Join(dir, "source.bin")
+	)
 
-	dir := t.TempDir()
-
-	src := filepath.Join(dir, "source.bin")
 	if err := os.WriteFile(src, []byte("source bytes"), 0o600); err != nil {
 		t.Fatalf("write source: %v", err)
 	}

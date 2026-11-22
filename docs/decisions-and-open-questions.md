@@ -632,6 +632,9 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
 | 2026-11-22 | **第二轮代码审查修复**：修复 `ConvertBatch` 派发 nil 任务 context 导致的进程级 panic（HIGH），并修正 `ActiveTasks` 批量路径统计、启动期错误码文档、日志文件权限收紧、URP 关闭时帧归还、交互日志 flag 提示；新增回归测试，`make check` / `make cover`（86.4%）/ `make purego` / `make cross` 全绿，详见 §6.18。 |
 | 2026-11-22 | **B2 读侧 TOCTOU 加固**：校验时捕获的规范路径与文件身份（`sourceRef`）贯穿到加载前，`verifySource` 用 `Lstat/Stat/SameFile` + 白名单再解析复核符号链接/inode 替换，复核点下移到 `LoadComponent` 前一刻；新增交换回归测试，详见 §6.19（含无法完全消除的窗口说明）。 |
 | 2026-11-22 | **CLI flag/位置参数交错**：标准库 `flag` 遇到首个位置参数即停止解析，导致 usage 示例中的 `convert SRC DST --format F` 报 `requires SRC DST`。新增 `reorderArgs` 让 flag 可出现在位置参数前后，`--` 仍可终止解析；convert/batch 的 arity 报错改为指出实际参数数量与正确写法。详见 §6.20。 |
+| 2026-11-22 | **CLI 默认 standalone**：`cliConfig` 默认 `ModeStandalone`（CLI 自行发现/启动/管理本地 LO），新增全局 `--remote` 开关切回 `ModeRemote`；`-e/--endpoint` 与 `LO_ENDPOINT` 仅在 `--remote` 下生效。同步 usage/子命令说明、测试与部署契约；FR-11「CLI 从不启动 LO」的原始约束收窄为 `--remote` 路径，详见 §6.21。 |
+| 2026-11-22 | **取消薄包装（C2 调整）**：保持根包 `errors.go` 直接 `errors.Is(err, platform.ErrNotFound)`，不恢复 `internal/runtime/errors.go`；根包允许直接依赖 `internal/platform` 哨兵，不再为隐藏 internal 依赖添加单表达式包装函数。规则写入 `AGENTS.md` 开发原则 12，同步 `architecture.md` C2 与 §6.14 验收口径，详见 §6.22。 |
+| 2026-11-22 | **审查 LOW 项修复**：usage 示例补 `--remote`（避免照抄示例时 `-e` 被静默忽略）；`version` 单测不再拉起真实 LO（只验证 `--remote` 不可达端点）；恢复错误码 M6c / `ErrInternal` 意图注释；`interaction` 重命名残留的 Handler 文案与测试名同步为 Interaction（基准报告引用一并更新）。详见 §6.23。 |
 
 ---
 
@@ -1038,7 +1041,7 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 | Phase 1-6 `Overwrite` / Options 类型化 | `Overwrite=false` 双重拒绝（validation + finalize）已在 §6.14 落地；根 `Request` 新增 `Password` / `FilterName` / `Timeout` / `ReadOnly` / `Overwrite` / `InteractionHandler` 类型化字段，非零值覆盖同名 `Options` 键，未知键继续严格拒绝 | 保持 map 兼容，新代码获得编译期类型与 IDE 提示；布尔用指针区分未设置与显式 false |
 | Phase 1-7 `runIO` 泄漏防护 | `runIO` 在 ctx 到期且 `fn` 仍在运行时调用上报回调；`Metrics.IOLeaks` 计数 + `slog` 告警 | Go 无法强制终止阻塞中的 `Read`/`Write`，将违约从静默泄漏变为可观测指标（`io.Reader`/`io.Writer` 仍须快速返回或自行检查 ctx） |
 | Phase 2-9 并发准入单层化 | `Convert` 走 `sem` + 有界 `queue`；`ConvertBatch` / `ConvertStream` 的执行池（`workerLimit` 个 goroutine）调用 `runAdmitted`，不再二次经过 `sem`；`prefetch()` 默认常量 2，与 `MaxWorkers` 解耦并取消上限校验 | 每条任务只经过一个准入点；预取是队列深度而非并发度 |
-| Phase 2-10 root 去 internal 依赖 | `engine.WithTransportDial` 接收公共 `transport.Transport`；`engine.ReconnectPolicy` 别名；`runtime.IsNotFound` 收口 `platform.ErrNotFound` | root 生产代码不再导入 `internal/worker` / `internal/platform`（C2） |
+| Phase 2-10 root 去 internal 依赖 | `engine.WithTransportDial` 接收公共 `transport.Transport`；`engine.ReconnectPolicy` 别名；`runtime.IsNotFound` 收口 `platform.ErrNotFound`（该包装已按 §6.22 取消） | root 生产代码不再导入 `internal/worker`（C2）；`internal/platform` 哨兵改为直接依赖（§6.22） |
 | Phase 2-11 死字段 / 默认值统一 | 删除 `remote.Endpoint.Network`、`remote.Config.ConnectTimeout`；引擎导出 `Default*` 常量，root 校验改引用，不再双份维护 | 删除只保留不用的字段；单一默认值来源（C4/C5） |
 | Phase 2-12 架构文档 | `docs/architecture.md` 重写为 `design.md` 的落地视图：包职责、启动/单次转换时序、并发准入与 Worker 状态机、能力快照、错误分类、设计约束与决策索引 | 从 115 行概要扩为可维护的落地文档（C6） |
 
@@ -1114,3 +1117,42 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 - **末尾孤立值 flag 吞掉位置参数**：初版把末尾的值 flag（如 `batch a.docx b.docx -f`）单独前移，`flag.Parse` 把第一个位置参数当作它的值，`format="a.docx"` 且 FILES 只剩一个——命令可能静默以垃圾格式成功。修复为 `reorderArgs` 返回 `(args, error)`，末尾无值的值 flag 直接报 `flag needs an argument: -X`，由调用方转 usage 错误（`TestReorderArgsTrailingValueFlag`）。
 
 标准库 `flag` 包（Go 1.27.4）无 interspersed/permute 选项，`parseOne` 在首个非 flag 处即返回；零第三方依赖约束下自定义重排是必要方案。布尔 flag 判定用的 `IsBoolFlag()` 接口与标准库 `flag.go` 内部定义同签名，类型断言有效。
+
+### 6.21 CLI 默认 standalone 与 `--remote` 开关（2026-11-22）
+
+**决策**：命令行默认使用本地模式（`ModeStandalone`）而不是远端模式；需要连接单独部署的 LO 时显式传全局 `--remote`。
+
+**理由**：CLI 是面向本机的一次性工具，默认自启/自管 LO 免去用户先手工起 headless 实例的步骤；远端连接是部署侧的特殊场景，保留为显式开关以免误连非本机端点。`-e/--endpoint`（及 `LO_ENDPOINT`）只在 `--remote` 下有意义——standalone 运行时通过 `internal/runtime/standalone/endpoint.go:allocPort` 自分配 loopback 端口，`buildRuntime`（`convert.go:408`）在 standalone 分支根本不读取 `Config.Remote`。
+
+**实现**：
+
+- `cmd/lo-convert/main.go`：`globalFlags` 新增 `remote bool`；全局 flag `--remote`；`cliConfig(endpoint, timeout, remote)` 默认返回 `ModeStandalone`（不填 `Remote`），`remote=true` 时返回 `ModeRemote` + `Endpoints` + `transport.NewTCP()`。`run` 将该开关传给 `cmdVersion` 与所有子命令共用的 `cfg` 闭包。
+- `version` / `health` / `filters` 的 usage Notes 与全局 usage 同步说明「默认本地、`-e` 仅 `--remote` 生效」；`cmdVersion` 增加 `remote` 参数，探针在本地/远端两种模式下都是可选的（失败仍 exit 0）。
+- 测试：`TestGlobalFlagShorthandAndPrecedence` 增加 `--remote` 解析用例；`TestCliConfigAndDefaultCtx` 拆成 default standalone 与 explicit remote 两个子测试；`TestVersionRuntimeProbeFailureIsOptional` 覆盖两种模式的不可达端点。`TestGlobalUsage` / `TestVersionUsage` 增加新文案断言。
+
+**对 FR-11 的影响（如实登记）**：PRD `prd-001-fr-ac.md` FR-11 原文「CLI 作为 URP 客户端使用，**不得启动 LibreOffice**」保留为决策时基线；本决策把该约束**收窄为 `--remote` 路径**——默认 standalone 由 SDK 自启本地 LO，与 D14 后 `design.md` 允许的 Standalone 进程管理一致。同步在 FR-11 追加 C.3 实现状态补记，`deployment.md` §1 表格更新。这是产品行为变更（`lo-convert convert ...` 不再要求预先启动 LO），脚本若依赖旧行为需加 `--remote`。
+
+### 6.22 取消薄包装：根包直接消费 platform 哨兵（2026-11-22）
+
+**决策**：保持根包 `errors.go:187` 直接 `errors.Is(err, platform.ErrNotFound)` 的写法，不恢复 `internal/runtime/errors.go` 的 `IsNotFound` 包装；把「不为隐藏 internal 依赖而添加单表达式包装函数」写进 `AGENTS.md` 开发原则 12。
+
+**理由**：被删的 `IsNotFound` 函数体只有一行 `errors.Is(err, platform.ErrNotFound)`，唯一作用是让根包不 import `internal/platform`。这类薄包装增加跳转与维护成本却没有领域含义；直接依赖 `internal/platform` 导出的哨兵值、在使用处用标准库机制分类更清晰，且公共 API 不暴露内部类型。删除包装后错误分类行为完全不变——原函数就是这一行，根包 `errors_test.go` 的 `TestMapRuntimeError` 仍覆盖 `ErrLibreOfficeNotFound`。
+
+**对 C2 的调整**：原约束「根包不直接导入 `internal/worker` / `internal/platform`」收窄为「根包不直接导入 `internal/worker`」；`internal/platform` 的哨兵/纯值允许直接依赖。`docs/architecture.md` C2 条目与本文档 §6.14 Phase 2-10 验收口径已同步。根包实际依赖经 `go list -f '{{join .Imports "\n"}}' .` 核对不含 `internal/worker`。
+
+**影响**：无运行时行为变化；`make check` / `make cover` / `make purego` / `make cross` 全绿，覆盖率 86.6%。后续发现同类「仅为隐藏 internal 依赖而存在」的单表达式包装函数应按原则 12 直接移除，并在同一次改动中同步架构文档与决策记录。
+
+### 6.23 代码审查 LOW 项修复（2026-11-22）
+
+架构审查剩余 4 项 LOW 发现的一并修复：
+
+| 发现 | 修复 |
+| --- | --- |
+| usage 示例缺少 `--remote`（`health.go` / `filters.go` / `version.go`） | 示例改为 `lo-convert --remote -e 127.0.0.1:2002 <cmd>`；照抄示例时 `-e` 不再被静默忽略 |
+| `TestVersionRuntimeProbeFailureIsOptional` 的 standalone 分支在单测中拉起真实 LO | 只保留 `remote=true` 的不可达端点分支；standalone 配置由 `TestCliConfigAndDefaultCtx` 覆盖。测试耗时由约 1.16s 降至 0.14s，单测恢复自包含 |
+| 错误码常量块意图注释被删（`errors.go`） | 恢复 `ErrWrongPassword` 的 M6c / SPEC §4.4 依据与 `ErrInternal` 的兜底口径注释 |
+| `Interaction` 重命名后文案/测试名仍为 `Handler` | `interaction.go` 中指代本类型的注释改为 `Interaction`；`TestHandler*` / `BenchmarkHandler*` 改为 `TestInteraction*` / `BenchmarkInteraction*`；`docs/reports/m6-interaction-report.md` 的基准名同步 |
+
+**未改**：`AbortAllHandler` / `ObserveHandler` / `PasswordAwareHandler` 是真实策略类型名，`XInteractionHandler` 是 UNO 接口名，均不属于重命名残留；私有常量 `maxHandlerQueueLen` 仅为减少改动面保留原名。
+
+**验证**：`make check` / `make cover` / `make purego` / `make cross` 全绿，覆盖率 86.4%（≥85%，较含被删测试分支时的 86.6% 略降）；重命名后的两个 benchmark 实际运行通过。基准名变更后，新旧数据不可直接对比。

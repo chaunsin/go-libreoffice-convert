@@ -144,13 +144,13 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 		policy = c.opts.InteractionHandler
 	}
 
-	var handler *interaction.Handler
+	var handler *interaction.Interaction
 
 	handlerOID := ""
 
 	if policy != nil {
 		if raw := session.RawConn(); raw != nil {
-			handler = interaction.NewHandler(ctx, raw, policy, c.log)
+			handler = interaction.NewInteraction(ctx, raw, policy, c.log)
 
 			handlerOID, err = session.Export(handler)
 			if err != nil {
@@ -303,7 +303,7 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 // §5.1(2)). Only a "fuzzy" load failure — a null reference or a load-stage
 // exception — consults interaction evidence; explicit ctx/connection faults and
 // already-recognized password requests keep their own classification (R2).
-func (c *Converter) classifyLoadFailure(err error, srcPath string, handler *interaction.Handler) error {
+func (c *Converter) classifyLoadFailure(err error, srcPath string, handler *interaction.Interaction) error {
 	if isExplicitLoadFault(err) {
 		return err
 	}

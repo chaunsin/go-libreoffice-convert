@@ -4,9 +4,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +63,7 @@ func TestGlobalFlagShorthandAndPrecedence(t *testing.T) {
 		wantEnd     string
 		wantTimeout time.Duration
 		wantVersion bool
+		wantRemote  bool
 	}{
 		{
 			name:        "shorthand parsing",
@@ -82,6 +85,13 @@ func TestGlobalFlagShorthandAndPrecedence(t *testing.T) {
 			wantEnd:     "host2:2000",
 			wantTimeout: 30 * time.Second,
 			wantVersion: false,
+		},
+		{
+			name:        "remote mode enabled",
+			args:        []string{"--remote", "-e", "10.0.0.1:3000"},
+			wantEnd:     "10.0.0.1:3000",
+			wantTimeout: 90 * time.Second,
+			wantRemote:  true,
 		},
 	}
 
@@ -105,6 +115,10 @@ func TestGlobalFlagShorthandAndPrecedence(t *testing.T) {
 			if flags.showVersion != c.wantVersion {
 				t.Errorf("showVersion = %v, want %v", flags.showVersion, c.wantVersion)
 			}
+
+			if flags.remote != c.wantRemote {
+				t.Errorf("remote = %v, want %v", flags.remote, c.wantRemote)
+			}
 		})
 	}
 }
@@ -117,6 +131,7 @@ func TestGlobalUsage(t *testing.T) {
 	for _, exp := range []string{
 		"Usage:\n  lo-convert [global flags] <command> [command flags]",
 		"-e, --endpoint",
+		"--remote",
 		"-t, --timeout",
 		"-v, --version",
 		"-h, --help",
@@ -149,6 +164,109 @@ func TestDefaultEndpoint(t *testing.T) {
 			t.Errorf("defaultEndpoint() = %q, want 10.0.0.1:2002", got)
 		}
 	})
+}
+
+func TestCommandConfigFailures(t *testing.T) {
+	ctx := context.Background()
+
+	work := t.TempDir()
+
+	src := filepath.Join(work, "in.pdf")
+	if err := os.WriteFile(src, []byte("%PDF-1.7"), 0o600); err != nil {
+		t.Fatalf("write source: %v", err)
+	}
+
+	outDir := filepath.Join(work, "out")
+	if err := os.Mkdir(outDir, 0o700); err != nil {
+		t.Fatalf("mkdir out: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		run  func() int
+		want int
+	}{
+		{
+			name: "convert",
+			run: func() int {
+				return cmdConvert(ctx, []string{"--format", "pdf", src, filepath.Join(outDir, "out.pdf")}, invalidConfig)
+			},
+			want: exitUsage,
+		},
+		{
+			name: "batch",
+			run: func() int {
+				return cmdBatch(ctx, []string{"--format", "pdf", "--outdir", outDir, src}, invalidConfig)
+			},
+			want: exitUsage,
+		},
+		{
+			name: "filters",
+			run:  func() int { return cmdFilters(ctx, nil, invalidConfig) },
+			want: exitUsage,
+		},
+		{
+			name: "health",
+			run:  func() int { return cmdHealth(ctx, nil, invalidConfig) },
+			want: exitUnhealth,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.run(); got != tc.want {
+				t.Fatalf("exit = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestVersionRuntimeProbeFailureIsOptional(t *testing.T) {
+	// An unreachable --remote endpoint must not turn `version` into a
+	// failure: the build identity is still printed and the command exits zero.
+	// The standalone probe is config-only (TestCliConfigAndDefaultCtx) so this
+	// unit test never starts a real LibreOffice process.
+	if got := cmdVersion(context.Background(), nil, "127.0.0.1:1", time.Millisecond, true); got != exitOK {
+		t.Fatalf("exit = %d, want %d", got, exitOK)
+	}
+}
+
+func TestCliConfigAndDefaultCtx(t *testing.T) {
+	t.Run("default standalone", func(t *testing.T) {
+		cfg := cliConfig("127.0.0.1:2002", 5*time.Second, false)
+		if cfg.Mode != loconvert.ModeStandalone {
+			t.Fatalf("cliConfig = %+v, want standalone mode", cfg)
+		}
+
+		if cfg.Timeout.TaskTimeout != 5*time.Second {
+			t.Fatalf("cliConfig = %+v, want 5s timeout", cfg)
+		}
+	})
+
+	t.Run("explicit remote", func(t *testing.T) {
+		cfg := cliConfig("127.0.0.1:2002", 5*time.Second, true)
+		if cfg.Mode != loconvert.ModeRemote || len(cfg.Remote.Endpoints) != 1 {
+			t.Fatalf("cliConfig = %+v", cfg)
+		}
+
+		if cfg.Remote.Endpoints[0].Address != "127.0.0.1:2002" || cfg.Timeout.TaskTimeout != 5*time.Second {
+			t.Fatalf("cliConfig = %+v", cfg)
+		}
+	})
+
+	ctx, cancel := defaultCtx(context.Background())
+	defer cancel()
+
+	deadline, ok := ctx.Deadline()
+	if !ok || time.Until(deadline) <= 0 {
+		t.Fatalf("defaultCtx deadline = %v, ok = %v", deadline, ok)
+	}
+}
+
+// invalidConfig is a config function that fails in loconvert.New before any
+// runtime is started, letting the command error paths run without LibreOffice.
+func invalidConfig() []loconvert.Option {
+	return []loconvert.Option{loconvert.WithConfig(loconvert.Config{Mode: loconvert.Mode(99)})}
 }
 
 func captureStderr(t *testing.T, fn func()) string {

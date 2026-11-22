@@ -4,7 +4,10 @@
 package loconvert
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
@@ -20,6 +23,13 @@ const (
 	// ModeRemote connects to separately deployed LibreOffice through a tunnel.
 	ModeRemote
 )
+
+// Limits are the security caps (FR-12 / AC-018), a pure-value view of the
+// engine limits. MaxInputSize treats 0 as unlimited. MaxOutputSize keeps the
+// engine's conservative 512MiB default when the Config is built without
+// WithLimits; WithLimits(..., 0, ...) disables the cap explicitly. AllowedDirs
+// is an optional path whitelist applied to path-based inputs and destinations.
+type Limits = engine.Limits
 
 // Config is the full Converter configuration (design.md §8.3). Build it with
 // WithConfig or set fields directly; New validates the result. Zero values in
@@ -44,6 +54,90 @@ type Config struct {
 	// mean "disable the cap" there while a zero-value Config keeps the safe
 	// engine default.
 	limitsSet bool
+}
+
+func (c *Config) validate() error {
+	switch c.Mode {
+	case ModeStandalone, ModeRemote:
+	default:
+		return newError(ErrInvalidConfig, "config", "", fmt.Errorf("unknown mode %d", c.Mode))
+	}
+
+	if c.Standalone.WorkerCount < 0 || c.Pool.MaxWorkers < 0 || c.Pool.QueueSize < 0 ||
+		c.Pool.MaxTasksPerWorker < 0 || c.Pool.MaxWorkerLifetime < 0 || c.Timeout.TaskTimeout < 0 {
+		return newError(ErrInvalidConfig, "config", "", errors.New("worker counts, queue size, recycling thresholds and timeouts must be >= 0"))
+	}
+
+	if err := c.validateTuning(); err != nil {
+		return newError(ErrInvalidConfig, "config", "", err)
+	}
+	return nil
+}
+
+// validateTuning checks the limits, streaming, health and reconnect fields
+// with the same rules the engine applies, so illegal values fail New with
+// INVALID_CONFIG instead of a misclassified connect error.
+func (c *Config) validateTuning() error {
+	if c.Limits.MaxInputSize < 0 || c.Limits.MaxOutputSize < 0 {
+		return errors.New("size limits must be >= 0")
+	}
+
+	for _, dir := range c.Limits.AllowedDirs {
+		if strings.TrimSpace(dir) == "" {
+			return errors.New("allowed directories must not be empty")
+		}
+	}
+
+	s := c.Stream
+	if s.BufferSize < 0 || s.SpillThreshold < 0 || s.MaxTempFileSize < 0 || s.TempFileQuota < 0 || s.Prefetch < 0 {
+		return errors.New("stream settings must be >= 0")
+	}
+
+	buffer := s.BufferSize
+	if buffer == 0 {
+		buffer = engine.DefaultStreamBufferSize
+	}
+
+	if buffer > engine.DefaultMaxBufferSize {
+		return fmt.Errorf("stream buffer size must be <= %d bytes", engine.DefaultMaxBufferSize)
+	}
+
+	if s.SpillThreshold > 0 && s.SpillThreshold < int64(buffer) {
+		return errors.New("spill threshold must be >= stream buffer size")
+	}
+
+	if s.Prefetch < 0 {
+		return errors.New("stream prefetch must be >= 0")
+	}
+
+	if c.Health.Interval < 0 || c.Health.Timeout < 0 || c.Health.Failures < 0 {
+		return errors.New("health check tuning must be >= 0")
+	}
+
+	p := c.Reconnect
+	if p != (ReconnectPolicy{}) {
+		if p.MaxAttempts < 1 {
+			return errors.New("reconnect attempts must be >= 1")
+		}
+
+		if p.InitialInterval <= 0 {
+			return errors.New("reconnect initial interval must be positive")
+		}
+
+		if p.BackoffFactor < 1 {
+			return errors.New("reconnect backoff factor must be >= 1")
+		}
+
+		if p.MaxInterval < p.InitialInterval {
+			return errors.New("reconnect max interval must be >= initial interval")
+		}
+
+		if p.TotalWindow <= 0 {
+			return errors.New("reconnect total window must be positive")
+		}
+	}
+
+	return nil
 }
 
 // StandaloneConfig configures the local-process runtime (design.md §8.4).
@@ -97,13 +191,6 @@ type PoolConfig struct {
 type TimeoutConfig struct {
 	TaskTimeout time.Duration
 }
-
-// Limits are the security caps (FR-12 / AC-018), a pure-value view of the
-// engine limits. MaxInputSize treats 0 as unlimited. MaxOutputSize keeps the
-// engine's conservative 512MiB default when the Config is built without
-// WithLimits; WithLimits(..., 0, ...) disables the cap explicitly. AllowedDirs
-// is an optional path whitelist applied to path-based inputs and destinations.
-type Limits = engine.Limits
 
 // StreamConfig tunes byte-stream staging and backpressure (FR-19 / FR-20).
 // Every zero field keeps the engine default: BufferSize 64KiB, SpillThreshold

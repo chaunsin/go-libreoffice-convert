@@ -14,7 +14,7 @@ import (
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 )
 
-// Caller is the narrow urp surface the handler needs: issue the reverse
+// Caller is the narrow urp surface the interaction needs: issue the reverse
 // getRequest/getContinuations/select calls and write the deferred reply.
 // *urp.Conn satisfies it; tests substitute a scripted caller. Keeping this
 // interface local avoids interaction importing concrete connection state.
@@ -23,14 +23,14 @@ type Caller interface {
 	SendReplyAsync(tid string, m *urp.Method, ret any, exception bool) error
 }
 
-// Handler implements urp.ExportedObject for XInteractionHandler. One Handler
+// Interaction implements urp.ExportedObject for XInteractionHandler. One Interaction
 // belongs to one conversion task and one OID; it is created per task and
 // Unexported when the task ends (SPEC §5.3 / US-008).
 //
 // R1: Handle runs on urp's dispatcher goroutine and never calls Call. It only
 // enqueues the decoded request; a dedicated worker goroutine performs the
 // reverse calls and writes the reply asynchronously.
-type Handler struct {
+type Interaction struct {
 	ctx     context.Context //nolint:containedctx // bound to the owning task so reverse calls honor its deadline
 	caller  Caller
 	policy  Policy
@@ -45,17 +45,17 @@ type Handler struct {
 	dropped   atomic.Uint64
 }
 
-// maxHandlerQueueLen bounds the handler's dedicated-goroutine queue. It is
+// maxHandlerQueueLen bounds the interaction's dedicated-goroutine queue. It is
 // separate from urp's outbound write queue (1024) and inbound queue (64); a
 // single load raises only a handful of interactions (SPEC §8.2).
 const maxHandlerQueueLen = 64
 
-// NewHandler builds a handler over conn with the given policy. policy nil means
-// AbortAllHandler (v1.0 default). The handler starts its worker lazily on the
+// NewInteraction builds an Interaction over conn with the given policy. policy nil means
+// AbortAllHandler (v1.0 default). The interaction starts its worker lazily on the
 // first callback so a load with no interaction raises no goroutine. ctx is the
 // owning task's context: reverse calls and policy execution are bounded by it
 // and by callbackTimeout (SPEC §4.2 / §5.4 R5).
-func NewHandler(ctx context.Context, c Caller, policy Policy, log *slog.Logger) *Handler {
+func NewInteraction(ctx context.Context, c Caller, policy Policy, log *slog.Logger) *Interaction {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -63,7 +63,7 @@ func NewHandler(ctx context.Context, c Caller, policy Policy, log *slog.Logger) 
 	if policy == nil {
 		policy = AbortAllHandler{}
 	}
-	return &Handler{
+	return &Interaction{
 		ctx:     ctx,
 		caller:  c,
 		policy:  policy,
@@ -75,9 +75,9 @@ func NewHandler(ctx context.Context, c Caller, policy Policy, log *slog.Logger) 
 
 // Handle implements urp.ExportedObject. It only enqueues; the reply is written
 // later by the worker via SendReplyAsync. Returning nil means "no inline reply".
-// A closed handler, an unknown method, or a full queue gets an immediate void
+// A closed interaction, an unknown method, or a full queue gets an immediate void
 // reply so the peer's MUSTREPLY never hangs (SPEC §5.4).
-func (h *Handler) Handle(call *urp.IncomingCall) (*urp.Reply, error) {
+func (h *Interaction) Handle(call *urp.IncomingCall) (*urp.Reply, error) {
 	if call.Method != uno.Handle {
 		h.replyVoid(call)
 		return nil, nil //nolint:nilnil // a nil reply signals a deferred SendReplyAsync, not an error
@@ -86,7 +86,7 @@ func (h *Handler) Handle(call *urp.IncomingCall) (*urp.Reply, error) {
 	select {
 	case <-h.done:
 		h.replyVoid(call)
-		return nil, nil //nolint:nilnil // closed handlers reply immediately
+		return nil, nil //nolint:nilnil // closed interactions reply immediately
 	default:
 	}
 
@@ -112,14 +112,14 @@ func (h *Handler) Handle(call *urp.IncomingCall) (*urp.Reply, error) {
 	return nil, nil //nolint:nilnil // a nil reply signals a deferred SendReplyAsync, not an error
 }
 
-// Dropped reports how many callbacks were dropped because the handler queue
+// Dropped reports how many callbacks were dropped because the interaction queue
 // was full. It is monotonic and safe to call concurrently.
-func (h *Handler) Dropped() uint64 { return h.dropped.Load() }
+func (h *Interaction) Dropped() uint64 { return h.dropped.Load() }
 
-// SupportsInterface implements urp.InterfaceExporter: the handler only exposes
+// SupportsInterface implements urp.InterfaceExporter: the interaction only exposes
 // XInterface and XInteractionHandler. Answering void for anything else stops LO
 // from invoking methods this object cannot decode (SPEC §5.2 queryInterface).
-func (h *Handler) SupportsInterface(iface *urp.Type) bool {
+func (h *Interaction) SupportsInterface(iface *urp.Type) bool {
 	if iface == nil {
 		return true
 	}
@@ -128,13 +128,13 @@ func (h *Handler) SupportsInterface(iface *urp.Type) bool {
 
 // replyVoid writes a degraded (void) reply and surfaces write failures instead
 // of silently dropping a MUSTREPLY answer.
-func (h *Handler) replyVoid(call *urp.IncomingCall) { //nolint:funcorder // grouped with the R1 reply helpers used throughout this file
+func (h *Interaction) replyVoid(call *urp.IncomingCall) { //nolint:funcorder // grouped with the R1 reply helpers used throughout this file
 	if err := h.caller.SendReplyAsync(call.TID, call.Method, nil, false); err != nil {
 		h.logWarn(err)
 	}
 }
 
-func (h *Handler) logWarn(err error) { //nolint:funcorder // grouped with replyVoid; called from Handle/drain/process
+func (h *Interaction) logWarn(err error) { //nolint:funcorder // grouped with replyVoid; called from Handle/drain/process
 	if h.log != nil {
 		h.log.WarnContext(h.ctx, "interaction: deferred reply failed", "error", err)
 	}
@@ -142,7 +142,7 @@ func (h *Handler) logWarn(err error) { //nolint:funcorder // grouped with replyV
 
 // drain processes queued callbacks one at a time. It is the only place that
 // issues reverse Call, keeping the urp dispatcher free (R1).
-func (h *Handler) drain() { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
+func (h *Interaction) drain() { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
 	for {
 		h.mu.Lock()
 		if len(h.queue) == 0 {
@@ -186,16 +186,16 @@ func (h *Handler) drain() { //nolint:funcorder // M6 helpers are grouped by prot
 
 // Close stops the worker. Pending callbacks receive void replies from drain,
 // so a cancellation never leaves a peer waiting on a MUSTREPLY (SPEC §5.4).
-func (h *Handler) Close() {
+func (h *Interaction) Close() {
 	h.closeOnce.Do(func() { close(h.done) })
 }
 
 // Evidence returns the current three-state evidence and its source type.
-func (h *Handler) Evidence() (Evidence, string) { return h.tracker.get() }
+func (h *Interaction) Evidence() (Evidence, string) { return h.tracker.get() }
 
 // process translates one handle() call, runs the policy and selects a
 // continuation. Every failure degrades to a void reply so LO never hangs.
-func (h *Handler) process(call *urp.IncomingCall) {
+func (h *Interaction) process(call *urp.IncomingCall) {
 	ctx, cancel := context.WithTimeout(h.ctx, callbackTimeout)
 	defer cancel()
 
@@ -230,7 +230,7 @@ func argInterface(call *urp.IncomingCall, i int) (urp.Interface, bool) {
 // translate turns the remote XInteractionRequest into a structured Event. Any
 // decoding failure yields an event with just the interface type (degradation,
 // never panic — AC-033).
-func (h *Handler) translate(ctx context.Context, ref urp.Interface) Event {
+func (h *Interaction) translate(ctx context.Context, ref urp.Interface) Event {
 	ev := Event{}
 	if ref.Type != nil {
 		ev.Type = ref.Type.Name
@@ -328,7 +328,7 @@ func continuationNames(v any) []string {
 // reports every continuation as XInteractionContinuation, so we identify a
 // password continuation by querying for XInteractionPassword; otherwise the
 // first continuation is used as a generic Abort/Approve on the policy's behalf.
-func (h *Handler) selectContinuation(ctx context.Context, req urp.Interface, resp Response) {
+func (h *Interaction) selectContinuation(ctx context.Context, req urp.Interface, resp Response) {
 	conts, _, err := h.caller.Call(ctx, req.OID, req.Type, uno.GetContinuations, nil)
 	if err != nil {
 		return
@@ -405,7 +405,7 @@ func (h *Handler) selectContinuation(ctx context.Context, req urp.Interface, res
 // exception: the call itself succeeds. Sending setPassword to an Abort
 // continuation makes binaryurp reject the unknown method and tear down the
 // bridge (measured on 26.8.3.1), so the returned value must be a real interface.
-func (h *Handler) queryIface(ctx context.Context, ref urp.Interface, iface *urp.Type) (*urp.Type, bool) {
+func (h *Interaction) queryIface(ctx context.Context, ref urp.Interface, iface *urp.Type) (*urp.Type, bool) {
 	ret, _, err := h.caller.Call(ctx, ref.OID, ref.Type, urp.MethodQueryInterface, []any{iface})
 	if err != nil {
 		return nil, false
@@ -432,6 +432,6 @@ var setPasswordMethod = &urp.Method{
 }
 
 // callbackTimeout bounds each callback's reverse calls so a stalled LO cannot
-// hold the handler worker forever. It participates in the engine's L2/L3 task
+// hold the interaction worker forever. It participates in the engine's L2/L3 task
 // deadline via the caller ctx where available (SPEC R5 / A9).
 const callbackTimeout = 30 * time.Second

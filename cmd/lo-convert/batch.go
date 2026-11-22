@@ -103,10 +103,11 @@ func newBatchFlagSet(flags *batchFlags) *flag.FlagSet {
 // whole pipeline is unavailable.
 //
 //nolint:nonamedreturns // the deferred log write can upgrade the exit code.
-func cmdBatch(args []string, cfg func() []loconvert.Option, parent context.Context) (code int) {
-	var flags batchFlags
-
-	fs := newBatchFlagSet(&flags)
+func cmdBatch(parent context.Context, args []string, cfg func() []loconvert.Option) (code int) {
+	var (
+		flags batchFlags
+		fs    = newBatchFlagSet(&flags)
+	)
 
 	reordered, argErr := reorderArgs(fs, args)
 	if argErr != nil {

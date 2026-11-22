@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -150,14 +149,16 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []*Request) ([]*R
 		return nil, newError(ErrClosed, "batch", "", engine.ErrClosed)
 	}
 
-	results := make([]*Result, len(requests))
-	valid := make([]int, 0, len(requests))
-	creqs := make([]engine.Request, 0, len(requests))
+	var (
+		results = make([]*Result, len(requests))
+		valid   = make([]int, 0, len(requests))
+		creqs   = make([]engine.Request, 0, len(requests))
+	)
 
 	for i, req := range requests {
 		creq, err := toConverterRequest(req)
 		if err != nil {
-			results[i] = &Result{InputPath: inputPathOf(req), Err: err, Status: TaskFailed}
+			results[i] = &Result{InputPath: req.inputPathOf(), Err: err, Status: TaskFailed}
 
 			continue
 		}
@@ -201,9 +202,11 @@ func (c *Converter) ConvertStream(ctx context.Context, in <-chan *Request) <-cha
 		return out
 	}
 
-	out := make(chan *Result)
-	creqs := make(chan engine.Request)
-	slots := &streamSlots{}
+	var (
+		out   = make(chan *Result)
+		creqs = make(chan engine.Request)
+		slots = &streamSlots{}
+	)
 
 	go func() {
 		defer close(creqs)
@@ -262,41 +265,6 @@ func (c *Converter) ConvertStream(ctx context.Context, in <-chan *Request) <-cha
 	}()
 
 	return out
-}
-
-// streamSlot records one input request and its root validation error so the
-// stream consumer can restore the original error on the matching result.
-type streamSlot struct {
-	req *Request
-	err error
-}
-
-// streamSlots is the FIFO of input slots. The producer pushes before
-// forwarding the request, so the consumer's pop (after the engine result
-// arrives) always sees the matching slot.
-type streamSlots struct {
-	mu    sync.Mutex
-	slots []streamSlot
-}
-
-func (q *streamSlots) push(s streamSlot) {
-	q.mu.Lock()
-	q.slots = append(q.slots, s)
-	q.mu.Unlock()
-}
-
-func (q *streamSlots) pop() streamSlot {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	if len(q.slots) == 0 {
-		return streamSlot{}
-	}
-
-	s := q.slots[0]
-	q.slots = q.slots[1:]
-
-	return s
 }
 
 // ConvertIter is the iter.Seq2 form of ConvertStream: it yields (Result, error)
@@ -437,98 +405,6 @@ func (c *Converter) mapResult(req *Request, cres engine.Result) *Result {
 	return res
 }
 
-func inputPathOf(req *Request) string {
-	if req == nil {
-		return ""
-	}
-
-	return req.InputPath
-}
-
-func (c *Config) validate() error {
-	switch c.Mode {
-	case ModeStandalone, ModeRemote:
-	default:
-		return newError(ErrInvalidConfig, "config", "", fmt.Errorf("unknown mode %d", c.Mode))
-	}
-
-	if c.Standalone.WorkerCount < 0 || c.Pool.MaxWorkers < 0 || c.Pool.QueueSize < 0 ||
-		c.Pool.MaxTasksPerWorker < 0 || c.Pool.MaxWorkerLifetime < 0 || c.Timeout.TaskTimeout < 0 {
-		return newError(ErrInvalidConfig, "config", "", errors.New("worker counts, queue size, recycling thresholds and timeouts must be >= 0"))
-	}
-
-	if err := c.validateTuning(); err != nil {
-		return newError(ErrInvalidConfig, "config", "", err)
-	}
-	return nil
-}
-
-// validateTuning checks the limits, streaming, health and reconnect fields
-// with the same rules the engine applies, so illegal values fail New with
-// INVALID_CONFIG instead of a misclassified connect error.
-func (c *Config) validateTuning() error {
-	if c.Limits.MaxInputSize < 0 || c.Limits.MaxOutputSize < 0 {
-		return errors.New("size limits must be >= 0")
-	}
-
-	for _, dir := range c.Limits.AllowedDirs {
-		if strings.TrimSpace(dir) == "" {
-			return errors.New("allowed directories must not be empty")
-		}
-	}
-
-	s := c.Stream
-	if s.BufferSize < 0 || s.SpillThreshold < 0 || s.MaxTempFileSize < 0 || s.TempFileQuota < 0 || s.Prefetch < 0 {
-		return errors.New("stream settings must be >= 0")
-	}
-
-	buffer := s.BufferSize
-	if buffer == 0 {
-		buffer = engine.DefaultStreamBufferSize
-	}
-
-	if buffer > engine.DefaultMaxBufferSize {
-		return fmt.Errorf("stream buffer size must be <= %d bytes", engine.DefaultMaxBufferSize)
-	}
-
-	if s.SpillThreshold > 0 && s.SpillThreshold < int64(buffer) {
-		return errors.New("spill threshold must be >= stream buffer size")
-	}
-
-	if s.Prefetch < 0 {
-		return errors.New("stream prefetch must be >= 0")
-	}
-
-	if c.Health.Interval < 0 || c.Health.Timeout < 0 || c.Health.Failures < 0 {
-		return errors.New("health check tuning must be >= 0")
-	}
-
-	p := c.Reconnect
-	if p != (ReconnectPolicy{}) {
-		if p.MaxAttempts < 1 {
-			return errors.New("reconnect attempts must be >= 1")
-		}
-
-		if p.InitialInterval <= 0 {
-			return errors.New("reconnect initial interval must be positive")
-		}
-
-		if p.BackoffFactor < 1 {
-			return errors.New("reconnect backoff factor must be >= 1")
-		}
-
-		if p.MaxInterval < p.InitialInterval {
-			return errors.New("reconnect max interval must be >= initial interval")
-		}
-
-		if p.TotalWindow <= 0 {
-			return errors.New("reconnect total window must be positive")
-		}
-	}
-
-	return nil
-}
-
 func buildRuntime(cfg *Config) (runtime.Runtime, error) {
 	switch cfg.Mode {
 	case ModeStandalone:
@@ -644,4 +520,39 @@ func buildEngine(ctx context.Context, cfg *Config, rt runtime.Runtime) (*engine.
 	}
 
 	return engine.NewWithContext(ctx, opts...)
+}
+
+// streamSlot records one input request and its root validation error so the
+// stream consumer can restore the original error on the matching result.
+type streamSlot struct {
+	req *Request
+	err error
+}
+
+// streamSlots is the FIFO of input slots. The producer pushes before
+// forwarding the request, so the consumer's pop (after the engine result
+// arrives) always sees the matching slot.
+type streamSlots struct {
+	mu    sync.Mutex
+	slots []streamSlot
+}
+
+func (q *streamSlots) push(s streamSlot) {
+	q.mu.Lock()
+	q.slots = append(q.slots, s)
+	q.mu.Unlock()
+}
+
+func (q *streamSlots) pop() streamSlot {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if len(q.slots) == 0 {
+		return streamSlot{}
+	}
+
+	s := q.slots[0]
+	q.slots = q.slots[1:]
+
+	return s
 }

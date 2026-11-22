@@ -143,12 +143,10 @@ func TestIntegrationCorruptLegacyDocIsIO(t *testing.T) {
 		t.Fatal("truncated legacy .doc must not be probed as encrypted")
 	}
 
-	c := newConverterForTest(t)
-
 	convCtx, cancel := convertCtx()
 	defer cancel()
 
-	res, err := c.Convert(convCtx, encryptedRequest(path, filepath.Join(dir, "out.pdf"), ""))
+	res, err := newConverterForTest(t).Convert(convCtx, encryptedRequest(path, filepath.Join(dir, "out.pdf"), ""))
 	if err == nil && res.Err == nil {
 		t.Fatal("truncated .doc unexpectedly converted")
 	}

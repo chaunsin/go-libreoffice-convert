@@ -302,10 +302,10 @@ func (c *scriptedCaller) SendReplyAsync(tid string, m *urp.Method, _ any, _ bool
 	return nil
 }
 
-func TestHandlerDeferredReplyAndEvidence(t *testing.T) {
+func TestInteractionDeferredReplyAndEvidence(t *testing.T) {
 	sc := &scriptedCaller{replies: make(chan replyCall, 4)}
 
-	h := NewHandler(context.Background(), sc, PasswordAwareHandler{Password: "secret"}, nil)
+	h := NewInteraction(context.Background(), sc, PasswordAwareHandler{Password: "secret"}, nil)
 	defer h.Close()
 
 	call := &urp.IncomingCall{
@@ -346,7 +346,7 @@ func TestQueryInterfaceVoidAnySkipsSetPassword(t *testing.T) {
 		queryResult: urp.Any{Type: urp.TypeVoid, Value: nil},
 	}
 
-	h := NewHandler(context.Background(), sc, PasswordAwareHandler{Password: "secret"}, nil)
+	h := NewInteraction(context.Background(), sc, PasswordAwareHandler{Password: "secret"}, nil)
 	defer h.Close()
 
 	call := &urp.IncomingCall{
@@ -423,11 +423,11 @@ func testHandleCall(tid string) *urp.IncomingCall { //nolint:funcorder // shared
 	}
 }
 
-// TestHandlerClosedRepliesVoid guards the Unexport-then-Close lifecycle: a
+// TestInteractionClosedRepliesVoid guards the Unexport-then-Close lifecycle: a
 // callback that reaches a closed handler still gets a reply (SPEC §5.4).
-func TestHandlerClosedRepliesVoid(t *testing.T) {
+func TestInteractionClosedRepliesVoid(t *testing.T) {
 	sc := &scriptedCaller{replies: make(chan replyCall, 4)}
-	h := NewHandler(context.Background(), sc, AbortAllHandler{}, nil)
+	h := NewInteraction(context.Background(), sc, AbortAllHandler{}, nil)
 	h.Close()
 
 	if _, err := h.Handle(testHandleCall("after-close")); err != nil {
@@ -444,16 +444,16 @@ func TestHandlerClosedRepliesVoid(t *testing.T) {
 	}
 }
 
-// TestHandlerHonorsRetryChoice verifies a public InteractionRetry answer is
+// TestInteractionHonorsRetryChoice verifies a public InteractionRetry answer is
 // translated into a queryInterface for XInteractionRetry and a select on it,
 // rather than silently aborting via the first continuation.
-func TestHandlerHonorsRetryChoice(t *testing.T) {
+func TestInteractionHonorsRetryChoice(t *testing.T) {
 	sc := &scriptedCaller{
 		replies:     make(chan replyCall, 4),
 		queryResult: urp.Any{Type: uno.XInteractionRetry, Value: urp.Interface{OID: "c1"}},
 	}
 
-	h := NewHandler(context.Background(), sc, PolicyFunc(func(context.Context, Event) Response {
+	h := NewInteraction(context.Background(), sc, PolicyFunc(func(context.Context, Event) Response {
 		return Response{Choice: ChoiceRetry}
 	}), nil)
 	defer h.Close()
@@ -477,8 +477,8 @@ func TestHandlerHonorsRetryChoice(t *testing.T) {
 	}
 }
 
-func TestHandlerSupportsInterface(t *testing.T) {
-	h := NewHandler(context.Background(), &scriptedCaller{replies: make(chan replyCall, 1)}, nil, nil)
+func TestInteractionSupportsInterface(t *testing.T) {
+	h := NewInteraction(context.Background(), &scriptedCaller{replies: make(chan replyCall, 1)}, nil, nil)
 	defer h.Close()
 
 	for _, iface := range []*urp.Type{uno.XInterface, uno.XInteractionHandler, nil} {
@@ -515,14 +515,14 @@ func (c *blockingCaller) SendReplyAsync(tid string, m *urp.Method, _ any, _ bool
 	return nil
 }
 
-func TestHandlerQueueBounded(t *testing.T) {
+func TestInteractionQueueBounded(t *testing.T) {
 	bc := &blockingCaller{
 		entered: make(chan struct{}, 1),
 		release: make(chan struct{}),
 		replies: make(chan replyCall, maxHandlerQueueLen+8),
 	}
 
-	h := NewHandler(context.Background(), bc, AbortAllHandler{}, nil)
+	h := NewInteraction(context.Background(), bc, AbortAllHandler{}, nil)
 	defer func() {
 		close(bc.release)
 		h.Close()
@@ -557,19 +557,19 @@ func TestHandlerQueueBounded(t *testing.T) {
 	}
 }
 
-// TestHandlerNoStrandedCallback guards the drain/Handle hand-off: a callback
+// TestInteractionNoStrandedCallback guards the drain/Handle hand-off: a callback
 // enqueued just as the previous drain is exiting must still be processed. In a
 // broken implementation, running was cleared in a deferred call *after* the
 // empty-queue Unlock, so a concurrent Handle could enqueue while running was
 // still true, skip starting a new drain, and leave the call with no reply.
 // Repeated iterations exercise the narrow scheduling window without a hook in
 // production code.
-func TestHandlerNoStrandedCallback(t *testing.T) {
+func TestInteractionNoStrandedCallback(t *testing.T) {
 	const iterations = 1000
 
 	for iter := range iterations {
 		sc := &scriptedCaller{replies: make(chan replyCall, 4)}
-		h := NewHandler(context.Background(), sc, AbortAllHandler{}, nil)
+		h := NewInteraction(context.Background(), sc, AbortAllHandler{}, nil)
 
 		// The first callback starts the drain worker.
 		if _, err := h.Handle(testHandleCall("first")); err != nil {
