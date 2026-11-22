@@ -62,6 +62,7 @@ func TestVersionUsage(t *testing.T) {
 		"Print version and runtime info.",
 		"Global flags such as -e/--endpoint must precede the subcommand",
 		"-e/--endpoint only applies together with --remote",
+		"-t/--timeout also bounds the optional runtime probe (capped at 3s)",
 	} {
 		if !strings.Contains(out, exp) {
 			t.Errorf("versionUsage output missing %q, got:\n%s", exp, out)

@@ -185,7 +185,8 @@ func codeOf(op string, err error) (Code, error) {
 		return CodeConnection, ErrConnection
 	// A null load result with confirmed encryption evidence is the headless
 	// form of the password prompt; without evidence the office refused
-	// unrecognizable content, which is an IO failure (see sniff.go).
+	// unrecognizable content, which is an IO failure (see interaction.ProbeEncrypted
+	// in internal/interaction/probe.go).
 	// This stays BEFORE the bare ErrLoadAborted rule so a load carrying evidence
 	// still classifies as encrypted (AC-038 / SPEC §5.1(3)).
 	case errors.Is(err, errEncryptedEvidence):

@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -73,10 +74,8 @@ func (c *Converter) validateOutput(path, format string) (int64, bool, error) {
 		return 0, false, fmt.Errorf("%w: reading %d signature bytes: %v", ErrOutputInvalid, len(magic), err)
 	}
 
-	for i, b := range magic {
-		if head[i] != b {
-			return 0, false, fmt.Errorf("%w: output does not start with the %q signature", ErrOutputInvalid, format)
-		}
+	if !bytes.Equal(head, magic) {
+		return 0, false, fmt.Errorf("%w: output does not start with the %q signature", ErrOutputInvalid, format)
 	}
 	return info.Size(), true, nil
 }
@@ -95,11 +94,7 @@ const exportWatchMaxInterval = time.Second
 // nextExportWatchInterval doubles the poll interval up to the cap. Keeping it a
 // pure helper makes the backoff schedule testable without wall-clock waits.
 func nextExportWatchInterval(current time.Duration) time.Duration {
-	next := 2 * current
-	if next > exportWatchMaxInterval {
-		return exportWatchMaxInterval
-	}
-	return next
+	return min(2*current, exportWatchMaxInterval)
 }
 
 // exportWatchResult is the watchdog outcome. err is non-nil when the watchdog

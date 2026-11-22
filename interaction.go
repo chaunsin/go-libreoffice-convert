@@ -5,6 +5,7 @@ package loconvert
 
 import (
 	"context"
+	"slices"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/interaction"
 )
@@ -60,7 +61,7 @@ func (f InteractionHandlerFunc) Handle(ctx context.Context, ev InteractionEvent)
 	return f(ctx, ev)
 }
 
-// handlerAdapter bridges the public Handler to the internal interaction.Policy.
+// handlerAdapter bridges the public InteractionHandler to the internal interaction.Policy.
 type handlerAdapter struct{ h InteractionHandler }
 
 func (a handlerAdapter) Handle(ctx context.Context, ev interaction.Event) interaction.Response {
@@ -69,13 +70,6 @@ func (a handlerAdapter) Handle(ctx context.Context, ev interaction.Event) intera
 		Choice:   interaction.Choice(out.Choice),
 		Password: out.Password,
 	}
-}
-
-func toInternalPolicy(h InteractionHandler) interaction.Policy { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
-	if h == nil {
-		return nil
-	}
-	return handlerAdapter{h: h}
 }
 
 // Built-in policies exported for SDK and CLI use. Each wraps an internal policy
@@ -131,7 +125,7 @@ func toInternalEvent(ev InteractionEvent) interaction.Event {
 		Type:          ev.Type,
 		Document:      ev.Document,
 		Mode:          ev.Mode,
-		Continuations: append([]string(nil), ev.Continuations...),
+		Continuations: slices.Clone(ev.Continuations),
 	}
 }
 
@@ -141,10 +135,19 @@ func toPublicEvent(ev interaction.Event) InteractionEvent {
 		Type:          ev.Type,
 		Document:      ev.Document,
 		Mode:          ev.Mode,
-		Continuations: append([]string(nil), ev.Continuations...),
+		Continuations: slices.Clone(ev.Continuations),
 	}
 }
 
 func fromInternalResponse(r interaction.Response) InteractionResponse {
 	return InteractionResponse{Choice: InteractionChoice(r.Choice), Password: r.Password}
+}
+
+// toInternalPolicy adapts a public InteractionHandler to the internal policy
+// interface. A nil handler maps to a nil policy so the engine keeps its default.
+func toInternalPolicy(h InteractionHandler) interaction.Policy {
+	if h == nil {
+		return nil
+	}
+	return handlerAdapter{h: h}
 }

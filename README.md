@@ -103,8 +103,8 @@ func main() {
       Quality: loconvert.Ptr(int32(90)),
   }.FilterData()
   ```
-- **结构化错误分类**：错误统一封装为 `*loconvert.Error`，保留完整的底层调用因果链，支持使用 `errors.Is` 按类型匹配（如 `loconvert.ErrDocumentLoad`、`loconvert.ErrUnsupportedFormat`）。
-- **批量与流式处理**：提供 `ConvertBatch`（并行批量转换）、`ConvertStream`（`io.Reader`/`io.Writer` 流式读写）与 `ConvertIter`（按需迭代通道）。
+- **结构化错误分类**：错误统一封装为 `*loconvert.Error`，保留完整的底层调用因果链。按公开错误码匹配用 `errors.Is(err, &loconvert.Error{Code: loconvert.ErrDocumentLoad})`（`ErrorCode` 是字符串类型，须包装成 `*Error` 才能用于 `errors.Is`）。
+- **批量与流式处理**：提供 `ConvertBatch`（并行批量转换）、`ConvertStream`（`<-chan *Request` → `<-chan *Result` 的流式管道，逐项流控）与 `ConvertIter`（按需迭代）；字节流通过 `Request.SourceReader` / `Request.DestinationWriter` 字段传入。
 
 > **完整代码示例**：[examples/](examples/README.md) 提供了 14 个可直接运行的场景代码（包含流式管道、批量多密码、能力探测、监控指标与 Worker 调优等）：
 > ```sh

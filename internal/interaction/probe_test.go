@@ -1,7 +1,7 @@
 // Copyright (c) 2026 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
-package engine
+package interaction
 
 import (
 	"archive/zip"
@@ -13,22 +13,23 @@ import (
 	"testing"
 )
 
+// encryptedManifest is an ODF manifest declaring an encryption-data element.
 const encryptedManifest = `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">` +
 	`<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml">` +
 	`<manifest:encryption-data manifest:checksum-type="SHA1" manifest:checksum="x"/>` +
 	`</manifest:file-entry></manifest:manifest>`
 
-func TestSniffEncryptedEvidence(t *testing.T) {
+func TestProbeEncryptedContainerEvidence(t *testing.T) {
 	t.Run("bare ole magic is not evidence", func(t *testing.T) {
 		// M6c: the 8-byte CFB magic alone is no longer encryption evidence —
 		// a corrupt legacy .doc shares it. The probe needs EncryptionInfo or
-		// EncryptedPackage directory entries (see interaction.TestProbeEncryptedCFB).
+		// EncryptedPackage directory entries (see TestProbeEncryptedCFB).
 		path := filepath.Join(t.TempDir(), "legacy.doc")
 		if err := os.WriteFile(path, oleCompoundFileMagic[:], 0o600); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
 
-		if sniffEncryptedEvidence(path) {
+		if ProbeEncrypted(path) {
 			t.Fatal("bare OLE magic falsely reported as encryption evidence")
 		}
 	})
@@ -40,7 +41,7 @@ func TestSniffEncryptedEvidence(t *testing.T) {
 			"content.xml":           "<office:document-content/>",
 		})
 
-		if !sniffEncryptedEvidence(path) {
+		if !ProbeEncrypted(path) {
 			t.Fatal("encrypted ODF manifest not detected")
 		}
 	})
@@ -50,7 +51,7 @@ func TestSniffEncryptedEvidence(t *testing.T) {
 			"META-INF/manifest.xml": `<manifest:manifest/>`,
 		})
 
-		if sniffEncryptedEvidence(path) {
+		if ProbeEncrypted(path) {
 			t.Fatal("plain ODF manifest reported as encrypted")
 		}
 	})
@@ -61,29 +62,29 @@ func TestSniffEncryptedEvidence(t *testing.T) {
 			t.Fatalf("seed: %v", err)
 		}
 
-		if sniffEncryptedEvidence(path) {
+		if ProbeEncrypted(path) {
 			t.Fatal("plain text reported as encryption evidence")
 		}
 	})
 }
 
-// TestZipManifestEncryptedEntryCap verifies a zip whose central directory
+// TestProbeEncryptedZipEntryCap verifies a zip whose central directory
 // exceeds the entry bound is skipped even when it carries an encrypted
-// manifest, so a hostile archive cannot OOM the sniffer.
-func TestZipManifestEncryptedEntryCap(t *testing.T) {
+// manifest, so a hostile archive cannot OOM the probe.
+func TestProbeEncryptedZipEntryCap(t *testing.T) {
 	entries := map[string]string{"META-INF/manifest.xml": encryptedManifest}
-	for i := range sniffMaxZipEntries + 1 {
+	for i := range probeMaxZipEntries + 1 {
 		entries[fmt.Sprintf("f%06d", i)] = "x"
 	}
 
 	path := writeZip(t, entries)
 
-	if sniffEncryptedEvidence(path) {
+	if ProbeEncrypted(path) {
 		t.Fatal("over-cap zip was parsed instead of skipped")
 	}
 }
 
-func TestZipWithinSniffLimit(t *testing.T) {
+func TestZipWithinLimit(t *testing.T) {
 	// eocdFile writes a bare 22-byte EOCD record with the given entry count and
 	// central-directory size, enough to exercise the guard without a full zip.
 	eocdFile := func(t *testing.T, entries uint16, cdSize uint32) (*os.File, int64) {
@@ -111,28 +112,28 @@ func TestZipWithinSniffLimit(t *testing.T) {
 
 	t.Run("within limits", func(t *testing.T) {
 		f, size := eocdFile(t, 100, 4096)
-		if !zipWithinSniffLimit(f, size) {
+		if !zipWithinLimit(f, size) {
 			t.Fatal("small central directory rejected")
 		}
 	})
 
 	t.Run("too many entries", func(t *testing.T) {
-		f, size := eocdFile(t, sniffMaxZipEntries+1, 4096)
-		if zipWithinSniffLimit(f, size) {
+		f, size := eocdFile(t, probeMaxZipEntries+1, 4096)
+		if zipWithinLimit(f, size) {
 			t.Fatal("over-cap entry count accepted")
 		}
 	})
 
 	t.Run("central directory too large", func(t *testing.T) {
-		f, size := eocdFile(t, 100, sniffMaxCentralDirSize+1)
-		if zipWithinSniffLimit(f, size) {
+		f, size := eocdFile(t, 100, probeMaxCentralDirSize+1)
+		if zipWithinLimit(f, size) {
 			t.Fatal("over-cap central directory size accepted")
 		}
 	})
 
 	t.Run("zip64 marker skipped", func(t *testing.T) {
 		f, size := eocdFile(t, 0xFFFF, 4096)
-		if zipWithinSniffLimit(f, size) {
+		if zipWithinLimit(f, size) {
 			t.Fatal("zip64 entry marker accepted")
 		}
 	})
@@ -150,16 +151,16 @@ func TestZipWithinSniffLimit(t *testing.T) {
 
 		defer func() { _ = f.Close() }()
 
-		if zipWithinSniffLimit(f, 4) {
+		if zipWithinLimit(f, 4) {
 			t.Fatal("truncated EOCD accepted")
 		}
 	})
 }
 
-func TestSniffEncryptedEvidenceCorruptedAndEdgeCases(t *testing.T) {
+func TestProbeEncryptedCorruptedAndEdgeCases(t *testing.T) {
 	t.Run("nonexistent file", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "nonexistent.docx")
-		if sniffEncryptedEvidence(path) {
+		if ProbeEncrypted(path) {
 			t.Fatal("nonexistent file reported as encrypted evidence")
 		}
 	})
@@ -170,7 +171,7 @@ func TestSniffEncryptedEvidenceCorruptedAndEdgeCases(t *testing.T) {
 			t.Fatalf("write: %v", err)
 		}
 
-		if sniffEncryptedEvidence(path) {
+		if ProbeEncrypted(path) {
 			t.Fatal("empty file reported as encrypted evidence")
 		}
 	})
@@ -182,7 +183,7 @@ func TestSniffEncryptedEvidenceCorruptedAndEdgeCases(t *testing.T) {
 				t.Fatalf("write: %v", err)
 			}
 
-			if sniffEncryptedEvidence(path) {
+			if ProbeEncrypted(path) {
 				t.Fatalf("truncated %d-byte file reported as encrypted", size)
 			}
 		}
@@ -197,7 +198,7 @@ func TestSniffEncryptedEvidenceCorruptedAndEdgeCases(t *testing.T) {
 			t.Fatalf("write: %v", err)
 		}
 
-		if sniffEncryptedEvidence(path) {
+		if ProbeEncrypted(path) {
 			t.Fatal("invalid CFB header reported as encrypted")
 		}
 	})
@@ -211,7 +212,7 @@ func TestSniffEncryptedEvidenceCorruptedAndEdgeCases(t *testing.T) {
 			t.Fatalf("write: %v", err)
 		}
 
-		if sniffEncryptedEvidence(path) {
+		if ProbeEncrypted(path) {
 			t.Fatal("truncated zip reported as encrypted")
 		}
 	})
@@ -236,7 +237,7 @@ func TestSniffEncryptedEvidenceCorruptedAndEdgeCases(t *testing.T) {
 			t.Fatalf("write: %v", err)
 		}
 		// Corrupted zip should fail parsing gracefully and return false
-		if sniffEncryptedEvidence(corruptPath) {
+		if ProbeEncrypted(corruptPath) {
 			t.Fatal("corrupt zip reported as encrypted")
 		}
 	})
@@ -246,13 +247,13 @@ func TestSniffEncryptedEvidenceCorruptedAndEdgeCases(t *testing.T) {
 			"other/file.xml": "<hello/>",
 			"content.xml":    "<content/>",
 		})
-		if sniffEncryptedEvidence(path) {
+		if ProbeEncrypted(path) {
 			t.Fatal("zip without manifest reported as encrypted")
 		}
 	})
 }
 
-func TestZipWithinSniffLimitCorruptEOCD(t *testing.T) {
+func TestZipWithinLimitCorruptEOCD(t *testing.T) {
 	t.Run("eocd magic truncated at end of file", func(t *testing.T) {
 		// File has "PK\x05\x06" at the very end, so len(buf)-idx < 22
 		path := filepath.Join(t.TempDir(), "short_eocd.zip")
@@ -269,7 +270,7 @@ func TestZipWithinSniffLimitCorruptEOCD(t *testing.T) {
 
 		defer func() { _ = f.Close() }()
 
-		if zipWithinSniffLimit(f, int64(len(data))) {
+		if zipWithinLimit(f, int64(len(data))) {
 			t.Fatal("trailing EOCD magic with < 22 bytes accepted")
 		}
 	})
@@ -285,22 +286,22 @@ func TestZipWithinSniffLimitCorruptEOCD(t *testing.T) {
 			t.Fatalf("open: %v", err)
 		}
 
-		_ = f.Close() // Close before calling zipWithinSniffLimit to trigger ReadAt error
+		_ = f.Close() // Close before calling zipWithinLimit to trigger ReadAt error
 
-		if zipWithinSniffLimit(f, 50) {
-			t.Fatal("closed file accepted by zipWithinSniffLimit")
+		if zipWithinLimit(f, 50) {
+			t.Fatal("closed file accepted by zipWithinLimit")
 		}
 	})
 }
 
-func TestSniffManifestLargeManifest(t *testing.T) {
+func TestProbeEncryptedLargeManifest(t *testing.T) {
 	// Manifest is larger than 1MB limit but contains encryption-data in the first 1MB
 	largeContent := strings.Repeat("<!-- comment -->\n", 10000) + encryptedManifest
 
 	path := writeZip(t, map[string]string{
 		"META-INF/manifest.xml": largeContent,
 	})
-	if !sniffEncryptedEvidence(path) {
+	if !ProbeEncrypted(path) {
 		t.Fatal("large encrypted manifest not detected")
 	}
 
@@ -311,7 +312,7 @@ func TestSniffManifestLargeManifest(t *testing.T) {
 	pathTooFar := writeZip(t, map[string]string{
 		"META-INF/manifest.xml": tooFarContent,
 	})
-	if sniffEncryptedEvidence(pathTooFar) {
+	if ProbeEncrypted(pathTooFar) {
 		t.Fatal("encryption data beyond 1MB was unexpectedly detected")
 	}
 }

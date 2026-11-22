@@ -8,6 +8,7 @@ package standalone
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -197,9 +198,13 @@ func (r *Runtime) Close() error {
 	r.workers = nil
 	r.mu.Unlock()
 
+	var errs []error
+
 	for _, w := range workers {
 		if w.proc != nil {
-			w.proc.stop(r.cfg.ShutdownTimeout)
+			if err := w.proc.stop(r.cfg.ShutdownTimeout); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
 
@@ -208,7 +213,7 @@ func (r *Runtime) Close() error {
 		r.sessionDir = ""
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 // secureBaseDir forces 0700 on the base dir. MkdirAll leaves pre-existing

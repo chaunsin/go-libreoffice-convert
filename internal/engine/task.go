@@ -413,19 +413,10 @@ func reusableFailure(err *Error) bool {
 	}
 }
 
-// validateRequest applies the request-level rules before any URP call
-// (FR-03/FR-04/FR-12). It discards the source pin; callers that actually load a
-// path-mode source use validateRequestWithSource so the pin reaches the open
-// (B2 read-side TOCTOU).
-func (c *Converter) validateRequest(req Request) error {
-	_, err := c.validateRequestWithSource(req)
-	return err
-}
-
-// validateRequestWithSource is validateRequest plus the source identity pin
-// captured at validation time. For path-mode sources the returned sourceRef is
-// threaded to sourcePath and re-verified immediately before the load; for
-// byte-stream sources it is nil.
+// validateRequestWithSource applies the request-level rules before any URP call
+// (FR-03/FR-04/FR-12) and captures the source identity pin. For path-mode
+// sources the returned sourceRef is threaded to sourcePath and re-verified
+// immediately before the load; for byte-stream sources it is nil.
 func (c *Converter) validateRequestWithSource(req Request) (*sourceRef, error) {
 	if err := validatePropertyMaps(req); err != nil {
 		return nil, err

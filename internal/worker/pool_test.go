@@ -301,15 +301,26 @@ func TestCloseUnblocksAcquire(t *testing.T) {
 
 	_ = w
 
-	go func() {
-		time.Sleep(20 * time.Millisecond)
+	// Park a second Acquire in a goroutine, then close. The done channel makes
+	// the wake-up assertion deterministic without a timing sleep.
+	acquireDone := make(chan error, 1)
 
-		_ = p.Close()
+	go func() {
+		_, err := p.Acquire(context.Background())
+		acquireDone <- err
 	}()
 
-	_, err = p.Acquire(context.Background())
-	if !errors.Is(err, ErrClosed) {
-		t.Fatalf("Acquire after Close = %v, want ErrClosed", err)
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	select {
+	case err := <-acquireDone:
+		if !errors.Is(err, ErrClosed) {
+			t.Fatalf("Acquire after Close = %v, want ErrClosed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Acquire did not unblock after Close")
 	}
 
 	if err := p.Close(); err != nil {
@@ -910,6 +921,25 @@ func TestCloseJoinsSessionErrors(t *testing.T) {
 	if err := p.Close(); !errors.Is(err, first) || !errors.Is(err, second) {
 		t.Fatalf("Close error = %v, want both session failures", err)
 	}
+
+	// Repeated and concurrent Close calls must report the same failure without
+	// closing a session twice.
+	for range 3 {
+		if err := p.Close(); !errors.Is(err, first) || !errors.Is(err, second) {
+			t.Fatalf("repeated Close error = %v, want both session failures", err)
+		}
+	}
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if err := p.Close(); !errors.Is(err, first) || !errors.Is(err, second) {
+				t.Errorf("concurrent Close error = %v, want both session failures", err)
+			}
+		})
+	}
+
+	wg.Wait()
 
 	if s1.closed.Value() != 1 || s2.closed.Value() != 1 {
 		t.Fatalf("sessions closed = %d/%d, want 1/1", s1.closed.Value(), s2.closed.Value())

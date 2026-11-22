@@ -83,36 +83,6 @@ func TestEncryptedEvidenceClassification(t *testing.T) {
 	}
 }
 
-// TestReusableFailureTable locks the FR-08 failure-closure classification:
-// request-level failures keep the worker idle; state-uncertain ones drain it.
-func TestReusableFailureTable(t *testing.T) {
-	reusable := []Code{
-		CodeInvalidRequest, CodeUnsupportedFormat, CodeFilterNotFound,
-		CodeAmbiguousFilter, CodeEncryptedDocument, CodeWrongPassword,
-		CodeIO, CodeOutputInvalid,
-	}
-	draining := []Code{
-		CodeProtocol, CodeConnection, CodeTimeout, CodeCleanupFailed,
-		CodeWorkerUnavailable, CodeClosed, CodeInternal,
-	}
-
-	for _, code := range reusable {
-		if !reusableFailure(&Error{Code: code}) {
-			t.Errorf("%s should keep the worker reusable", code)
-		}
-	}
-
-	for _, code := range draining {
-		if reusableFailure(&Error{Code: code}) {
-			t.Errorf("%s should drain the worker", code)
-		}
-	}
-
-	if reusableFailure(nil) {
-		t.Error("nil error must not be reusable")
-	}
-}
-
 const (
 	pwdODF   = "alpha-secret"
 	pwdOOXML = "beta-secret"

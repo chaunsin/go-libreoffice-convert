@@ -7,6 +7,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -97,32 +98,35 @@ func TestMetricsTempSpaceLive(t *testing.T) {
 }
 
 func TestMetricsBackpressureWaitAccumulates(t *testing.T) {
-	ts := newTempSpace(t.TempDir(), 100)
+	synctest.Test(t, func(t *testing.T) {
+		ts := newTempSpace(t.TempDir(), 100)
 
-	if err := ts.reserve(context.Background(), 100); err != nil {
-		t.Fatalf("reserve: %v", err)
-	}
-
-	done := make(chan struct{})
-
-	go func() {
-		defer close(done)
-
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-
-		if err := ts.reserve(ctx, 50); err != nil {
-			t.Errorf("blocked reserve: %v", err)
+		if err := ts.reserve(context.Background(), 100); err != nil {
+			t.Fatalf("reserve: %v", err)
 		}
-	}()
 
-	time.Sleep(50 * time.Millisecond)
-	ts.release(100)
-	<-done
+		done := make(chan struct{})
 
-	if wait := ts.waitTotal(); wait < 40*time.Millisecond.Nanoseconds() {
-		t.Fatalf("waitTotal = %d, want >= 40ms", wait)
-	}
+		go func() {
+			defer close(done)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+
+			if err := ts.reserve(ctx, 50); err != nil {
+				t.Errorf("blocked reserve: %v", err)
+			}
+		}()
+
+		synctest.Wait()                   // the blocked reserve is now waiting on the quota
+		time.Sleep(50 * time.Millisecond) // advance the fake clock while it waits
+		ts.release(100)
+		<-done
+
+		if wait := ts.waitTotal(); wait < 40*time.Millisecond.Nanoseconds() {
+			t.Fatalf("waitTotal = %d, want >= 40ms", wait)
+		}
+	})
 }
 
 func TestMetricsQuotaExceededFailsFast(t *testing.T) {
@@ -146,6 +150,15 @@ func TestConverterMetricsSnapshot(t *testing.T) {
 
 	if snap.TasksStarted != 1 || snap.TasksSucceeded != 1 || snap.Spills != 1 {
 		t.Fatalf("Metrics() = %+v", snap)
+	}
+}
+
+func TestReportIOLeakCountedInMetrics(t *testing.T) {
+	c := &Converter{log: testLogger(), temp: newTempSpace(t.TempDir(), 1<<20)}
+	c.reportIOLeak()
+
+	if got := c.Metrics().IOLeaks; got != 1 {
+		t.Fatalf("Metrics.IOLeaks = %d, want 1", got)
 	}
 }
 

@@ -1370,7 +1370,7 @@ stateDiagram-v2
 
 ## 11.3 Task
 
-> **实现现状（2026-11-18，D19）**：终态枚举已落地为根包 `loconvert.TaskStatus`（`Result.Status`，见 `status.go`），引擎侧 `engine.Status` 与之 1:1 映射（根包 `taskStatusOf`）。原设计的 `TaskState`（含 Queued/Running）收敛为**只暴露终态**：同步 Convert/Batch/Stream 语义下 Queued/Running 不可观测，不实现，也没有回调/任务查询 API；v1.0 无任务重试（FR-13 延后 v1.1）。
+> **实现现状（2026-11-18，D19）**：终态枚举已落地为根包 `loconvert.TaskStatus`（`Result.Status`，见 `request.go`），引擎侧 `engine.Status` 与之 1:1 映射（根包 `taskStatusOf`）。原设计的 `TaskState`（含 Queued/Running）收敛为**只暴露终态**：同步 Convert/Batch/Stream 语义下 Queued/Running 不可观测，不实现，也没有回调/任务查询 API；v1.0 无任务重试（FR-13 延后 v1.1）。
 
 ```go
 type TaskStatus uint8

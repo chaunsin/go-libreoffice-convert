@@ -35,6 +35,7 @@ func TestErrorCodePublicVocabulary(t *testing.T) {
 		loconvert.ErrCanceled,
 		loconvert.ErrUnsupportedFormat,
 		loconvert.ErrDocumentLoad,
+		loconvert.ErrWrongPassword,
 		loconvert.ErrDocumentExport,
 		loconvert.ErrOutputInvalid,
 		loconvert.ErrWorkerUnhealthy,
@@ -125,7 +126,7 @@ func TestGlobalFlagShorthandAndPrecedence(t *testing.T) {
 
 func TestGlobalUsage(t *testing.T) {
 	out := captureStderr(t, func() {
-		usage(nil)
+		usage()
 	})
 
 	for _, exp := range []string{
@@ -226,7 +227,10 @@ func TestVersionRuntimeProbeFailureIsOptional(t *testing.T) {
 	// failure: the build identity is still printed and the command exits zero.
 	// The standalone probe is config-only (TestCliConfigAndDefaultCtx) so this
 	// unit test never starts a real LibreOffice process.
-	if got := cmdVersion(context.Background(), nil, "127.0.0.1:1", time.Millisecond, true); got != exitOK {
+	probeCfg := func(timeout time.Duration) []loconvert.Option {
+		return []loconvert.Option{loconvert.WithConfig(cliConfig("127.0.0.1:1", timeout, true))}
+	}
+	if got := cmdVersion(context.Background(), nil, probeCfg, time.Millisecond); got != exitOK {
 		t.Fatalf("exit = %d, want %d", got, exitOK)
 	}
 }

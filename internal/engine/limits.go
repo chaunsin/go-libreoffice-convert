@@ -61,19 +61,6 @@ func resolveAllowedDirs(dirs []string) []string {
 	return bases
 }
 
-// checkWhitelist enforces the optional directory whitelist (FR-12 / A11).
-// An empty whitelist means the feature is off and everything is allowed. A
-// configured whitelist whose bases all failed to resolve still denies every
-// path: enabled is decided by the configuration, not by the resolved cache.
-func (c *Converter) checkWhitelist(path string) error {
-	if len(c.opts.Limits.AllowedDirs) == 0 {
-		return nil
-	}
-
-	_, err := c.resolveWhitelisted(path)
-	return err
-}
-
 // resolveWhitelisted resolves path to its canonical form and enforces the
 // whitelist on the resolved path, returning it for the caller to operate on.
 // Filesystem operations use this resolved path rather than the original so a
@@ -144,7 +131,3 @@ func sameFileOrPath(src, dst string) (bool, error) {
 
 	return src == dst, nil
 }
-
-// baseName / dirName split a path the way exportTemp needs them.
-func baseName(path string) string { return filepath.Base(filepath.Clean(path)) }
-func dirName(path string) string  { return filepath.Dir(filepath.Clean(path)) }

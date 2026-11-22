@@ -77,49 +77,49 @@ func NewInteraction(ctx context.Context, c Caller, policy Policy, log *slog.Logg
 // later by the worker via SendReplyAsync. Returning nil means "no inline reply".
 // A closed interaction, an unknown method, or a full queue gets an immediate void
 // reply so the peer's MUSTREPLY never hangs (SPEC §5.4).
-func (h *Interaction) Handle(call *urp.IncomingCall) (*urp.Reply, error) {
+func (i *Interaction) Handle(call *urp.IncomingCall) (*urp.Reply, error) {
 	if call.Method != uno.Handle {
-		h.replyVoid(call)
+		i.replyVoid(call)
 		return nil, nil //nolint:nilnil // a nil reply signals a deferred SendReplyAsync, not an error
 	}
 
 	select {
-	case <-h.done:
-		h.replyVoid(call)
+	case <-i.done:
+		i.replyVoid(call)
 		return nil, nil //nolint:nilnil // closed interactions reply immediately
 	default:
 	}
 
-	h.mu.Lock()
-	if len(h.queue) >= maxHandlerQueueLen {
-		h.mu.Unlock()
-		h.dropped.Add(1)
-		h.replyVoid(call)
+	i.mu.Lock()
+	if len(i.queue) >= maxHandlerQueueLen {
+		i.mu.Unlock()
+		i.dropped.Add(1)
+		i.replyVoid(call)
 		return nil, nil //nolint:nilnil // queue full: degrade without blocking
 	}
 
-	h.queue = append(h.queue, call)
+	i.queue = append(i.queue, call)
 
-	start := !h.running
+	start := !i.running
 	if start {
-		h.running = true
+		i.running = true
 	}
-	h.mu.Unlock()
+	i.mu.Unlock()
 
 	if start {
-		go h.drain()
+		go i.drain()
 	}
 	return nil, nil //nolint:nilnil // a nil reply signals a deferred SendReplyAsync, not an error
 }
 
 // Dropped reports how many callbacks were dropped because the interaction queue
 // was full. It is monotonic and safe to call concurrently.
-func (h *Interaction) Dropped() uint64 { return h.dropped.Load() }
+func (i *Interaction) Dropped() uint64 { return i.dropped.Load() }
 
 // SupportsInterface implements urp.InterfaceExporter: the interaction only exposes
 // XInterface and XInteractionHandler. Answering void for anything else stops LO
 // from invoking methods this object cannot decode (SPEC §5.2 queryInterface).
-func (h *Interaction) SupportsInterface(iface *urp.Type) bool {
+func (i *Interaction) SupportsInterface(iface *urp.Type) bool {
 	if iface == nil {
 		return true
 	}
@@ -128,93 +128,93 @@ func (h *Interaction) SupportsInterface(iface *urp.Type) bool {
 
 // replyVoid writes a degraded (void) reply and surfaces write failures instead
 // of silently dropping a MUSTREPLY answer.
-func (h *Interaction) replyVoid(call *urp.IncomingCall) { //nolint:funcorder // grouped with the R1 reply helpers used throughout this file
-	if err := h.caller.SendReplyAsync(call.TID, call.Method, nil, false); err != nil {
-		h.logWarn(err)
+func (i *Interaction) replyVoid(call *urp.IncomingCall) { //nolint:funcorder // grouped with the R1 reply helpers used throughout this file
+	if err := i.caller.SendReplyAsync(call.TID, call.Method, nil, false); err != nil {
+		i.logWarn(err)
 	}
 }
 
-func (h *Interaction) logWarn(err error) { //nolint:funcorder // grouped with replyVoid; called from Handle/drain/process
-	if h.log != nil {
-		h.log.WarnContext(h.ctx, "interaction: deferred reply failed", "error", err)
+func (i *Interaction) logWarn(err error) { //nolint:funcorder // grouped with replyVoid; called from Handle/drain/process
+	if i.log != nil {
+		i.log.WarnContext(i.ctx, "interaction: deferred reply failed", "error", err)
 	}
 }
 
 // drain processes queued callbacks one at a time. It is the only place that
 // issues reverse Call, keeping the urp dispatcher free (R1).
-func (h *Interaction) drain() { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
+func (i *Interaction) drain() { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
 	for {
-		h.mu.Lock()
-		if len(h.queue) == 0 {
+		i.mu.Lock()
+		if len(i.queue) == 0 {
 			// Clear running under the same lock that observes the empty queue.
 			// If this were deferred until after Unlock, a concurrent Handle
 			// could enqueue while running is still true, skip starting a new
 			// drain, and leave the call stranded with no deferred reply.
-			h.running = false
-			h.mu.Unlock()
+			i.running = false
+			i.mu.Unlock()
 			return
 		}
 
-		call := h.queue[0]
-		h.queue = h.queue[1:]
-		h.mu.Unlock()
+		call := i.queue[0]
+		i.queue = i.queue[1:]
+		i.mu.Unlock()
 
 		select {
-		case <-h.done:
-			h.replyVoid(call)
+		case <-i.done:
+			i.replyVoid(call)
 			// A callback admitted just before Close may still be queued. Reply
 			// to every pending call, then stop; Handle rejects new ones.
 			for {
-				h.mu.Lock()
-				if len(h.queue) == 0 {
-					h.running = false
-					h.mu.Unlock()
+				i.mu.Lock()
+				if len(i.queue) == 0 {
+					i.running = false
+					i.mu.Unlock()
 					return
 				}
 
-				pending := h.queue[0]
-				h.queue = h.queue[1:]
-				h.mu.Unlock()
-				h.replyVoid(pending)
+				pending := i.queue[0]
+				i.queue = i.queue[1:]
+				i.mu.Unlock()
+				i.replyVoid(pending)
 			}
 		default:
 		}
 
-		h.process(call)
+		i.process(call)
 	}
 }
 
 // Close stops the worker. Pending callbacks receive void replies from drain,
 // so a cancellation never leaves a peer waiting on a MUSTREPLY (SPEC §5.4).
-func (h *Interaction) Close() {
-	h.closeOnce.Do(func() { close(h.done) })
+func (i *Interaction) Close() {
+	i.closeOnce.Do(func() { close(i.done) })
 }
 
 // Evidence returns the current three-state evidence and its source type.
-func (h *Interaction) Evidence() (Evidence, string) { return h.tracker.get() }
+func (i *Interaction) Evidence() (Evidence, string) { return i.tracker.get() }
 
 // process translates one handle() call, runs the policy and selects a
 // continuation. Every failure degrades to a void reply so LO never hangs.
-func (h *Interaction) process(call *urp.IncomingCall) {
-	ctx, cancel := context.WithTimeout(h.ctx, callbackTimeout)
+func (i *Interaction) process(call *urp.IncomingCall) {
+	ctx, cancel := context.WithTimeout(i.ctx, callbackTimeout)
 	defer cancel()
 
 	reqRef, ok := argInterface(call, 0)
 	if !ok {
-		h.replyVoid(call)
+		i.replyVoid(call)
 		return
 	}
 
-	ev := h.translate(ctx, reqRef)
-	logObserver(h.log, ev)
+	ev := i.translate(ctx, reqRef)
+	logObserver(ctx, i.log, ev)
 
-	resp := h.policy.Handle(ctx, ev)
-	h.tracker.observe(ev, resp)
+	resp := i.policy.Handle(ctx, ev)
+	i.tracker.observe(ev, resp)
 
 	// Select the chosen continuation on the request object.
-	h.selectContinuation(ctx, reqRef, resp)
+	i.selectContinuation(ctx, reqRef, resp)
 
-	h.replyVoid(call)
+	i.replyVoid(call)
 }
 
 // argInterface extracts an urp.Interface from a decoded call argument.
@@ -230,18 +230,18 @@ func argInterface(call *urp.IncomingCall, i int) (urp.Interface, bool) {
 // translate turns the remote XInteractionRequest into a structured Event. Any
 // decoding failure yields an event with just the interface type (degradation,
 // never panic — AC-033).
-func (h *Interaction) translate(ctx context.Context, ref urp.Interface) Event {
+func (i *Interaction) translate(ctx context.Context, ref urp.Interface) Event {
 	ev := Event{}
 	if ref.Type != nil {
 		ev.Type = ref.Type.Name
 	}
 
-	ret, _, err := h.caller.Call(ctx, ref.OID, ref.Type, uno.GetRequest, nil)
+	ret, _, err := i.caller.Call(ctx, ref.OID, ref.Type, uno.GetRequest, nil)
 	if err == nil {
 		ev = applyRequestAny(ev, ret)
 	}
 
-	conts, _, err := h.caller.Call(ctx, ref.OID, ref.Type, uno.GetContinuations, nil)
+	conts, _, err := i.caller.Call(ctx, ref.OID, ref.Type, uno.GetContinuations, nil)
 	if err == nil {
 		ev.Continuations = continuationNames(conts)
 	}
@@ -328,8 +328,8 @@ func continuationNames(v any) []string {
 // reports every continuation as XInteractionContinuation, so we identify a
 // password continuation by querying for XInteractionPassword; otherwise the
 // first continuation is used as a generic Abort/Approve on the policy's behalf.
-func (h *Interaction) selectContinuation(ctx context.Context, req urp.Interface, resp Response) {
-	conts, _, err := h.caller.Call(ctx, req.OID, req.Type, uno.GetContinuations, nil)
+func (i *Interaction) selectContinuation(ctx context.Context, req urp.Interface, resp Response) {
+	conts, _, err := i.caller.Call(ctx, req.OID, req.Type, uno.GetContinuations, nil)
 	if err != nil {
 		return
 	}
@@ -346,13 +346,13 @@ func (h *Interaction) selectContinuation(ctx context.Context, req urp.Interface,
 				continue
 			}
 
-			pwIface, supported := h.queryIface(ctx, ref, uno.XInteractionPassword)
+			pwIface, supported := i.queryIface(ctx, ref, uno.XInteractionPassword)
 			if !supported {
 				continue
 			}
 
-			if _, _, err := h.caller.Call(ctx, ref.OID, pwIface, setPasswordMethod, []any{resp.Password}); err == nil {
-				_, _, _ = h.caller.Call(ctx, ref.OID, pwIface, uno.Select, nil)
+			if _, _, err := i.caller.Call(ctx, ref.OID, pwIface, setPasswordMethod, []any{resp.Password}); err == nil {
+				_, _, _ = i.caller.Call(ctx, ref.OID, pwIface, uno.Select, nil)
 				return
 			}
 		}
@@ -381,12 +381,12 @@ func (h *Interaction) selectContinuation(ctx context.Context, req urp.Interface,
 				continue
 			}
 
-			qi, supported := h.queryIface(ctx, ref, want)
+			qi, supported := i.queryIface(ctx, ref, want)
 			if !supported {
 				continue
 			}
 
-			if _, _, err := h.caller.Call(ctx, ref.OID, qi, uno.Select, nil); err == nil {
+			if _, _, err := i.caller.Call(ctx, ref.OID, qi, uno.Select, nil); err == nil {
 				return
 			}
 		}
@@ -396,7 +396,7 @@ func (h *Interaction) selectContinuation(ctx context.Context, req urp.Interface,
 	// built-in default and ChoiceAbort; if a specific continuation was not
 	// offered, degrade to the first one rather than leave the request open.
 	if ref, ok := seq[0].(urp.Interface); ok {
-		_, _, _ = h.caller.Call(ctx, ref.OID, ref.Type, uno.Select, nil)
+		_, _, _ = i.caller.Call(ctx, ref.OID, ref.Type, uno.Select, nil)
 	}
 }
 
@@ -405,8 +405,8 @@ func (h *Interaction) selectContinuation(ctx context.Context, req urp.Interface,
 // exception: the call itself succeeds. Sending setPassword to an Abort
 // continuation makes binaryurp reject the unknown method and tear down the
 // bridge (measured on 26.8.3.1), so the returned value must be a real interface.
-func (h *Interaction) queryIface(ctx context.Context, ref urp.Interface, iface *urp.Type) (*urp.Type, bool) {
-	ret, _, err := h.caller.Call(ctx, ref.OID, ref.Type, urp.MethodQueryInterface, []any{iface})
+func (i *Interaction) queryIface(ctx context.Context, ref urp.Interface, iface *urp.Type) (*urp.Type, bool) {
+	ret, _, err := i.caller.Call(ctx, ref.OID, ref.Type, urp.MethodQueryInterface, []any{iface})
 	if err != nil {
 		return nil, false
 	}

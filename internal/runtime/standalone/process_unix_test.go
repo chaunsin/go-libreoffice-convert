@@ -19,6 +19,11 @@ import (
 // TestStopKillsProcessGroup verifies that stopping a worker reaps grandchildren
 // in its process group, not just the direct child (the orphaned soffice.bin
 // scenario). Without group signaling the grandchild survives stop.
+//
+// This test deliberately uses a real child process: process-group membership,
+// SIGKILL delivery and reaping are OS behaviors that an in-memory test double
+// cannot reproduce. Other supervision tests use the same fake LO binary but
+// observe process handles and done channels rather than asserting timing.
 func TestStopKillsProcessGroup(t *testing.T) {
 	exe := buildFakeLO(t)
 	t.Setenv("FAKELLO_SPAWN_CHILD", "1")
@@ -41,7 +46,9 @@ func TestStopKillsProcessGroup(t *testing.T) {
 
 	gpid := waitGrandchildPid(t, filepath.Join(dirs.logs, "soffice.log"))
 
-	p.stop(2 * time.Second)
+	if err := p.stop(2 * time.Second); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
 
 	deadline := time.Now().Add(5 * time.Second)
 	for syscall.Kill(gpid, 0) == nil {

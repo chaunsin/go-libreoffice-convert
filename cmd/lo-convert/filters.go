@@ -80,17 +80,17 @@ func cmdFilters(parent context.Context, args []string, cfg func() []loconvert.Op
 
 // filterFlags renders the capability bits as their official names.
 func filterFlags(f loconvert.FilterView) string {
-	flags := ""
+	names := make([]string, 0, 3)
 	if f.Import {
-		flags += "IMPORT,"
+		names = append(names, "IMPORT")
 	}
 
 	if f.Export {
-		flags += "EXPORT,"
+		names = append(names, "EXPORT")
 	}
 
 	if f.Default {
-		flags += "DEFAULT,"
+		names = append(names, "DEFAULT")
 	}
-	return strings.TrimSuffix(flags, ",")
+	return strings.Join(names, ",")
 }

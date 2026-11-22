@@ -55,7 +55,7 @@ type globalFlags struct {
 
 func newGlobalFlagSet(flags *globalFlags) *flag.FlagSet {
 	fs := flag.NewFlagSet("lo-convert", flag.ContinueOnError)
-	fs.Usage = func() { usage(fs) }
+	fs.Usage = usage
 
 	fs.StringVar(&flags.endpoint, "endpoint", defaultEndpoint(), "LibreOffice URP endpoint `host:port`")
 	fs.StringVar(&flags.endpoint, "e", defaultEndpoint(), "LibreOffice URP endpoint `host:port` (shorthand)")
@@ -71,7 +71,7 @@ func newGlobalFlagSet(flags *globalFlags) *flag.FlagSet {
 	return fs
 }
 
-func usage(_ *flag.FlagSet) {
+func usage() {
 	fmt.Fprint(os.Stderr, `Usage:
   lo-convert [global flags] <command> [command flags]
 
@@ -175,8 +175,7 @@ func failUsage(format string, args ...any) int {
 }
 
 // errorCode extracts the stable public SDK code from a conversion error. The
-// CLI reports the same 21-code vocabulary the SDK documents, never internal
-// engine codes.
+// CLI reports the public SDK ErrorCode vocabulary, never internal engine codes.
 func errorCode(err error) string {
 	if cerr, ok := errors.AsType[*loconvert.Error](err); ok {
 		return string(cerr.Code)
@@ -205,7 +204,7 @@ func run(args []string) int {
 
 	rest := fs.Args()
 	if len(rest) == 0 {
-		usage(fs)
+		usage()
 		return exitUsage
 	}
 
@@ -215,9 +214,10 @@ func run(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	cfg := func() []loconvert.Option {
-		return []loconvert.Option{loconvert.WithConfig(cliConfig(flags.endpoint, flags.timeout, flags.remote))}
+	cfgFor := func(timeout time.Duration) []loconvert.Option {
+		return []loconvert.Option{loconvert.WithConfig(cliConfig(flags.endpoint, timeout, flags.remote))}
 	}
+	cfg := func() []loconvert.Option { return cfgFor(flags.timeout) }
 
 	switch rest[0] {
 	case "convert":
@@ -229,12 +229,12 @@ func run(args []string) int {
 	case "health":
 		return cmdHealth(ctx, rest[1:], cfg)
 	case "version":
-		return cmdVersion(ctx, rest[1:], flags.endpoint, flags.timeout, flags.remote)
+		return cmdVersion(ctx, rest[1:], cfgFor, flags.timeout)
 	case "help":
-		return cmdHelp(rest[1:], fs)
+		return cmdHelp(rest[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "lo-convert: unknown command %q\n", rest[0])
-		usage(fs)
+		usage()
 		return exitUsage
 	}
 }

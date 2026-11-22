@@ -4,12 +4,16 @@
 package engine
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -204,10 +208,42 @@ func TestIsExplicitLoadFault(t *testing.T) {
 	}
 }
 
-func sampleNetError() error { return &net.OpError{Op: "write", Err: io.ErrClosedPipe} }
+// TestReusableFailure locks the FR-08 failure-closure classification: a
+// failure that says nothing about the worker's state returns it to idle
+// immediately; state-uncertain failures drain it. This merged table covers
+// every Code, including those previously split into a second table.
+func TestReusableFailure(t *testing.T) {
+	cases := []struct {
+		code Code
+		want bool
+	}{
+		{CodeInvalidRequest, true},
+		{CodeUnsupportedFormat, true},
+		{CodeFilterNotFound, true},
+		{CodeAmbiguousFilter, true},
+		{CodeEncryptedDocument, true},
+		{CodeWrongPassword, true},
+		{CodeIO, true},
+		{CodeOutputInvalid, true},
+		{CodeClosed, false},
+		{CodeTimeout, false},
+		{CodeProtocol, false},
+		{CodeConnection, false},
+		{CodeWorkerUnavailable, false},
+		{CodeQueueFull, false},
+		{CodeCleanupFailed, false},
+		{CodeInternal, false},
+	}
 
-func samplePasswordRemote() error {
-	return &urp.RemoteError{Type: &urp.Type{Class: urp.ClassException, Name: "com.sun.star.task.PasswordRequest"}}
+	for _, tc := range cases {
+		if got := reusableFailure(&Error{Code: tc.code}); got != tc.want {
+			t.Errorf("reusableFailure(%s) = %v, want %v", tc.code, got, tc.want)
+		}
+	}
+
+	if reusableFailure(nil) {
+		t.Error("nil error must not be reusable")
+	}
 }
 
 type classifyCaller struct {
@@ -238,6 +274,193 @@ func (c *classifyCaller) SendReplyAsync(_ string, _ *urp.Method, _ any, _ bool) 
 	default:
 	}
 	return nil
+}
+
+func TestValidateRequestComprehensive(t *testing.T) {
+	dir := t.TempDir()
+
+	sourceFile := filepath.Join(dir, "input.docx")
+	if err := os.WriteFile(sourceFile, []byte("hello"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	destFile := filepath.Join(dir, "output.pdf")
+
+	c := &Converter{opts: defaultOptions()}
+
+	t.Run("valid request passes", func(t *testing.T) {
+		req := Request{
+			Source:           sourceFile,
+			Destination:      destFile,
+			Format:           "pdf",
+			AutoDetectFilter: true,
+		}
+		if _, err := c.validateRequestWithSource(req); err != nil {
+			t.Fatalf("valid request failed: %v", err)
+		}
+	})
+
+	t.Run("empty format and filter name", func(t *testing.T) {
+		req := Request{
+			Source:      sourceFile,
+			Destination: destFile,
+		}
+		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("empty format err = %v, want ErrInvalidRequest", err)
+		}
+	})
+
+	t.Run("autodetect false without filter name", func(t *testing.T) {
+		req := Request{
+			Source:           sourceFile,
+			Destination:      destFile,
+			Format:           "pdf",
+			AutoDetectFilter: false,
+		}
+		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("autodetect false without filter name err = %v, want ErrInvalidRequest", err)
+		}
+	})
+
+	t.Run("no source or source reader", func(t *testing.T) {
+		req := Request{
+			Destination:      destFile,
+			Format:           "pdf",
+			AutoDetectFilter: true,
+		}
+		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("no source err = %v, want ErrInvalidRequest", err)
+		}
+	})
+
+	t.Run("both source and source reader", func(t *testing.T) {
+		req := Request{
+			Source:           sourceFile,
+			SourceReader:     strings.NewReader("data"),
+			Destination:      destFile,
+			Format:           "pdf",
+			AutoDetectFilter: true,
+		}
+		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("both source err = %v, want ErrInvalidRequest", err)
+		}
+	})
+
+	t.Run("no destination or destination writer", func(t *testing.T) {
+		req := Request{
+			Source:           sourceFile,
+			Format:           "pdf",
+			AutoDetectFilter: true,
+		}
+		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("no destination err = %v, want ErrInvalidRequest", err)
+		}
+	})
+
+	t.Run("both destination and destination writer", func(t *testing.T) {
+		req := Request{
+			Source:            sourceFile,
+			Destination:       destFile,
+			DestinationWriter: &bytes.Buffer{},
+			Format:            "pdf",
+			AutoDetectFilter:  true,
+		}
+		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("both destination err = %v, want ErrInvalidRequest", err)
+		}
+	})
+
+	t.Run("invalid property maps fails validateRequest", func(t *testing.T) {
+		req := Request{
+			Source:           sourceFile,
+			Destination:      destFile,
+			Format:           "pdf",
+			AutoDetectFilter: true,
+			LoadOptions:      map[string]any{"Hidden": false}, // Protected key
+		}
+		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("protected LoadOptions in validateRequest err = %v, want ErrInvalidRequest", err)
+		}
+	})
+
+	t.Run("destination outside whitelist fails validateRequest", func(t *testing.T) {
+		conv := &Converter{opts: defaultOptions()}
+		conv.opts.Limits.AllowedDirs = []string{dir}
+		conv.allowedDirs = resolveAllowedDirs(conv.opts.Limits.AllowedDirs)
+
+		req := Request{
+			Source:           sourceFile,
+			Destination:      filepath.Join(t.TempDir(), "forbidden.pdf"),
+			Format:           "pdf",
+			AutoDetectFilter: true,
+		}
+		if _, err := conv.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("destination outside whitelist err = %v, want ErrInvalidRequest", err)
+		}
+	})
+}
+
+func TestFormatKey(t *testing.T) {
+	filter := uno.Filter{Extensions: []string{"pdf", "x"}}
+	if got := formatKey("pdf", filter); got != "pdf" {
+		t.Fatalf("formatKey with explicit format got %q, want pdf", got)
+	}
+
+	filterSingle := uno.Filter{Extensions: []string{"DOCX"}}
+	if got := formatKey("", filterSingle); got != "docx" {
+		t.Fatalf("formatKey with single extension got %q, want docx", got)
+	}
+
+	filterMulti := uno.Filter{Extensions: []string{"docx", "doc"}}
+	if got := formatKey("", filterMulti); got != "" {
+		t.Fatalf("formatKey with multi extensions got %q, want empty", got)
+	}
+
+	filterNone := uno.Filter{Extensions: nil}
+	if got := formatKey("", filterNone); got != "" {
+		t.Fatalf("formatKey with no extensions got %q, want empty", got)
+	}
+}
+
+// writeZip builds a zip file from name→content entries and returns its path.
+func writeZip(t *testing.T, entries map[string]string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "doc.zip")
+
+	f, err := os.Create(path) //nolint:gosec // path is a t.TempDir output of this test.
+	if err != nil {
+		t.Fatalf("create zip: %v", err)
+	}
+
+	w := zip.NewWriter(f)
+
+	for name, content := range entries {
+		fw, err := w.Create(name)
+		if err != nil {
+			t.Fatalf("create entry %q: %v", name, err)
+		}
+
+		if _, err := fw.Write([]byte(content)); err != nil {
+			t.Fatalf("write entry %q: %v", name, err)
+		}
+	}
+
+	if err := w.Close(); err != nil {
+		t.Fatalf("close zip writer: %v", err)
+	}
+
+	if err := f.Close(); err != nil {
+		t.Fatalf("close zip file: %v", err)
+	}
+
+	return path
+}
+
+func sampleNetError() error { return &net.OpError{Op: "write", Err: io.ErrClosedPipe} }
+
+func samplePasswordRemote() error {
+	return &urp.RemoteError{Type: &urp.Type{Class: urp.ClassException, Name: "com.sun.star.task.PasswordRequest"}}
 }
 
 func handlerWithEvidence(t *testing.T, mode int32) *interaction.Interaction {

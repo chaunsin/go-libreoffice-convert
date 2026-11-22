@@ -44,13 +44,15 @@ Notes:
   Global flags such as -e/--endpoint must precede the subcommand
   (e.g. 'lo-convert --remote -e 127.0.0.1:2002 version'). By default the CLI probes a local
   LibreOffice; -e/--endpoint only applies together with --remote.
+  -t/--timeout also bounds the optional runtime probe (capped at 3s).
 `)
 }
 
 // cmdVersion implements `version`: build identity (version / build time /
 // commit hash) plus the connected Runtime version when a local or --remote
 // Runtime is available (FR-11). The probe is optional; failures are not fatal.
-func cmdVersion(parent context.Context, args []string, endpoint string, timeout time.Duration, remote bool) int {
+// cfgFor builds the SDK options; callers own config construction.
+func cmdVersion(parent context.Context, args []string, cfgFor func(time.Duration) []loconvert.Option, timeout time.Duration) int {
 	fs := flag.NewFlagSet("version", flag.ContinueOnError)
 	fs.Usage = versionUsage
 
@@ -74,7 +76,7 @@ func cmdVersion(parent context.Context, args []string, endpoint string, timeout 
 		probeTimeout = timeout
 	}
 
-	c, err := loconvert.New(loconvert.WithConfig(cliConfig(endpoint, probeTimeout, remote)))
+	c, err := loconvert.New(cfgFor(probeTimeout)...)
 	if err != nil {
 		return exitOK // Runtime probe is optional here
 	}

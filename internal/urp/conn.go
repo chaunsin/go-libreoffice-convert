@@ -107,7 +107,9 @@ func (c *Conn) ReplyFailed() uint64 { return c.replyFailed.Load() }
 // answering: their Handle returns nil immediately (so it never blocks the
 // dispatcher nor re-enters Conn.Call), and the reply is written here once the
 // strategy completes. TID is supplied by the caller; the method table comes
-// from call.Method. Safe to call concurrently; a closed connection is a no-op.
+// from call.Method. Safe to call concurrently. On a closed or failed connection
+// it returns the connection error (ErrClosed after Close) and counts one failed
+// reply (SPEC §5.4).
 func (c *Conn) SendReplyAsync(tid string, m *Method, ret any, exception bool) error {
 	err := c.sendReplyWithRetry(&Reply{TID: tid, Method: m, Return: ret, Exception: exception})
 	if err != nil {

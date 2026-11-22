@@ -22,11 +22,9 @@ var passwordRequestTypes = map[string]bool{
 	"com.sun.star.task.MasterPasswordRequest":      true,
 }
 
-func isPasswordRequestType(t string) bool { return passwordRequestTypes[t] } //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
-
 // IsPasswordEvent reports whether a UNO exception type is a password-family
 // request. Exported so capability tests can assert event classification.
-func IsPasswordEvent(t string) bool { return isPasswordRequestType(t) }
+func IsPasswordEvent(t string) bool { return passwordRequestTypes[t] }
 
 // AbortAllHandler is the built-in default: every request is aborted. With no
 // policy injected the handler behaves exactly like v1.0 headless operation
@@ -67,7 +65,7 @@ type PasswordAwareHandler struct {
 }
 
 func (h PasswordAwareHandler) Handle(_ context.Context, ev Event) Response {
-	if isPasswordRequestType(ev.Type) {
+	if IsPasswordEvent(ev.Type) {
 		if ev.Mode == "PASSWORD_REENTER" {
 			// Re-entry means the supplied password was rejected; no point
 			// answering again. Abort so the evidence becomes WrongPassword.
@@ -92,7 +90,7 @@ func (t *evidenceTracker) observe(ev Event, resp Response) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	if !isPasswordRequestType(ev.Type) {
+	if !IsPasswordEvent(ev.Type) {
 		return
 	}
 
@@ -131,12 +129,12 @@ func (t *evidenceTracker) get() (Evidence, string) {
 
 // logObserver optionally emits a redacted observation line for an event. It
 // never logs a password or credential (SPEC §7.3).
-func logObserver(log *slog.Logger, ev Event) {
+func logObserver(ctx context.Context, log *slog.Logger, ev Event) {
 	if log == nil {
 		return
 	}
 
-	log.InfoContext(context.Background(), "interaction: request observed",
+	log.InfoContext(ctx, "interaction: request observed",
 		"type", ev.Type,
 		"mode", ev.Mode,
 		"continuations", strings.Join(ev.Continuations, ","),

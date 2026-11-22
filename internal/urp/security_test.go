@@ -452,11 +452,7 @@ func TestLateReplyAfterTTLFailsConnection(t *testing.T) {
 	p.nextRequest(t)
 	p.reply(t, &Reply{TID: req.TID, Method: MethodQueryInterface, Return: Any{Type: TypeVoid}})
 
-	select {
-	case <-c.done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("late reply after the TTL did not terminate the connection")
-	}
+	waitValue(t, c.done, "late reply after the TTL to terminate the connection")
 
 	if err := <-ch2; err == nil {
 		t.Fatal("Call survived the protocol error")
@@ -613,19 +609,15 @@ func TestDialLocalAcceptor(t *testing.T) {
 	commit := p.nextRequest(t)
 	p.reply(t, &Reply{TID: commit.TID, Method: MethodCommitChange})
 
-	select {
-	case got := <-ch:
-		if got.err != nil {
-			t.Fatalf("Dial: %v", got.err)
-		}
+	got := waitValue(t, ch, "Dial")
+	if got.err != nil {
+		t.Fatalf("Dial: %v", got.err)
+	}
 
-		t.Cleanup(func() { _ = got.c.Close() })
+	t.Cleanup(func() { _ = got.c.Close() })
 
-		if !got.c.CurrentContextMode() {
-			t.Fatal("CurrentContext mode off after the Dial handshake")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Dial timed out")
+	if !got.c.CurrentContextMode() {
+		t.Fatal("CurrentContext mode off after the Dial handshake")
 	}
 }
 

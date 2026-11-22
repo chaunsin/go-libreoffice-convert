@@ -14,6 +14,10 @@ import (
 	"time"
 )
 
+// testWaitTimeout bounds waits for asynchronous test signals. These tests use
+// in-memory pipes, so hitting it means a real regression rather than slow I/O.
+const testWaitTimeout = 5 * time.Second
+
 // fakePeer plays the LibreOffice side of a connection. It reuses the codec but
 // keeps its own caches and last-type/OID/TID state, so a framing or cache bug on
 // either side shows up as a decode failure.
@@ -68,7 +72,7 @@ func (p *fakePeer) next(t *testing.T) any {
 		return msg
 	case err := <-p.failed:
 		t.Fatalf("peer read failed: %v", err)
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatal("timed out waiting for a message")
 	}
 
@@ -345,17 +349,13 @@ func TestCallRoundTrip(t *testing.T) {
 
 	p.reply(t, &Reply{TID: req.TID, Method: MethodQueryInterface, Return: want})
 
-	select {
-	case got := <-ch:
-		if got.err != nil {
-			t.Fatalf("Call: %v", got.err)
-		}
+	got := waitValue(t, ch, "Call")
+	if got.err != nil {
+		t.Fatalf("Call: %v", got.err)
+	}
 
-		if got.ret != want {
-			t.Fatalf("return = %#v, want %#v", got.ret, want)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Call timed out")
+	if got.ret != want {
+		t.Fatalf("return = %#v, want %#v", got.ret, want)
 	}
 }
 
@@ -376,18 +376,15 @@ func TestCallRemoteException(t *testing.T) {
 		}},
 	})
 
-	select {
-	case err := <-ch:
-		var re *RemoteError
-		if !errors.As(err, &re) {
-			t.Fatalf("error = %v, want *RemoteError", err)
-		}
+	err := waitValue(t, ch, "Call")
 
-		if re.Type != TypeRuntimeException || re.Message != "no such object" {
-			t.Fatalf("RemoteError = %+v", re)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Call timed out")
+	var re *RemoteError
+	if !errors.As(err, &re) {
+		t.Fatalf("error = %v, want *RemoteError", err)
+	}
+
+	if re.Type != TypeRuntimeException || re.Message != "no such object" {
+		t.Fatalf("RemoteError = %+v", re)
 	}
 }
 
@@ -405,13 +402,9 @@ func TestCallContextCancel(t *testing.T) {
 
 	cancel()
 
-	select {
-	case err := <-ch:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("error = %v, want context.Canceled", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("cancelled Call did not return")
+	err := waitValue(t, ch, "cancelled Call")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
 	}
 
 	// A late reply must still be decodable and then dropped, not kill the
@@ -516,13 +509,9 @@ func TestPeerCloseFailsPendingCall(t *testing.T) {
 	p.nextRequest(t)
 	_ = p.nc.Close()
 
-	select {
-	case err := <-ch:
-		if err == nil {
-			t.Fatal("Call survived a peer disconnect")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Call did not notice the peer disconnect")
+	err := waitValue(t, ch, "Call")
+	if err == nil {
+		t.Fatal("Call survived a peer disconnect")
 	}
 
 	if _, _, err := c.Call(context.Background(), "o", TypeXInterface, MethodQueryInterface, []any{TypeXInterface}); err == nil {
@@ -563,11 +552,7 @@ func TestZeroMessageCountRejected(t *testing.T) {
 
 	go func() { _, _ = server.Write(hdr[:]) }()
 
-	select {
-	case <-c.done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("zero-count block did not terminate the connection")
-	}
+	waitValue(t, c.done, "zero-count block to terminate the connection")
 
 	if err := c.failure(); err == nil || errors.Is(err, ErrClosed) {
 		t.Fatalf("error = %v, want a protocol error", err)
@@ -637,13 +622,8 @@ func handshakeAsync(c *Conn) <-chan error {
 func waitHandshake(t *testing.T, done <-chan error) {
 	t.Helper()
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("handshake: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("handshake timed out")
+	if err := waitValue(t, done, "handshake"); err != nil {
+		t.Fatalf("handshake: %v", err)
 	}
 }
 
@@ -661,4 +641,19 @@ func negotiatedPair(t *testing.T) (*Conn, *fakePeer) {
 	p.setCurrentContext()
 
 	return c, p
+}
+
+// waitValue waits for one value from ch or fails the test after testWaitTimeout.
+func waitValue[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(testWaitTimeout):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+
+	var zero T
+	return zero
 }

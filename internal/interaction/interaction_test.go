@@ -8,13 +8,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
@@ -302,38 +305,131 @@ func (c *scriptedCaller) SendReplyAsync(tid string, m *urp.Method, _ any, _ bool
 	return nil
 }
 
+var errDeferredReply = errors.New("deferred reply write failed")
+
+// failingReplyCaller records every deferred reply attempt but always fails it,
+// exercising the logWarn branch in replyVoid with a sentinel error.
+type failingReplyCaller struct {
+	mu       sync.Mutex
+	attempts []replyCall
+}
+
+func (*failingReplyCaller) Call(context.Context, string, *urp.Type, *urp.Method, []any) (any, []any, error) {
+	return nil, nil, nil
+}
+
+func (c *failingReplyCaller) SendReplyAsync(tid string, m *urp.Method, _ any, _ bool) error {
+	c.mu.Lock()
+	c.attempts = append(c.attempts, replyCall{tid: tid, method: m})
+	c.mu.Unlock()
+	return errDeferredReply
+}
+
+func (c *failingReplyCaller) record() []replyCall {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return append([]replyCall(nil), c.attempts...)
+}
+
+// TestInteractionDeferredReplyFailureLogsWarn verifies that a failed deferred
+// reply is never silent: every path that writes a void reply emits one WARN
+// with the cause and still attempts the reply (nothing is stranded).
+func TestInteractionDeferredReplyFailureLogsWarn(t *testing.T) {
+	cases := []struct {
+		name  string
+		call  *urp.IncomingCall
+		setup func(*Interaction)
+	}{
+		{
+			name: "unknown method",
+			call: &urp.IncomingCall{TID: "unknown-method", Method: uno.Select},
+		},
+		{
+			name: "closed interaction",
+			call: testHandleCall("closed"),
+			setup: func(i *Interaction) {
+				i.Close()
+			},
+		},
+		{
+			name: "deferred reply after policy",
+			call: testHandleCall("deferred"),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				caller := &failingReplyCaller{}
+				buf := new(bytes.Buffer)
+				logger := slog.New(slog.NewTextHandler(buf, nil))
+
+				i := NewInteraction(context.Background(), caller, AbortAllHandler{}, logger)
+				defer i.Close()
+
+				if tc.setup != nil {
+					tc.setup(i)
+				}
+
+				if _, err := i.Handle(tc.call); err != nil {
+					t.Fatalf("Handle: %v", err)
+				}
+
+				synctest.Wait()
+
+				attempts := caller.record()
+				if len(attempts) != 1 || attempts[0].tid != tc.call.TID || attempts[0].method != tc.call.Method {
+					t.Fatalf("reply attempts = %+v, want exactly one for %q/%v", attempts, tc.call.TID, tc.call.Method)
+				}
+
+				out := buf.String()
+				for _, want := range []string{"level=WARN", "interaction: deferred reply failed", errDeferredReply.Error()} {
+					if !strings.Contains(out, want) {
+						t.Fatalf("log %q missing %q", out, want)
+					}
+				}
+			})
+		})
+	}
+}
+
 func TestInteractionDeferredReplyAndEvidence(t *testing.T) {
-	sc := &scriptedCaller{replies: make(chan replyCall, 4)}
+	synctest.Test(t, func(t *testing.T) {
+		sc := &scriptedCaller{replies: make(chan replyCall, 4)}
 
-	h := NewInteraction(context.Background(), sc, PasswordAwareHandler{Password: "secret"}, nil)
-	defer h.Close()
+		h := NewInteraction(context.Background(), sc, PasswordAwareHandler{Password: "secret"}, nil)
+		defer h.Close()
 
-	call := &urp.IncomingCall{
-		TID:        "t1",
-		OID:        "exported",
-		Iface:      uno.XInteractionHandler,
-		Method:     uno.Handle,
-		FunctionID: 3,
-		Args:       []any{urp.Interface{OID: "req1", Type: uno.XInteractionRequest}},
-	}
-
-	inline, err := h.Handle(call)
-	if err != nil || inline != nil {
-		t.Fatalf("Handle returned inline reply=%v err=%v", inline, err)
-	}
-
-	select {
-	case r := <-sc.replies:
-		if r.tid != "t1" {
-			t.Fatalf("reply tid = %q", r.tid)
+		call := &urp.IncomingCall{
+			TID:        "t1",
+			OID:        "exported",
+			Iface:      uno.XInteractionHandler,
+			Method:     uno.Handle,
+			FunctionID: 3,
+			Args:       []any{urp.Interface{OID: "req1", Type: uno.XInteractionRequest}},
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("deferred reply never written")
-	}
 
-	if e, _ := h.Evidence(); e != EvidenceEncrypted {
-		t.Fatalf("evidence = %v, want encrypted", e)
-	}
+		inline, err := h.Handle(call)
+		if err != nil || inline != nil {
+			t.Fatalf("Handle returned inline reply=%v err=%v", inline, err)
+		}
+
+		synctest.Wait()
+
+		select {
+		case r := <-sc.replies:
+			if r.tid != "t1" {
+				t.Fatalf("reply tid = %q", r.tid)
+			}
+		default:
+			t.Fatal("deferred reply never written")
+		}
+
+		if e, _ := h.Evidence(); e != EvidenceEncrypted {
+			t.Fatalf("evidence = %v, want encrypted", e)
+		}
+	})
 }
 
 // TestQueryInterfaceVoidAnySkipsSetPassword is a regression test for the
@@ -341,37 +437,41 @@ func TestInteractionDeferredReplyAndEvidence(t *testing.T) {
 // (nil value), not an exception. Sending setPassword to an Abort continuation
 // makes binaryurp reject the unknown method and close the whole bridge.
 func TestQueryInterfaceVoidAnySkipsSetPassword(t *testing.T) {
-	sc := &scriptedCaller{
-		replies:     make(chan replyCall, 4),
-		queryResult: urp.Any{Type: urp.TypeVoid, Value: nil},
-	}
+	synctest.Test(t, func(t *testing.T) {
+		sc := &scriptedCaller{
+			replies:     make(chan replyCall, 4),
+			queryResult: urp.Any{Type: urp.TypeVoid, Value: nil},
+		}
 
-	h := NewInteraction(context.Background(), sc, PasswordAwareHandler{Password: "secret"}, nil)
-	defer h.Close()
+		h := NewInteraction(context.Background(), sc, PasswordAwareHandler{Password: "secret"}, nil)
+		defer h.Close()
 
-	call := &urp.IncomingCall{
-		TID:        "t-void-any",
-		OID:        "exported",
-		Iface:      uno.XInteractionHandler,
-		Method:     uno.Handle,
-		FunctionID: 3,
-		Args:       []any{urp.Interface{OID: "req1", Type: uno.XInteractionRequest}},
-	}
-	_, _ = h.Handle(call)
+		call := &urp.IncomingCall{
+			TID:        "t-void-any",
+			OID:        "exported",
+			Iface:      uno.XInteractionHandler,
+			Method:     uno.Handle,
+			FunctionID: 3,
+			Args:       []any{urp.Interface{OID: "req1", Type: uno.XInteractionRequest}},
+		}
+		_, _ = h.Handle(call)
 
-	select {
-	case <-sc.replies:
-	case <-time.After(5 * time.Second):
-		t.Fatal("deferred reply never written")
-	}
+		synctest.Wait()
 
-	if sc.called(setPasswordMethod) {
-		t.Fatal("setPassword was sent to a continuation that does not support XInteractionPassword")
-	}
+		select {
+		case <-sc.replies:
+		default:
+			t.Fatal("deferred reply never written")
+		}
 
-	if !sc.called(uno.Select) {
-		t.Fatal("policy must still select a continuation (abort) when no password one exists")
-	}
+		if sc.called(setPasswordMethod) {
+			t.Fatal("setPassword was sent to a continuation that does not support XInteractionPassword")
+		}
+
+		if !sc.called(uno.Select) {
+			t.Fatal("policy must still select a continuation (abort) when no password one exists")
+		}
+	})
 }
 
 func TestIsPasswordEventAndEvidenceString(t *testing.T) {
@@ -426,55 +526,63 @@ func testHandleCall(tid string) *urp.IncomingCall { //nolint:funcorder // shared
 // TestInteractionClosedRepliesVoid guards the Unexport-then-Close lifecycle: a
 // callback that reaches a closed handler still gets a reply (SPEC §5.4).
 func TestInteractionClosedRepliesVoid(t *testing.T) {
-	sc := &scriptedCaller{replies: make(chan replyCall, 4)}
-	h := NewInteraction(context.Background(), sc, AbortAllHandler{}, nil)
-	h.Close()
+	synctest.Test(t, func(t *testing.T) {
+		sc := &scriptedCaller{replies: make(chan replyCall, 4)}
+		h := NewInteraction(context.Background(), sc, AbortAllHandler{}, nil)
+		h.Close()
 
-	if _, err := h.Handle(testHandleCall("after-close")); err != nil {
-		t.Fatalf("Handle on closed handler: %v", err)
-	}
-
-	select {
-	case r := <-sc.replies:
-		if r.tid != "after-close" {
-			t.Fatalf("reply tid = %q", r.tid)
+		if _, err := h.Handle(testHandleCall("after-close")); err != nil {
+			t.Fatalf("Handle on closed handler: %v", err)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("closed handler did not reply void")
-	}
+
+		synctest.Wait()
+
+		select {
+		case r := <-sc.replies:
+			if r.tid != "after-close" {
+				t.Fatalf("reply tid = %q", r.tid)
+			}
+		default:
+			t.Fatal("closed handler did not reply void")
+		}
+	})
 }
 
 // TestInteractionHonorsRetryChoice verifies a public InteractionRetry answer is
 // translated into a queryInterface for XInteractionRetry and a select on it,
 // rather than silently aborting via the first continuation.
 func TestInteractionHonorsRetryChoice(t *testing.T) {
-	sc := &scriptedCaller{
-		replies:     make(chan replyCall, 4),
-		queryResult: urp.Any{Type: uno.XInteractionRetry, Value: urp.Interface{OID: "c1"}},
-	}
+	synctest.Test(t, func(t *testing.T) {
+		sc := &scriptedCaller{
+			replies:     make(chan replyCall, 4),
+			queryResult: urp.Any{Type: uno.XInteractionRetry, Value: urp.Interface{OID: "c1"}},
+		}
 
-	h := NewInteraction(context.Background(), sc, PolicyFunc(func(context.Context, Event) Response {
-		return Response{Choice: ChoiceRetry}
-	}), nil)
-	defer h.Close()
+		h := NewInteraction(context.Background(), sc, PolicyFunc(func(context.Context, Event) Response {
+			return Response{Choice: ChoiceRetry}
+		}), nil)
+		defer h.Close()
 
-	if _, err := h.Handle(testHandleCall("retry")); err != nil {
-		t.Fatalf("Handle: %v", err)
-	}
+		if _, err := h.Handle(testHandleCall("retry")); err != nil {
+			t.Fatalf("Handle: %v", err)
+		}
 
-	select {
-	case <-sc.replies:
-	case <-time.After(5 * time.Second):
-		t.Fatal("deferred reply never written")
-	}
+		synctest.Wait()
 
-	if !sc.queried(uno.XInteractionRetry) {
-		t.Fatal("ChoiceRetry did not query XInteractionRetry")
-	}
+		select {
+		case <-sc.replies:
+		default:
+			t.Fatal("deferred reply never written")
+		}
 
-	if !sc.called(uno.Select) {
-		t.Fatal("ChoiceRetry did not select a continuation")
-	}
+		if !sc.queried(uno.XInteractionRetry) {
+			t.Fatal("ChoiceRetry did not query XInteractionRetry")
+		}
+
+		if !sc.called(uno.Select) {
+			t.Fatal("ChoiceRetry did not select a continuation")
+		}
+	})
 }
 
 func TestInteractionSupportsInterface(t *testing.T) {
@@ -516,45 +624,49 @@ func (c *blockingCaller) SendReplyAsync(tid string, m *urp.Method, _ any, _ bool
 }
 
 func TestInteractionQueueBounded(t *testing.T) {
-	bc := &blockingCaller{
-		entered: make(chan struct{}, 1),
-		release: make(chan struct{}),
-		replies: make(chan replyCall, maxHandlerQueueLen+8),
-	}
-
-	h := NewInteraction(context.Background(), bc, AbortAllHandler{}, nil)
-	defer func() {
-		close(bc.release)
-		h.Close()
-	}()
-
-	if _, err := h.Handle(testHandleCall("blocking")); err != nil {
-		t.Fatalf("Handle: %v", err)
-	}
-
-	select {
-	case <-bc.entered:
-	case <-time.After(time.Second):
-		t.Fatal("drain did not start the first callback")
-	}
-
-	for i := range maxHandlerQueueLen {
-		if _, err := h.Handle(testHandleCall(fmt.Sprintf("q-%d", i))); err != nil {
-			t.Fatalf("Handle(q-%d): %v", i, err)
+	synctest.Test(t, func(t *testing.T) {
+		bc := &blockingCaller{
+			entered: make(chan struct{}, 1),
+			release: make(chan struct{}),
+			replies: make(chan replyCall, maxHandlerQueueLen+8),
 		}
-	}
 
-	if got := h.Dropped(); got != 0 {
-		t.Fatalf("Dropped = %d before overflow, want 0", got)
-	}
+		h := NewInteraction(context.Background(), bc, AbortAllHandler{}, nil)
+		defer func() {
+			close(bc.release)
+			h.Close()
+		}()
 
-	if _, err := h.Handle(testHandleCall("overflow")); err != nil {
-		t.Fatalf("Handle(overflow): %v", err)
-	}
+		if _, err := h.Handle(testHandleCall("blocking")); err != nil {
+			t.Fatalf("Handle: %v", err)
+		}
 
-	if got := h.Dropped(); got != 1 {
-		t.Fatalf("Dropped = %d, want 1", got)
-	}
+		synctest.Wait()
+
+		select {
+		case <-bc.entered:
+		default:
+			t.Fatal("drain did not start the first callback")
+		}
+
+		for i := range maxHandlerQueueLen {
+			if _, err := h.Handle(testHandleCall(fmt.Sprintf("q-%d", i))); err != nil {
+				t.Fatalf("Handle(q-%d): %v", i, err)
+			}
+		}
+
+		if got := h.Dropped(); got != 0 {
+			t.Fatalf("Dropped = %d before overflow, want 0", got)
+		}
+
+		if _, err := h.Handle(testHandleCall("overflow")); err != nil {
+			t.Fatalf("Handle(overflow): %v", err)
+		}
+
+		if got := h.Dropped(); got != 1 {
+			t.Fatalf("Dropped = %d, want 1", got)
+		}
+	})
 }
 
 // TestInteractionNoStrandedCallback guards the drain/Handle hand-off: a callback
@@ -565,34 +677,40 @@ func TestInteractionQueueBounded(t *testing.T) {
 // Repeated iterations exercise the narrow scheduling window without a hook in
 // production code.
 func TestInteractionNoStrandedCallback(t *testing.T) {
-	const iterations = 1000
+	synctest.Test(t, func(t *testing.T) {
+		const iterations = 1000
 
-	for iter := range iterations {
-		sc := &scriptedCaller{replies: make(chan replyCall, 4)}
-		h := NewInteraction(context.Background(), sc, AbortAllHandler{}, nil)
+		for iter := range iterations {
+			sc := &scriptedCaller{replies: make(chan replyCall, 4)}
+			h := NewInteraction(context.Background(), sc, AbortAllHandler{}, nil)
 
-		// The first callback starts the drain worker.
-		if _, err := h.Handle(testHandleCall("first")); err != nil {
-			t.Fatalf("iter %d Handle(first): %v", iter, err)
+			// The first callback starts the drain worker.
+			if _, err := h.Handle(testHandleCall("first")); err != nil {
+				t.Fatalf("iter %d Handle(first): %v", iter, err)
+			}
+
+			synctest.Wait()
+
+			select {
+			case <-sc.replies:
+			default:
+				t.Fatalf("iter %d: first reply never written", iter)
+			}
+
+			// Enqueue a second callback right as the first drain may be exiting.
+			if _, err := h.Handle(testHandleCall("second")); err != nil {
+				t.Fatalf("iter %d Handle(second): %v", iter, err)
+			}
+
+			synctest.Wait()
+
+			select {
+			case <-sc.replies:
+			default:
+				t.Fatalf("iter %d: second reply never written (stranded callback)", iter)
+			}
+
+			h.Close()
 		}
-
-		select {
-		case <-sc.replies:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("iter %d: first reply never written", iter)
-		}
-
-		// Enqueue a second callback right as the first drain may be exiting.
-		if _, err := h.Handle(testHandleCall("second")); err != nil {
-			t.Fatalf("iter %d Handle(second): %v", iter, err)
-		}
-
-		select {
-		case <-sc.replies:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("iter %d: second reply never written (stranded callback)", iter)
-		}
-
-		h.Close()
-	}
+	})
 }

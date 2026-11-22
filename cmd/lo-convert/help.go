@@ -4,7 +4,6 @@
 package main
 
 import (
-	"flag"
 	"fmt"
 	"os"
 )
@@ -22,9 +21,9 @@ Display help for a command.
 }
 
 // cmdHelp implements `help [command]`.
-func cmdHelp(args []string, fs *flag.FlagSet) int {
+func cmdHelp(args []string) int {
 	if len(args) == 0 {
-		usage(fs)
+		usage()
 		return exitOK
 	}
 
@@ -49,7 +48,7 @@ func cmdHelp(args []string, fs *flag.FlagSet) int {
 		return exitOK
 	default:
 		fmt.Fprintf(os.Stderr, "lo-convert: unknown command %q\n", args[0])
-		usage(fs)
+		usage()
 		return exitUsage
 	}
 }

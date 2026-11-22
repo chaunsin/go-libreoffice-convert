@@ -312,47 +312,65 @@ func waitExit(p *process, timeout time.Duration) bool {
 }
 
 func waitProcSwap(r *Runtime, w *worker, old *process, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
 
-	for time.Now().Before(deadline) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+
+	for {
 		if currentProc(r, w) != old {
 			return true
 		}
 
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			return false
+		}
 	}
-
-	return false
 }
 
 func waitListening(addr string, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
 
-	for time.Now().Before(deadline) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+
+	for {
 		conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
 		if err == nil {
 			_ = conn.Close()
 			return true
 		}
 
-		time.Sleep(20 * time.Millisecond)
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			return false
+		}
 	}
-
-	return false
 }
 
 func waitNotListening(addr string, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
 
-	for time.Now().Before(deadline) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+
+	for {
 		conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
 		if err == nil {
 			_ = conn.Close()
 			return false
 		}
 
-		time.Sleep(20 * time.Millisecond)
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			return true
+		}
 	}
-
-	return true
 }

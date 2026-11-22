@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -434,6 +435,27 @@ func TestOptionSetters(t *testing.T) {
 
 	if !dialCalled {
 		t.Errorf("WithPoolDial injected function not invoked")
+	}
+}
+
+type failingTransport struct{ err error }
+
+func (f failingTransport) DialContext(context.Context, string, string) (net.Conn, error) {
+	return nil, f.err
+}
+
+func TestWithTransportDialWiresFailure(t *testing.T) {
+	want := errors.New("dial failed")
+	o := defaultOptions()
+	WithTransportDial(failingTransport{err: want})(&o)
+
+	if o.PoolDial == nil {
+		t.Fatal("WithTransportDial did not install a pool dial")
+	}
+
+	_, err := o.PoolDial(context.Background(), "127.0.0.1:2002", slog.Default())
+	if !errors.Is(err, want) {
+		t.Fatalf("PoolDial error = %v, want %v", err, want)
 	}
 }
 

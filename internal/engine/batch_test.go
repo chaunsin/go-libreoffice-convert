@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -26,6 +27,7 @@ type scriptedExec struct {
 	running  int
 	maxRun   int
 	delay    time.Duration
+	started  chan string // optional: non-blocking signal of each dispatched source
 }
 
 func (s *scriptedExec) run(ctx context.Context, req Request) Result {
@@ -36,6 +38,13 @@ func (s *scriptedExec) run(ctx context.Context, req Request) Result {
 		s.maxRun = s.running
 	}
 	s.mu.Unlock()
+
+	if s.started != nil {
+		select {
+		case s.started <- req.Source:
+		default:
+		}
+	}
 
 	select {
 	case <-time.After(s.delay):
@@ -119,34 +128,53 @@ func TestConvertBatchConcurrencyCap(t *testing.T) {
 }
 
 func TestConvertBatchCancelMarksUndelivered(t *testing.T) {
-	script := &scriptedExec{failures: map[string]error{}, delay: 80 * time.Millisecond}
-	c := fakeConverter(1, script.run)
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan string, 1)
+		script := &scriptedExec{failures: map[string]error{}, delay: 80 * time.Millisecond, started: started}
+		c := fakeConverter(1, script.run)
 
-	ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(context.Background())
 
-	go func() {
-		time.Sleep(30 * time.Millisecond)
+		type batchOutcome struct {
+			results []Result
+			err     error
+		}
+
+		done := make(chan batchOutcome, 1)
+
+		go func() {
+			results, err := c.ConvertBatch(ctx, reqs("first", "second", "third", "fourth"))
+			done <- batchOutcome{results: results, err: err}
+		}()
+
+		if src := <-started; src != "first" {
+			t.Fatalf("first dispatched source = %q, want first", src)
+		}
+
 		cancel()
-	}()
+		synctest.Wait()                    // the pump has stopped dispatching; the in-flight task is timer-blocked
+		time.Sleep(100 * time.Millisecond) // advance the fake clock past the in-flight task's delay
 
-	results, err := c.ConvertBatch(ctx, reqs("first", "second", "third", "fourth"))
-	if err != nil {
-		t.Fatalf("cancellation must not surface a wholesale error: %v", err)
-	}
-
-	if results[0].Err != nil {
-		t.Fatalf("completed item carries an error: %v", results[0].Err)
-	}
-
-	for i := 1; i < 4; i++ {
-		if results[i].Err == nil {
-			t.Fatalf("item %d was neither processed nor marked", i)
+		out := <-done
+		if out.err != nil {
+			t.Fatalf("cancellation must not surface a wholesale error: %v", out.err)
 		}
 
-		if !errors.Is(results[i].Err, context.Canceled) {
-			t.Fatalf("item %d err = %v, want context.Canceled chain", i, results[i].Err)
+		results := out.results
+		if results[0].Err != nil {
+			t.Fatalf("completed item carries an error: %v", results[0].Err)
 		}
-	}
+
+		for i := 1; i < 4; i++ {
+			if results[i].Err == nil {
+				t.Fatalf("item %d was neither processed nor marked", i)
+			}
+
+			if !errors.Is(results[i].Err, context.Canceled) {
+				t.Fatalf("item %d err = %v, want context.Canceled chain", i, results[i].Err)
+			}
+		}
+	})
 }
 
 // TestConvertBatchCallerDeadlineBoundsInFlight verifies B3: in-flight tasks are
@@ -234,44 +262,46 @@ func TestConvertStreamOrderAndSingleFailure(t *testing.T) {
 }
 
 func TestConvertStreamSlowConsumerBackpressure(t *testing.T) {
-	script := &scriptedExec{delay: 5 * time.Millisecond}
-	c := fakeConverter(2, script.run)
-	c.opts.StreamPrefetch = 2
+	synctest.Test(t, func(t *testing.T) {
+		script := &scriptedExec{delay: 5 * time.Millisecond}
+		c := fakeConverter(2, script.run)
+		c.opts.StreamPrefetch = 2
 
-	in := make(chan Request)
-	go func() {
-		defer close(in)
+		in := make(chan Request)
+		go func() {
+			defer close(in)
 
-		for _, r := range reqs("a", "b", "c", "d", "e", "f", "g", "h") {
-			select {
-			case in <- r:
-			case <-time.After(2 * time.Second):
-				t.Error("producer blocked: no backpressure")
-				return
+			for _, r := range reqs("a", "b", "c", "d", "e", "f", "g", "h") {
+				select {
+				case in <- r:
+				case <-time.After(2 * time.Second):
+					t.Error("producer blocked: no backpressure")
+					return
+				}
 			}
+		}()
+
+		results := c.ConvertStream(context.Background(), in)
+
+		var mu sync.Mutex
+
+		consumed := 0
+
+		for range results {
+			mu.Lock()
+			consumed++
+			mu.Unlock()
+			time.Sleep(15 * time.Millisecond) // slower than production; fake clock under synctest
 		}
-	}()
 
-	results := c.ConvertStream(context.Background(), in)
+		if consumed != 8 {
+			t.Fatalf("consumed = %d", consumed)
+		}
 
-	var mu sync.Mutex
-
-	consumed := 0
-
-	for range results {
-		mu.Lock()
-		consumed++
-		mu.Unlock()
-		time.Sleep(15 * time.Millisecond) // slower than production
-	}
-
-	if consumed != 8 {
-		t.Fatalf("consumed = %d", consumed)
-	}
-
-	if got := script.maxConcurrent(); got > 2 {
-		t.Fatalf("max concurrent = %d, want <= 2", got)
-	}
+		if got := script.maxConcurrent(); got > 2 {
+			t.Fatalf("max concurrent = %d, want <= 2", got)
+		}
+	})
 }
 
 func TestConvertStreamCancelStopsInput(t *testing.T) {
@@ -363,7 +393,7 @@ func TestValidateRequest(t *testing.T) {
 	c.log = testLogger()
 
 	good := Request{Source: dir + "/in.docx", Destination: dir + "/out.pdf", Format: "pdf", AutoDetectFilter: true}
-	if err := c.validateRequest(good); err != nil {
+	if _, err := c.validateRequestWithSource(good); err != nil {
 		t.Fatalf("valid request rejected: %v", err)
 	}
 
@@ -372,7 +402,7 @@ func TestValidateRequest(t *testing.T) {
 		{Source: dir + "/in.docx", Destination: dir + "/out.pdf", FilterName: "writer_pdf_Export"},
 	}
 	for i, r := range cases {
-		if err := c.validateRequest(r); err != nil {
+		if _, err := c.validateRequestWithSource(r); err != nil {
 			t.Fatalf("case %d rejected: %v", i, err)
 		}
 	}
@@ -391,7 +421,7 @@ func TestValidateRequest(t *testing.T) {
 	}
 	for _, tc := range bad {
 		t.Run(tc.name, func(t *testing.T) {
-			err := c.validateRequest(tc.req)
+			_, err := c.validateRequestWithSource(tc.req)
 			if !errors.Is(err, ErrInvalidRequest) {
 				t.Fatalf("err = %v, want ErrInvalidRequest chain", err)
 			}
@@ -402,13 +432,34 @@ func TestValidateRequest(t *testing.T) {
 	c.opts.Limits.AllowedDirs = []string{dir}
 	c.allowedDirs = resolveAllowedDirs(c.opts.Limits.AllowedDirs)
 
-	if err := c.validateRequest(good); err != nil {
+	if _, err := c.validateRequestWithSource(good); err != nil {
 		t.Fatalf("inside whitelist rejected: %v", err)
 	}
 
 	bad2 := Request{Source: "/etc/passwd", Destination: dir + "/out", Format: "pdf", AutoDetectFilter: true}
-	if err := c.validateRequest(bad2); !errors.Is(err, ErrInvalidRequest) {
+	if _, err := c.validateRequestWithSource(bad2); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("outside whitelist err = %v", err)
+	}
+}
+
+func TestPrefetchIsIndependentOfWorkerLimit(t *testing.T) {
+	c := &Converter{
+		sem:  make(chan struct{}, 1),
+		opts: defaultOptions(),
+	}
+
+	if got := c.prefetch(); got != defaultStreamPrefetch {
+		t.Fatalf("prefetch = %d, want %d", got, defaultStreamPrefetch)
+	}
+
+	c.maxWorkers = 4
+	if got := c.workerLimit(); got != 4 {
+		t.Fatalf("workerLimit = %d, want 4", got)
+	}
+
+	c.opts.StreamPrefetch = 9
+	if got := c.prefetch(); got != 9 {
+		t.Fatalf("configured prefetch = %d, want 9", got)
 	}
 }
 

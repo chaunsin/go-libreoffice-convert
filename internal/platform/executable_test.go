@@ -24,15 +24,6 @@ func TestDiscoverExecutableExplicitValid(t *testing.T) {
 	if path != exe {
 		t.Errorf("DiscoverExecutable(%q) = %q, want %q", exe, path, exe)
 	}
-
-	aliasPath, err := FindExecutable(exe)
-	if err != nil {
-		t.Fatalf("FindExecutable(%q) unexpected error: %v", exe, err)
-	}
-
-	if aliasPath != exe {
-		t.Errorf("FindExecutable(%q) = %q, want %q", exe, aliasPath, exe)
-	}
 }
 
 func TestDiscoverExecutableExplicitNotFound(t *testing.T) {
@@ -223,10 +214,6 @@ func TestDiscoverExecutableNotFound(t *testing.T) {
 
 	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("expected errors.Is(err, ErrNotFound), got %v", err)
-	}
-
-	if !errors.Is(err, ErrExecutableNotFound) {
-		t.Errorf("expected errors.Is(err, ErrExecutableNotFound), got %v", err)
 	}
 }
 

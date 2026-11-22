@@ -19,13 +19,15 @@ func (r *Runtime) supervise(w *worker) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go func() {
+	// Track the stopCh watcher in wg so Close's wg.Wait does not return before
+	// it exits. supervise's own wg count keeps Add concurrent with Wait safe.
+	r.wg.Go(func() {
 		select {
 		case <-r.stopCh:
 			cancel()
 		case <-ctx.Done():
 		}
-	}()
+	})
 
 	for {
 		r.mu.Lock()
@@ -76,7 +78,11 @@ func (r *Runtime) supervise(w *worker) {
 		}
 
 		if err := waitReady(ctx, restarted, w.port, r.cfg.StartupTimeout); err != nil {
-			restarted.stop(r.cfg.ShutdownTimeout)
+			if stopErr := restarted.stop(r.cfg.ShutdownTimeout); stopErr != nil {
+				r.cfg.Logger.ErrorContext(ctx, "standalone: restarted worker cleanup failed",
+					"worker", w.id, "endpoint", endpoint(w.port), "error", stopErr)
+			}
+
 			r.cfg.Logger.ErrorContext(ctx, "standalone: restarted worker not ready, worker stays down",
 				"worker", w.id, "endpoint", endpoint(w.port), "error", err)
 			return
@@ -85,7 +91,11 @@ func (r *Runtime) supervise(w *worker) {
 		r.mu.Lock()
 		if r.closing {
 			r.mu.Unlock()
-			restarted.stop(r.cfg.ShutdownTimeout)
+
+			if stopErr := restarted.stop(r.cfg.ShutdownTimeout); stopErr != nil {
+				r.cfg.Logger.ErrorContext(ctx, "standalone: restarted worker cleanup failed",
+					"worker", w.id, "endpoint", endpoint(w.port), "error", stopErr)
+			}
 			return
 		}
 

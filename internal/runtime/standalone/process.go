@@ -65,36 +65,41 @@ func startProcess(exe string, port int, dirs workerDirs) (*process, error) {
 
 // waitReady polls the loopback port until the acceptor listens. Process ready
 // is not service ready: the engine's UNO handshake confirms the latter
-// (design.md §6.5).
-func waitReady(ctx context.Context, p *process, port int, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
+// (design.md §6.5). timeout is the deadline for this readiness attempt; a
+// shorter deadline carried by parent takes precedence.
+func waitReady(parent context.Context, p *process, port int, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+
 	addr := endpoint(port)
+	dialer := net.Dialer{Timeout: 200 * time.Millisecond}
+
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
 
 	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
+		// An exited process never becomes ready; report that ahead of a dial.
 		select {
 		case <-p.done:
 			return fmt.Errorf("standalone: soffice exited before listening on %s", addr)
 		default:
 		}
 
-		conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+		conn, err := dialer.DialContext(ctx, "tcp", addr)
 		if err == nil {
 			_ = conn.Close()
 			return nil
 		}
 
-		if time.Now().After(deadline) {
-			return fmt.Errorf("standalone: timeout waiting for %s: %w", addr, err)
-		}
-
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
+			if parent.Err() != nil {
+				return parent.Err()
+			}
+			return fmt.Errorf("standalone: timeout waiting for %s: %w", addr, err)
+		case <-p.done:
+			return fmt.Errorf("standalone: soffice exited before listening on %s", addr)
+		case <-ticker.C:
 		}
 	}
 }
@@ -102,15 +107,29 @@ func waitReady(ctx context.Context, p *process, port int, timeout time.Duration)
 // stop terminates a process the SDK started: graceful signal to the whole
 // process group, wait, then group kill (design.md §6.7). Group-wide signaling
 // reaps grandchildren that would otherwise be orphaned. It never signals a
-// process it did not start.
-func (p *process) stop(timeout time.Duration) {
+// process it did not start. Both waits are bounded: if the group kill fails
+// (EPERM/already reaped) or the process is uninterruptible, cmd.Wait may never
+// return, so an unbounded receive here would hang the caller forever.
+func (p *process) stop(timeout time.Duration) error {
+	// A process that already exited cannot be signaled; p.done below is the
+	// authoritative outcome, so the graceful-signal error is benign.
 	_ = platform.GracefulSignal(p.cmd.Process)
+
 	select {
 	case <-p.done:
-		return
+		return nil
 	case <-time.After(timeout):
 	}
 
-	_ = platform.KillGroup(p.cmd.Process)
-	<-p.done
+	killErr := platform.KillGroup(p.cmd.Process)
+	select {
+	case <-p.done:
+		return nil
+	case <-time.After(timeout):
+	}
+
+	if killErr != nil {
+		return fmt.Errorf("standalone: kill process %d: %w; process did not exit within %s", p.cmd.Process.Pid, killErr, timeout)
+	}
+	return fmt.Errorf("standalone: timeout waiting for process %d to exit within %s after kill", p.cmd.Process.Pid, timeout)
 }

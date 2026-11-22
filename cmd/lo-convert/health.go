@@ -30,8 +30,8 @@ Notes:
 `)
 }
 
-// cmdHealth implements `health`: probe the Runtime and require a non-empty
-// capability table (FR-11). Exit 0 healthy, 1 not.
+// cmdHealth implements `health`: probe capabilities and require a non-empty
+// filter table (FR-11). Exit 0 healthy, 1 not.
 func cmdHealth(parent context.Context, args []string, cfg func() []loconvert.Option) int {
 	fs := flag.NewFlagSet("health", flag.ContinueOnError)
 	fs.Usage = healthUsage

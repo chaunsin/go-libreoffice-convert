@@ -68,17 +68,17 @@ func TestCheckWhitelist(t *testing.T) {
 	c.allowedDirs = resolveAllowedDirs(c.opts.Limits.AllowedDirs)
 
 	inside := filepath.Join(allowed, "ok.docx")
-	if err := c.checkWhitelist(inside); err != nil {
+	if _, err := c.resolveWhitelisted(inside); err != nil {
 		t.Fatalf("inside path rejected: %v", err)
 	}
 	// A missing file inside an allowed directory is still whitelisted (the
 	// whitelist compares locations, not existence).
-	if err := c.checkWhitelist(filepath.Join(allowed, "missing.docx")); err != nil {
+	if _, err := c.resolveWhitelisted(filepath.Join(allowed, "missing.docx")); err != nil {
 		t.Fatalf("missing inside path rejected: %v", err)
 	}
 
 	outside := filepath.Join(dir, "other", "bad.docx")
-	if err := c.checkWhitelist(outside); err == nil {
+	if _, err := c.resolveWhitelisted(outside); err == nil {
 		t.Fatal("outside path accepted")
 	}
 
@@ -92,13 +92,13 @@ func TestCheckWhitelist(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 
-	if err := c.checkWhitelist(symlink); err == nil {
+	if _, err := c.resolveWhitelisted(symlink); err == nil {
 		t.Fatal("symlink escape accepted")
 	}
 
 	// Empty whitelist means the feature is off.
 	c.opts.Limits.AllowedDirs = nil
-	if err := c.checkWhitelist("/anywhere/else"); err != nil {
+	if _, err := c.resolveWhitelisted("/anywhere/else"); err != nil {
 		t.Fatalf("disabled whitelist rejected a path: %v", err)
 	}
 }
@@ -110,7 +110,7 @@ func TestCheckWhitelistConfiguredButNoBasesDenies(t *testing.T) {
 	c.opts.Limits.AllowedDirs = []string{"/configured/whitelist"}
 	c.allowedDirs = nil
 
-	if err := c.checkWhitelist(filepath.Join(t.TempDir(), "file.docx")); err == nil {
+	if _, err := c.resolveWhitelisted(filepath.Join(t.TempDir(), "file.docx")); err == nil {
 		t.Fatal("path accepted although no whitelist base resolved")
 	}
 }
@@ -491,7 +491,7 @@ func TestExportDestinationTOCTOU(t *testing.T) {
 	dest := filepath.Join(link, "out.pdf")
 
 	// At validation time the link resolves inside the whitelist.
-	if err := c.checkWhitelist(dest); err != nil {
+	if _, err := c.resolveWhitelisted(dest); err != nil {
 		t.Fatalf("initial whitelist check: %v", err)
 	}
 
@@ -616,7 +616,7 @@ func TestValidateRequestSelfOverwrite(t *testing.T) {
 		req := base
 		req.Destination = src
 
-		if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
+		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
 			t.Fatalf("same path err = %v, want ErrInvalidRequest", err)
 		}
 	})
@@ -630,7 +630,7 @@ func TestValidateRequestSelfOverwrite(t *testing.T) {
 		req := base
 		req.Destination = hard
 
-		if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
+		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
 			t.Fatalf("hard link err = %v, want ErrInvalidRequest", err)
 		}
 	})
@@ -644,7 +644,7 @@ func TestValidateRequestSelfOverwrite(t *testing.T) {
 		req := base
 		req.Destination = sym
 
-		if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
+		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
 			t.Fatalf("symlink err = %v, want ErrInvalidRequest", err)
 		}
 	})
@@ -658,7 +658,7 @@ func TestValidateRequestSelfOverwrite(t *testing.T) {
 		req := base
 		req.Destination = filepath.Join(alias, "input.docx")
 
-		if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
+		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
 			t.Fatalf("symlinked dir err = %v, want ErrInvalidRequest", err)
 		}
 	})
@@ -675,7 +675,7 @@ func TestValidateRequestSelfOverwrite(t *testing.T) {
 		}
 
 		req := Request{Source: srcLink, Destination: target, Format: "pdf", AutoDetectFilter: true}
-		if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
+		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
 			t.Fatalf("source symlink err = %v, want ErrInvalidRequest", err)
 		}
 	})
@@ -684,7 +684,7 @@ func TestValidateRequestSelfOverwrite(t *testing.T) {
 		req := base
 		req.Destination = filepath.Join(dir, "output.pdf")
 
-		if err := c.validateRequest(req); err != nil {
+		if _, err := c.validateRequestWithSource(req); err != nil {
 			t.Fatalf("distinct destination rejected: %v", err)
 		}
 	})
@@ -708,12 +708,12 @@ func TestValidateRequestOverwrite(t *testing.T) {
 	}
 
 	req := Request{Source: src, Destination: dest, Format: "pdf", AutoDetectFilter: true}
-	if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
+	if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("existing dest with Overwrite=false err = %v, want ErrInvalidRequest", err)
 	}
 
 	req.Overwrite = true
-	if err := c.validateRequest(req); err != nil {
+	if _, err := c.validateRequestWithSource(req); err != nil {
 		t.Fatalf("existing dest with Overwrite=true rejected: %v", err)
 	}
 }

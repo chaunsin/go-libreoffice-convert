@@ -131,6 +131,7 @@ type Pool struct {
 	reconnects atomic.Int64
 	lastErr    atomic.Value // lastErrBox wrapping the last background error
 	closeOnce  sync.Once
+	closeErr   error // set inside closeOnce, safe to read after Do returns
 	healthStop chan struct{}
 	healthDone chan struct{}
 }
@@ -423,8 +424,6 @@ func (p *Pool) Stats() Stats {
 // blocked acquirers wake with ErrClosed. Sessions are closed outside p.mu so a
 // slow Close never stalls Acquire/Release/Stats behind the pool lock.
 func (p *Pool) Close() error {
-	var errs []error
-
 	p.closeOnce.Do(func() {
 		close(p.healthStop)
 
@@ -441,15 +440,18 @@ func (p *Pool) Close() error {
 		p.signalChange()
 		p.mu.Unlock()
 
+		var errs []error
+
 		for _, w := range workers {
 			if e := w.Conn().Close(); e != nil {
 				errs = append(errs, e)
 			}
 		}
 
+		p.closeErr = errors.Join(errs...)
 		<-p.healthDone
 	})
-	return errors.Join(errs...)
+	return p.closeErr
 }
 
 // shouldRecycle reports whether w hit a recycling threshold. It must be called

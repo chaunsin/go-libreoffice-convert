@@ -98,7 +98,7 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `"password"` | `string` | 加密文档密码，作为 `MediaDescriptor.Password` 传给 LO；**解密在 LO 进程内完成**，SDK 不接触明文/密钥、不落盘/缓存/记录日志 |
 | `"filter"` | `string` | 显式内部 FilterName（优先级最高，覆盖格式匹配） |
 | `"readOnly"` | `bool` | 只读加载，建议 true 避免 LO 生成锁文件。**SDK 零值为 false；`lo-convert` CLI 默认 true（安全默认），两者差异是显式设计** |
-| `"overwrite"` | `bool` | 为 spec 兼容而接受，**当前无实际效果**（目标总是被原子替换） |
+| `"overwrite"` | `bool` | 是否允许替换已存在的目标路径（默认 `true`）；为 `false` 时若 path 模式的目标已存在则拒绝替换（`INVALID_CONFIG`）。`DestinationWriter` 模式没有目标路径，该键不适用 |
 | `"timeout"` | `time.Duration` | 每任务期限（L2） |
 
 `Result`：`InputPath/OutputPath/InputFormat/OutputFormat`、`FilterName`（引擎实际解析使用的内部过滤器）、`Size`、`Duration`（端到端墙钟）、`LoadDuration`/`ExportDuration`（加载/导出阶段耗时，FR-06 基准用）、`OutputValidated`（静态签名表是否校验了输出；未注册格式降级为存在+非空并标 false，A10）、`WorkerID`、`LibreOfficeVersion`、`Err`（批量/流式/迭代器的单项失败，nil 即成功）、`Status`（终态 `TaskStatus`，见 §3.2）。`Convert` 同时把失败作为第二个返回值。

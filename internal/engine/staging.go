@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -383,8 +384,8 @@ func (c *Converter) exportTemp(req Request) (string, error) {
 			return "", err
 		}
 
-		base := baseName(dest)
-		dir = dirName(dest)
+		base := filepath.Base(dest)
+		dir = filepath.Dir(dest)
 		pattern = base + ".tmp-*"
 	}
 

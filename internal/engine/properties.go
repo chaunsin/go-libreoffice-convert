@@ -5,12 +5,21 @@ package engine
 
 import (
 	"fmt"
+	"maps"
 	"math"
-	"sort"
+	"slices"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 )
+
+// urpBool, urpShort and urpString build typed UNO Any values for the
+// mandatory load/store properties.
+func urpBool(v bool) urp.Any   { return urp.Any{Type: urp.TypeBoolean, Value: v} }
+func urpShort(v int16) urp.Any { return urp.Any{Type: urp.TypeShort, Value: v} }
+func urpString(v string) urp.Any {
+	return urp.Any{Type: urp.TypeString, Value: v}
+}
 
 // protectedLoadOptions are MediaDescriptor keys the engine fixes for security
 // (FR-05): hidden load, macros never execute, no external updates. LoadOptions
@@ -82,12 +91,7 @@ func propertyValues(m map[string]any) ([]any, error) {
 		return nil, nil
 	}
 
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(m))
 
 	out := make([]any, 0, len(keys))
 

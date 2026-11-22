@@ -85,6 +85,38 @@ type WorkerMetric struct {
 	ConnectedAt time.Time
 }
 
+// Metrics returns the cumulative counter snapshot (AC-030) enriched with
+// point-in-time admission, worker and export-duration dimensions. Reading it
+// does not take one consistent snapshot across fields: counters are atomic
+// reads and the worker slice is copied under the pool lock.
+func (c *Converter) Metrics() Metrics {
+	m := c.m.snapshot(c.temp)
+	m.QueueDepth = len(c.queue)
+	m.ActiveTasks = int(c.m.inFlight.Load())
+
+	if c.p == nil {
+		return m
+	}
+
+	ps := c.p.Stats()
+	m.WorkersIdle = ps.Idle
+	m.WorkersBusy = ps.Busy
+	m.WorkersUnhealthy = ps.Unhealthy
+	m.WorkersReconnecting = ps.Reconnecting
+	m.WorkersRemoved = ps.Removed
+	m.Reconnects = uint64(ps.Reconnects)
+
+	for _, ws := range c.p.WorkerStats() {
+		m.Workers = append(m.Workers, WorkerMetric{
+			Endpoint:    ws.Endpoint,
+			State:       ws.State.String(),
+			Tasks:       ws.Tasks,
+			ConnectedAt: ws.ConnectedAt,
+		})
+	}
+	return m
+}
+
 // metricsCounters holds the atomic counters embedded in the Converter.
 type metricsCounters struct {
 	started     atomic.Uint64
@@ -188,36 +220,4 @@ func (m *metricsCounters) snapshot(t *tempSpace) Metrics {
 		ExportTotalNs: m.exportTotalNs.Load(),
 		ExportMaxNs:   m.exportMaxNs.Load(),
 	}
-}
-
-// Metrics returns the cumulative counter snapshot (AC-030) enriched with
-// point-in-time admission, worker and export-duration dimensions. Reading it
-// does not take one consistent snapshot across fields: counters are atomic
-// reads and the worker slice is copied under the pool lock.
-func (c *Converter) Metrics() Metrics {
-	m := c.m.snapshot(c.temp)
-	m.QueueDepth = len(c.queue)
-	m.ActiveTasks = int(c.m.inFlight.Load())
-
-	if c.p == nil {
-		return m
-	}
-
-	ps := c.p.Stats()
-	m.WorkersIdle = ps.Idle
-	m.WorkersBusy = ps.Busy
-	m.WorkersUnhealthy = ps.Unhealthy
-	m.WorkersReconnecting = ps.Reconnecting
-	m.WorkersRemoved = ps.Removed
-	m.Reconnects = uint64(ps.Reconnects)
-
-	for _, ws := range c.p.WorkerStats() {
-		m.Workers = append(m.Workers, WorkerMetric{
-			Endpoint:    ws.Endpoint,
-			State:       ws.State.String(),
-			Tasks:       ws.Tasks,
-			ConnectedAt: ws.ConnectedAt,
-		})
-	}
-	return m
 }

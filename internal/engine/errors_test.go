@@ -54,7 +54,7 @@ func TestClassifyFullTable(t *testing.T) {
 		{"errno path error", &os.PathError{Op: "open", Path: "/x", Err: syscall.EACCES}, CodeIO},
 		// A bare null load carries no encryption evidence: LibreOffice aborts
 		// password prompts and unrecognizable content the same way, so only
-		// sniffed container evidence upgrades the mapping (sniff.go).
+		// probed container evidence upgrades the mapping (interaction.ProbeEncrypted).
 		{"load aborted", uno.ErrLoadAborted, CodeIO},
 		{
 			"load aborted with evidence",

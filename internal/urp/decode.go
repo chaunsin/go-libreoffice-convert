@@ -298,7 +298,7 @@ func (d *decoder) readValue(t *Type) (any, error) {
 		}
 
 		n := int32(v)
-		if len(t.Values) > 0 && !containsInt32(t.Values, n) {
+		if len(t.Values) > 0 && !slices.Contains(t.Values, n) {
 			return nil, fmt.Errorf("urp: unknown value %d for enum %s", n, t.Name)
 		}
 		return n, nil
@@ -430,8 +430,4 @@ func (d *decoder) done() error {
 		return fmt.Errorf("urp: block contains %d excess bytes", d.remaining())
 	}
 	return nil
-}
-
-func containsInt32(values []int32, v int32) bool {
-	return slices.Contains(values, v)
 }

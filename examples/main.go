@@ -21,7 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -91,19 +91,15 @@ func sceneNames() []string {
 		names = append(names, name)
 	}
 
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
 func usage(w *os.File) {
 	_, _ = fmt.Fprintln(w, "usage: go run ./examples <scenario> [args]")
 	_, _ = fmt.Fprintln(w, "\nscenarios:")
-	_, _ = fmt.Fprintln(w, "  "+joinLines(sceneNames()))
-	_, _ = fmt.Fprintln(w, "\nenv: LO_ENDPOINT / EXAMPLE_ENDPOINT, EXAMPLE_FIXTURE_DIR, EXAMPLE_ENDPOINTS")
-}
-
-func joinLines(names []string) string {
-	return strings.Join(names, "\n  ")
+	_, _ = fmt.Fprintln(w, "  "+strings.Join(sceneNames(), "\n  "))
+	_, _ = fmt.Fprintln(w, "\nenv: LO_ENDPOINT / EXAMPLE_ENDPOINT, EXAMPLE_FIXTURE_DIR, EXAMPLE_ENDPOINTS, LO_EXECUTABLE (standalone only)")
 }
 
 // endpoint resolves the URP endpoint shared by every scenario.

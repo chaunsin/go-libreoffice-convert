@@ -11,10 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
-
-	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
 )
 
 func TestSourcePath(t *testing.T) {
@@ -334,28 +334,79 @@ func TestTempSpaceEdgeCases(t *testing.T) {
 	})
 
 	t.Run("waitTotal increases after backpressure wait", func(t *testing.T) {
-		if err := s.reserve(context.Background(), 50); err != nil {
-			t.Fatalf("reserve: %v", err)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			// Create the space inside the bubble so its wake channel belongs
+			// to the bubble and synctest.Wait can see the waiter as blocked.
+			s := newTempSpace("dir", 50)
+			if err := s.reserve(context.Background(), 50); err != nil {
+				t.Fatalf("reserve: %v", err)
+			}
 
-		done := make(chan struct{})
+			done := make(chan struct{})
 
-		go func() {
-			_ = s.reserve(context.Background(), 10)
+			go func() {
+				_ = s.reserve(context.Background(), 10)
 
-			close(done)
-		}()
+				close(done)
+			}()
 
-		time.Sleep(20 * time.Millisecond)
-		s.release(50)
-		<-done
+			synctest.Wait()                   // the second reserve is now blocked on the quota
+			time.Sleep(20 * time.Millisecond) // advance the fake clock while it waits
+			s.release(50)
+			<-done
 
-		if s.waitTotal() <= 0 {
-			t.Fatalf("waitTotal = %d, want > 0", s.waitTotal())
-		}
+			if s.waitTotal() <= 0 {
+				t.Fatalf("waitTotal = %d, want > 0", s.waitTotal())
+			}
 
-		s.release(10)
+			s.release(10)
+		})
 	})
+}
+
+func TestRunIOReportsLeakedCallback(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	var leaks atomic.Int64
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := runIO(ctx, func() (int, error) {
+			close(started)
+			<-release // deliberately ignores ctx: a hung Read/Write stand-in.
+			return 1, nil
+		}, func() { leaks.Add(1) })
+		done <- err
+	}()
+
+	<-started
+	cancel()
+
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("runIO error = %v, want context.Canceled", err)
+	}
+
+	if got := leaks.Load(); got != 1 {
+		t.Fatalf("leak reports = %d, want 1", got)
+	}
+
+	close(release)
+}
+
+func TestRunIODoesNotReportCompletedCallback(t *testing.T) {
+	var leaks atomic.Int64
+
+	got, err := runIO(context.Background(), func() (int, error) { return 42, nil }, func() { leaks.Add(1) })
+	if err != nil || got != 42 {
+		t.Fatalf("runIO = %d, %v", got, err)
+	}
+
+	if got := leaks.Load(); got != 0 {
+		t.Fatalf("leak reports = %d, want 0", got)
+	}
 }
 
 func TestCleanupTempHelper(t *testing.T) {
@@ -379,187 +430,5 @@ func TestCleanupTempHelper(t *testing.T) {
 
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("file survived cleanupTemp: %v", err)
-	}
-}
-
-func TestReusableFailure(t *testing.T) {
-	cases := []struct {
-		err  *Error
-		want bool
-	}{
-		{nil, false},
-		{&Error{Code: CodeInvalidRequest}, true},
-		{&Error{Code: CodeUnsupportedFormat}, true},
-		{&Error{Code: CodeFilterNotFound}, true},
-		{&Error{Code: CodeAmbiguousFilter}, true},
-		{&Error{Code: CodeEncryptedDocument}, true},
-		{&Error{Code: CodeIO}, true},
-		{&Error{Code: CodeOutputInvalid}, true},
-		{&Error{Code: CodeClosed}, false},
-		{&Error{Code: CodeTimeout}, false},
-		{&Error{Code: CodeProtocol}, false},
-		{&Error{Code: CodeConnection}, false},
-		{&Error{Code: CodeQueueFull}, false},
-		{&Error{Code: CodeCleanupFailed}, false},
-		{&Error{Code: CodeInternal}, false},
-	}
-
-	for _, c := range cases {
-		got := reusableFailure(c.err)
-		if got != c.want {
-			t.Errorf("reusableFailure(%v) = %v, want %v", c.err, got, c.want)
-		}
-	}
-}
-
-func TestValidateRequestComprehensive(t *testing.T) {
-	dir := t.TempDir()
-
-	sourceFile := filepath.Join(dir, "input.docx")
-	if err := os.WriteFile(sourceFile, []byte("hello"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	destFile := filepath.Join(dir, "output.pdf")
-
-	c := &Converter{opts: defaultOptions()}
-
-	t.Run("valid request passes", func(t *testing.T) {
-		req := Request{
-			Source:           sourceFile,
-			Destination:      destFile,
-			Format:           "pdf",
-			AutoDetectFilter: true,
-		}
-		if err := c.validateRequest(req); err != nil {
-			t.Fatalf("valid request failed: %v", err)
-		}
-	})
-
-	t.Run("empty format and filter name", func(t *testing.T) {
-		req := Request{
-			Source:      sourceFile,
-			Destination: destFile,
-		}
-		if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("empty format err = %v, want ErrInvalidRequest", err)
-		}
-	})
-
-	t.Run("autodetect false without filter name", func(t *testing.T) {
-		req := Request{
-			Source:           sourceFile,
-			Destination:      destFile,
-			Format:           "pdf",
-			AutoDetectFilter: false,
-		}
-		if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("autodetect false without filter name err = %v, want ErrInvalidRequest", err)
-		}
-	})
-
-	t.Run("no source or source reader", func(t *testing.T) {
-		req := Request{
-			Destination:      destFile,
-			Format:           "pdf",
-			AutoDetectFilter: true,
-		}
-		if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("no source err = %v, want ErrInvalidRequest", err)
-		}
-	})
-
-	t.Run("both source and source reader", func(t *testing.T) {
-		req := Request{
-			Source:           sourceFile,
-			SourceReader:     strings.NewReader("data"),
-			Destination:      destFile,
-			Format:           "pdf",
-			AutoDetectFilter: true,
-		}
-		if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("both source err = %v, want ErrInvalidRequest", err)
-		}
-	})
-
-	t.Run("no destination or destination writer", func(t *testing.T) {
-		req := Request{
-			Source:           sourceFile,
-			Format:           "pdf",
-			AutoDetectFilter: true,
-		}
-		if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("no destination err = %v, want ErrInvalidRequest", err)
-		}
-	})
-
-	t.Run("both destination and destination writer", func(t *testing.T) {
-		req := Request{
-			Source:            sourceFile,
-			Destination:       destFile,
-			DestinationWriter: &bytes.Buffer{},
-			Format:            "pdf",
-			AutoDetectFilter:  true,
-		}
-		if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("both destination err = %v, want ErrInvalidRequest", err)
-		}
-	})
-
-	t.Run("invalid property maps fails validateRequest", func(t *testing.T) {
-		req := Request{
-			Source:           sourceFile,
-			Destination:      destFile,
-			Format:           "pdf",
-			AutoDetectFilter: true,
-			LoadOptions:      map[string]any{"Hidden": false}, // Protected key
-		}
-		if err := c.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("protected LoadOptions in validateRequest err = %v, want ErrInvalidRequest", err)
-		}
-	})
-
-	t.Run("destination outside whitelist fails validateRequest", func(t *testing.T) {
-		conv := &Converter{opts: defaultOptions()}
-		conv.opts.Limits.AllowedDirs = []string{dir}
-		conv.allowedDirs = resolveAllowedDirs(conv.opts.Limits.AllowedDirs)
-
-		req := Request{
-			Source:           sourceFile,
-			Destination:      filepath.Join(t.TempDir(), "forbidden.pdf"),
-			Format:           "pdf",
-			AutoDetectFilter: true,
-		}
-		if err := conv.validateRequest(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("destination outside whitelist err = %v, want ErrInvalidRequest", err)
-		}
-	})
-}
-
-func TestFormatKey(t *testing.T) {
-	filter := uno.Filter{Extensions: []string{"pdf", "x"}}
-	if got := formatKey("pdf", filter); got != "pdf" {
-		t.Fatalf("formatKey with explicit format got %q, want pdf", got)
-	}
-
-	filterSingle := uno.Filter{Extensions: []string{"DOCX"}}
-	if got := formatKey("", filterSingle); got != "docx" {
-		t.Fatalf("formatKey with single extension got %q, want docx", got)
-	}
-
-	filterMulti := uno.Filter{Extensions: []string{"docx", "doc"}}
-	if got := formatKey("", filterMulti); got != "" {
-		t.Fatalf("formatKey with multi extensions got %q, want empty", got)
-	}
-
-	filterNone := uno.Filter{Extensions: nil}
-	if got := formatKey("", filterNone); got != "" {
-		t.Fatalf("formatKey with no extensions got %q, want empty", got)
-	}
-}
-
-func TestCapabilitiesViewNil(t *testing.T) {
-	if got := capabilitiesView("127.0.0.1:2002", time.Now(), nil); got != nil {
-		t.Fatalf("capabilitiesView(nil) = %v, want nil", got)
 	}
 }

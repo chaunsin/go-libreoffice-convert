@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/interaction"
@@ -314,44 +315,43 @@ func TestNewWithContextCancelsStartup(t *testing.T) {
 // hand so no LibreOffice or pool is needed; the queued waiter is released by
 // cancellation before it can reach the conversion path.
 func TestQueueFull(t *testing.T) {
-	c := &Converter{
-		opts:  defaultOptions(),
-		sem:   make(chan struct{}, 1),
-		queue: make(chan struct{}, 1),
-		log:   testLogger(),
-	}
-	c.sem <- struct{}{} // occupy the only running slot
+	synctest.Test(t, func(t *testing.T) {
+		c := &Converter{
+			opts:  defaultOptions(),
+			sem:   make(chan struct{}, 1),
+			queue: make(chan struct{}, 1),
+			log:   testLogger(),
+		}
+		c.sem <- struct{}{} // occupy the only running slot
 
-	req := Request{Source: "in.docx", Destination: "out.pdf", Format: "pdf", AutoDetectFilter: true}
+		req := Request{Source: "in.docx", Destination: "out.pdf", Format: "pdf", AutoDetectFilter: true}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 
-	done := make(chan Result, 1)
-	go func() { done <- c.runTask(ctx, req) }()
+		done := make(chan Result, 1)
+		go func() { done <- c.runTask(ctx, req) }()
 
-	deadline := time.Now().Add(time.Second)
-	for len(c.queue) == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
+		synctest.Wait() // the first waiter is durably blocked in the bounded queue
 
-	if len(c.queue) != 1 {
-		t.Fatal("first waiter did not enter the bounded queue")
-	}
+		if len(c.queue) != 1 {
+			t.Fatal("first waiter did not enter the bounded queue")
+		}
 
-	res := c.runTask(context.Background(), req)
+		res := c.runTask(context.Background(), req)
 
-	var cerr *Error
-	if !errors.As(res.Err, &cerr) || cerr.Code != CodeQueueFull {
-		t.Fatalf("err = %v, want CodeQueueFull", res.Err)
-	}
+		var cerr *Error
+		if !errors.As(res.Err, &cerr) || cerr.Code != CodeQueueFull {
+			t.Fatalf("err = %v, want CodeQueueFull", res.Err)
+		}
 
-	if !errors.Is(res.Err, ErrQueueFull) {
-		t.Fatalf("err = %v, want ErrQueueFull in chain", res.Err)
-	}
+		if !errors.Is(res.Err, ErrQueueFull) {
+			t.Fatalf("err = %v, want ErrQueueFull in chain", res.Err)
+		}
 
-	cancel()
-	<-done
+		cancel()
+		<-done
+	})
 }
 
 // scriptedSession is a worker.Session for pool-level tests that do not need a
@@ -460,6 +460,10 @@ func TestRefreshCapabilities(t *testing.T) {
 }
 
 func TestCapabilitiesView(t *testing.T) {
+	if got := capabilitiesView("127.0.0.1:2002", time.Now(), nil); got != nil {
+		t.Fatalf("capabilitiesView(nil) = %v, want nil", got)
+	}
+
 	if got := capabilitiesView("worker", time.Time{}, nil); got != nil {
 		t.Fatalf("capabilitiesView(nil) = %+v", got)
 	}
