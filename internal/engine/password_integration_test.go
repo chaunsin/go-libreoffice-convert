@@ -104,9 +104,14 @@ func TestIntegrationDifferentPasswordsBatch(t *testing.T) {
 		}
 	}
 
-	// One wrong password must not affect the other two.
+	// One wrong password must not affect the other two. Use fresh destinations
+	// for all items: engine.Request.Overwrite defaults to false, so reusing the
+	// first batch's paths would be refused as "already exists" and would mask
+	// the per-item password isolation this test is checking.
+	requests[0].Destination = filepath.Join(dir, "batch-again-0.pdf")
 	requests[1].Password = "wrong"
 	requests[1].Destination = filepath.Join(dir, "batch-wrong.pdf")
+	requests[2].Destination = filepath.Join(dir, "batch-again-2.pdf")
 
 	results, err = c.ConvertBatch(ctx, requests)
 	if err != nil {
