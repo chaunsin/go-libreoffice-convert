@@ -123,6 +123,7 @@ Config 校验（WithConfig 保留 WithLogger 注入）
 - 刷新只发生在显式 `RefreshCapabilities()` 或重连成功后；显式刷新并发遍历所有未移除 Worker 并用 `errors.Join` 汇总失败（一轮往返而非 N 轮）；任务绑定发起时快照。
 - `RuntimeInfo` 读 `/org.openoffice.Setup/Product` 的 `ooName` / `ooSetupVersionAboutBox`；BuildID 与 Platform 恒空（无稳定远端来源，PRD H8）。
 - 协议边界错误统一由 `urp.MarkProtocol` / `uno` 标记，`codeOf` 只看类型与哨兵，不依赖 `"urp: "` / `"uno: "` 文本前缀。
+- UNO 会话按内容类缓存文档服务名列表（class hint 来自本地内容嗅探，非扩展名），命中时跳过远程服务名查询；随能力刷新（`DiscoverCapabilities`）/重连（新 Session）/关闭失效，上限 16 条。hint 仅作缓存 key，Filter 仍由运行时 `DocumentService` 决定（见 decisions §6.25）。带自定义 MediaDescriptor `LoadOptions` 的请求不走该缓存：LoadOptions 可改变加载出的文档类型，此时 hint 不可信，直接走权威查询且不写缓存。
 
 ## 7. 错误分类（FR-07 / A13）
 
@@ -152,4 +153,4 @@ Config 校验（WithConfig 保留 WithLogger 注入）
 
 ## 9. 决策索引
 
-实现决策与实测记录见 `docs/decisions-and-open-questions.md` §5（M0）、§6（M2~M6）、§6.14~§6.24（架构复核 Phase 0/1/2/3 与后续审查修复，含 P3 遗留项修复 §6.24；SSH 复用评估结论见 `deployment.md` §1.1）；协议层细节见 [URP 协议与 UNO 类型](protocol.md)，性能与资源数据见 [AC-030 基准报告](reports/m4-bench-report.md)。
+实现决策与实测记录见 `docs/decisions-and-open-questions.md` §5（M0）、§6（M2~M6）、§6.14~§6.25（架构复核 Phase 0/1/2/3 与后续审查修复，含 P3 遗留项修复 §6.24 与 C7 连接级服务名缓存 §6.25；SSH 复用评估结论见 `deployment.md` §1.1）；协议层细节见 [URP 协议与 UNO 类型](protocol.md)，性能与资源数据见 [AC-030 基准报告](reports/m4-bench-report.md)。

@@ -83,6 +83,12 @@ func (c *Capabilities) Filters() []Filter {
 //
 //nolint:nonamedreturns // named err is required by the deferred protocol marker.
 func (s *Session) DiscoverCapabilities(ctx context.Context) (caps *Capabilities, err error) {
+	// A discovery is a new capability epoch: the connected LO's filter table
+	// (and therefore its document classes) may have changed, so any previously
+	// cached class-to-services mapping is no longer authoritative. Reset even
+	// on a failed refresh, which itself signals that remote state moved.
+	s.resetServiceCache()
+
 	// Malformed discovery replies are protocol violations. Marking them here
 	// keeps callers from having to match the "uno: " textual prefix. Typed
 	// causes (context, connection, remote exceptions) remain discoverable

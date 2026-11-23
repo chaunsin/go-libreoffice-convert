@@ -7,8 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
-	"sync"
 	"sync/atomic"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
@@ -27,15 +25,6 @@ type Object struct {
 	iface   *urp.Type
 
 	released atomic.Bool
-
-	// serviceMu guards the per-object XServiceInfo result. The service list of
-	// a document is immutable, so the first successful query is cached on the
-	// object and reused by later callers (C7). The data dies with the object,
-	// so nothing leaks across documents. Failed queries are not cached: a
-	// later caller with a fresh context can retry.
-	serviceMu    sync.Mutex
-	serviceNames []string
-	serviceOK    bool
 }
 
 // OID returns the remote object identifier.
@@ -68,18 +57,12 @@ func (o *Object) QueryInterface(ctx context.Context, iface *urp.Type) (*Object, 
 	return o.session.track(&Object{session: o.session, oid: ref.OID, iface: iface}), nil
 }
 
-// SupportedServiceNames returns the object's XServiceInfo service names. It
-// performs the queryInterface + getSupportedServiceNames roundtrip only on the
-// first successful call; concurrent callers serialize on serviceMu and share
-// the cached result. A copy is returned so callers cannot mutate the cache.
+// SupportedServiceNames returns the object's XServiceInfo service names. Every
+// call performs an authoritative queryInterface + getSupportedServiceNames
+// roundtrip; caching is the caller's responsibility (see Session.ServiceNames
+// for the connection-scoped cache). The returned slice is freshly allocated,
+// so callers may mutate it without affecting later queries.
 func (o *Object) SupportedServiceNames(ctx context.Context) ([]string, error) {
-	o.serviceMu.Lock()
-	defer o.serviceMu.Unlock()
-
-	if o.serviceOK {
-		return slices.Clone(o.serviceNames), nil
-	}
-
 	si, err := o.QueryInterface(ctx, XServiceInfo)
 	if err != nil {
 		return nil, fmt.Errorf("uno: query XServiceInfo: %w", err)
@@ -107,9 +90,7 @@ func (o *Object) SupportedServiceNames(ctx context.Context) ([]string, error) {
 		names = append(names, s)
 	}
 
-	o.serviceNames = names
-	o.serviceOK = true
-	return slices.Clone(names), nil
+	return names, nil
 }
 
 // Release drops this reference exactly once and untracks it from the session.

@@ -15,7 +15,7 @@ import (
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 )
 
-func TestSupportedServiceNamesCached(t *testing.T) {
+func TestSupportedServiceNames(t *testing.T) {
 	want := []string{"com.sun.star.text.TextDocument", "com.sun.star.document.OfficeDocument"}
 
 	var queries atomic.Int32
@@ -29,8 +29,8 @@ func TestSupportedServiceNamesCached(t *testing.T) {
 	s := testSession(t, f)
 	defer func() { _ = s.Close() }()
 
-	// The session context is a stand-in for a loaded document object: the cache
-	// lives on the Object and is independent of the remote OID it wraps.
+	// The session context stands in for a loaded document object; each call on
+	// it must issue its own authoritative query, independent of the remote OID.
 	doc := s.Context()
 
 	first, err := doc.SupportedServiceNames(context.Background())
@@ -42,7 +42,8 @@ func TestSupportedServiceNamesCached(t *testing.T) {
 		t.Fatalf("services = %v, want %v", first, want)
 	}
 
-	// A caller mutating its copy must not corrupt the cached value.
+	// Mutating a result must not affect the next call: every call performs a
+	// fresh authoritative roundtrip.
 	first[0] = "mutated"
 
 	second, err := doc.SupportedServiceNames(context.Background())
@@ -51,11 +52,11 @@ func TestSupportedServiceNamesCached(t *testing.T) {
 	}
 
 	if !slices.Equal(second, want) {
-		t.Fatalf("cached services = %v, want %v", second, want)
+		t.Fatalf("services = %v, want %v", second, want)
 	}
 
-	if got := queries.Load(); got != 1 {
-		t.Fatalf("getSupportedServiceNames roundtrips = %d, want 1", got)
+	if got := queries.Load(); got != 2 {
+		t.Fatalf("getSupportedServiceNames roundtrips = %d, want 2", got)
 	}
 }
 
@@ -103,12 +104,12 @@ func TestSupportedServiceNamesConcurrent(t *testing.T) {
 		t.Error(err)
 	}
 
-	if got := queries.Load(); got != 1 {
-		t.Fatalf("getSupportedServiceNames roundtrips = %d, want 1", got)
+	if got := queries.Load(); got != callers {
+		t.Fatalf("getSupportedServiceNames roundtrips = %d, want %d", got, callers)
 	}
 }
 
-func TestSupportedServiceNamesErrorNotCached(t *testing.T) {
+func TestSupportedServiceNamesErrorRetry(t *testing.T) {
 	queryErr := errors.New("scripted service query failure")
 	service := "com.sun.star.text.TextDocument"
 
@@ -141,13 +142,14 @@ func TestSupportedServiceNamesErrorNotCached(t *testing.T) {
 		t.Fatalf("services = %v, want [%s]", names, service)
 	}
 
-	// The successful retry is cached, so no third roundtrip is issued.
+	// Every call is authoritative: even after a successful retry the next
+	// call issues another roundtrip.
 	if _, err := doc.SupportedServiceNames(ctx); err != nil {
-		t.Fatalf("cached query: %v", err)
+		t.Fatalf("third query: %v", err)
 	}
 
-	if got := queries.Load(); got != 2 {
-		t.Fatalf("getSupportedServiceNames roundtrips = %d, want 2", got)
+	if got := queries.Load(); got != 3 {
+		t.Fatalf("getSupportedServiceNames roundtrips = %d, want 3", got)
 	}
 }
 
@@ -178,7 +180,7 @@ func TestSupportedServiceNamesProtocolErrors(t *testing.T) {
 
 // serviceHandle answers XServiceInfo queries on top of the bootstrap sequence;
 // callers count the getSupportedServiceNames roundtrips in reply so tests can
-// assert the per-object cache actually avoids remote traffic.
+// assert how many authoritative queries a scenario issued.
 func serviceHandle(reply func() (any, []any, error)) func(fakeCall) (any, []any, error) {
 	return func(c fakeCall) (any, []any, error) {
 		if c.method == GetSupportedServiceNames {

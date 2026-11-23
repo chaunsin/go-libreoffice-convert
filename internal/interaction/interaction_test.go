@@ -19,6 +19,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/chaunsin/go-libreoffice-convert/internal/container"
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 )
@@ -160,7 +161,7 @@ func cfbFixture(dirName string) []byte { //nolint:funcorder // M6 helpers are gr
 	b.Write(hdr)
 
 	fat := make([]byte, 512)
-	binary.LittleEndian.PutUint32(fat[1*4:], cfbEndOfChain) // sector 1 -> EOC
+	binary.LittleEndian.PutUint32(fat[1*4:], container.CFBEndOfChain) // sector 1 -> EOC
 	b.Write(fat)
 
 	dir := make([]byte, 512)

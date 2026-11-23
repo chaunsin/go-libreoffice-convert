@@ -48,6 +48,12 @@ type Session struct {
 	mu   sync.Mutex
 	refs []*Object
 
+	// serviceCache is connection-scoped: service-name lists are class-static,
+	// so the first authoritative answer for a content class is valid for every
+	// later document of that class on this connection (C7). Its zero value is
+	// usable, so hand-built Session literals need no initialization.
+	serviceCache serviceCache
+
 	context *Object
 }
 
@@ -195,6 +201,8 @@ func (s *Session) Desktop(ctx context.Context) (*Object, error) {
 
 // Close releases every remote reference and closes the connection.
 func (s *Session) Close() error {
+	s.resetServiceCache()
+
 	s.mu.Lock()
 	refs := s.refs
 	s.refs = nil

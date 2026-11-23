@@ -76,6 +76,8 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 
 非法值一律在 `New` 阶段以 `INVALID_CONFIG` 拒绝（AC-013），不推迟到首个任务。流式调优的完整语义见 [流式与缓冲策略](streaming.md)。
 
+**性能**：同一连接上对同一内容类的重复转换会在 UNO 会话内缓存运行时文档服务名列表，后续同类任务无需每任务再发起服务名查询；该行为自动生效、无需配置，且不影响 Filter 解析（见 [决策 §6.25](decisions-and-open-questions.md)）。
+
 ## 3. Request / Result
 
 `Request`（design.md §8.6）：输入是本地路径（`InputPath`）**或**字节流（`SourceReader`），输出是本地路径（`OutputPath`）**或**字节流（`DestinationWriter`），两组各自**恰好二选一**，同时设置或同时为空都在 `Convert` 校验阶段拒绝（`INVALID_CONFIG`）。

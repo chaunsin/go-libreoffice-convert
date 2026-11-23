@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/container"
 )
 
 // encryptedManifest is an ODF manifest declaring an encryption-data element.
@@ -25,7 +27,7 @@ func TestProbeEncryptedContainerEvidence(t *testing.T) {
 		// a corrupt legacy .doc shares it. The probe needs EncryptionInfo or
 		// EncryptedPackage directory entries (see TestProbeEncryptedCFB).
 		path := filepath.Join(t.TempDir(), "legacy.doc")
-		if err := os.WriteFile(path, oleCompoundFileMagic[:], 0o600); err != nil {
+		if err := os.WriteFile(path, container.OleMagic[:], 0o600); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
 
@@ -73,7 +75,7 @@ func TestProbeEncryptedContainerEvidence(t *testing.T) {
 // manifest, so a hostile archive cannot OOM the probe.
 func TestProbeEncryptedZipEntryCap(t *testing.T) {
 	entries := map[string]string{"META-INF/manifest.xml": encryptedManifest}
-	for i := range probeMaxZipEntries + 1 {
+	for i := range container.ZipMaxEntries + 1 {
 		entries[fmt.Sprintf("f%06d", i)] = "x"
 	}
 
@@ -112,28 +114,28 @@ func TestZipWithinLimit(t *testing.T) {
 
 	t.Run("within limits", func(t *testing.T) {
 		f, size := eocdFile(t, 100, 4096)
-		if !zipWithinLimit(f, size) {
+		if !container.ZipWithinLimit(f, size) {
 			t.Fatal("small central directory rejected")
 		}
 	})
 
 	t.Run("too many entries", func(t *testing.T) {
-		f, size := eocdFile(t, probeMaxZipEntries+1, 4096)
-		if zipWithinLimit(f, size) {
+		f, size := eocdFile(t, container.ZipMaxEntries+1, 4096)
+		if container.ZipWithinLimit(f, size) {
 			t.Fatal("over-cap entry count accepted")
 		}
 	})
 
 	t.Run("central directory too large", func(t *testing.T) {
-		f, size := eocdFile(t, 100, probeMaxCentralDirSize+1)
-		if zipWithinLimit(f, size) {
+		f, size := eocdFile(t, 100, container.ZipMaxCentralDirSize+1)
+		if container.ZipWithinLimit(f, size) {
 			t.Fatal("over-cap central directory size accepted")
 		}
 	})
 
 	t.Run("zip64 marker skipped", func(t *testing.T) {
 		f, size := eocdFile(t, 0xFFFF, 4096)
-		if zipWithinLimit(f, size) {
+		if container.ZipWithinLimit(f, size) {
 			t.Fatal("zip64 entry marker accepted")
 		}
 	})
@@ -151,7 +153,7 @@ func TestZipWithinLimit(t *testing.T) {
 
 		defer func() { _ = f.Close() }()
 
-		if zipWithinLimit(f, 4) {
+		if container.ZipWithinLimit(f, 4) {
 			t.Fatal("truncated EOCD accepted")
 		}
 	})
@@ -270,7 +272,7 @@ func TestZipWithinLimitCorruptEOCD(t *testing.T) {
 
 		defer func() { _ = f.Close() }()
 
-		if zipWithinLimit(f, int64(len(data))) {
+		if container.ZipWithinLimit(f, int64(len(data))) {
 			t.Fatal("trailing EOCD magic with < 22 bytes accepted")
 		}
 	})
@@ -286,10 +288,10 @@ func TestZipWithinLimitCorruptEOCD(t *testing.T) {
 			t.Fatalf("open: %v", err)
 		}
 
-		_ = f.Close() // Close before calling zipWithinLimit to trigger ReadAt error
+		_ = f.Close() // Close before calling container.ZipWithinLimit to trigger ReadAt error
 
-		if zipWithinLimit(f, 50) {
-			t.Fatal("closed file accepted by zipWithinLimit")
+		if container.ZipWithinLimit(f, 50) {
+			t.Fatal("closed file accepted by container.ZipWithinLimit")
 		}
 	})
 }

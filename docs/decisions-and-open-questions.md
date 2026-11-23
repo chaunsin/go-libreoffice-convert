@@ -1174,7 +1174,7 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 | B13 | 重连首拨不再先等 `InitialInterval`，退避只作用于失败后的重试 | 恢复延迟不再凭空多一个 200ms |
 | B14 | CLI `health` 不健康由 `exitUsage=1` 改为 `exitUnhealth=4`；help 文本 `Exit Codes` 同步为 0/1/2/3/4 | 脚本可区分「不健康」与「用法错误」；spec-002/spec-005/fr-ac 同步 |
 | B16 | engine `Close` 先置 `closed` 再关 pool | 关闭窗口消除，关闭期间的新任务直接被拒 |
-| C7 | `internal/uno` 对 `GetSupportedServiceNames` 结果按对象缓存，同一文档的多次 Filter 解析不再每任务往返 | 缓存随对象生命周期失效，保留 UNO 调用的语义边界 |
+| C7 | 原方案「`internal/uno` 按对象缓存 `GetSupportedServiceNames` 结果、消除每任务往返」**未能生效**：引擎每任务重新 `LoadComponentFromURL` 得到全新 `Object`，per-object 缓存随对象销毁而失效、在生产中永不命中，每任务往返并未消除；改由 §6.25 的连接级、按内容类缓存替代 | 缓存语义边界由对象生命周期转移到长生命周期 `*uno.Session`；新方案仅在权威查询成功时写入、hint 不可判定时直连权威查询，行为零回归 |
 | C13 | `ValidateEndpoints` 用 `endpointDuplicateKey` 规范化主机（去括号/小写/字面 IP 规范形式），并把服务名解析为数字端口后做重复检测；返回字符串保持原样 | 服务名/大小写/IPv6 写法差异不再绕过重复端点检查，且不改变调用方看到的端点 |
 | C15 | `Pool.Capabilities` 不再持池锁调用 worker `Capabilities()`，先取 worker 快照再逐个查询 | 避免持锁做 UNO 往返导致 `Acquire` 长时间阻塞 |
 | D5 | 新增 `cmd/lo-convert/passwordfile.go:openPasswordFile`，`--password-file`（convert/batch）读取前 `Stat`，`mode & 0o077 != 0` 即 fail closed，错误提示 `chmod 600`；`-` 读 stdin 不适用 | 从「建议 0600」变为强制，避免 world-readable 密码文件被静默使用 |
@@ -1195,3 +1195,59 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 **影响**：约束 —— D5 从「建议 0600」收紧为强制（CLI help 同步），C14 记为已接受残余风险（design/deployment/architecture 同步）；测试 —— 新增并合并 Converter 版本/Close、密码文件权限、对象服务缓存、URP sweeper、重连与端点规范化等用例，按被测领域合并、删除按场景拆分的重复测试文件；覆盖率 —— 87.0%（≥85%）。
 
 **质量门**：`make check` / `make cover`（87.0%）/ `make purego` / `make cross` 全绿，`golangci-lint` 0 issues，`go test -race` 干净。
+
+### 6.25 C7 连接级服务名缓存（2026-11-23）
+
+**问题**：`internal/engine/task.go` 每任务在 Filter 解析阶段取 `doc.SupportedServiceNames`，等于 2 次 UNO 往返（`QueryInterface` 取 `XServiceInfo` + `getSupportedServiceNames`）。§6.24 中 C7 的 per-object 缓存在生产环境永不命中——引擎每任务重新 `LoadComponentFromURL` 得到全新 `Object`，缓存随对象销毁而失效，故每任务往返**并未消除**。而 `ResolveFilter` 实际只用到服务集合中的 `DocumentService`（如 `com.sun.star.text.TextDocument`），其余服务名不参与解析。
+
+**调研结论**：
+
+- unoconv 完全不查询文档服务，依赖静态格式表——违反 SPEC-001 静态映射禁令，不采用。
+- JODConverter 每文档最多 5 次 `supportsService()`，且 core 每次重建服务名数组，比本项目的 2 次往返更贵，不采用。
+- unoserver 每文档只做 1 次查询，但只缓存 filter 表，未覆盖按类的服务名复用。
+- LibreOffice core 的 `getSupportedServiceNames` 对同一文档类是静态的 3–4 个字符串，因此**按类缓存语义安全**。
+- 不能用 `getImplementationName()` 作缓存 key：Writer 的 Text/Web/Global 共享同一个 `SwXTextDocument` 实现名，无法区分内容类。
+- `XTypeDetection` 官方区分 flat（基于 URL/扩展名，错标文件不可靠）与 deep（基于流内容）检测；本项目采用本地内容嗅探，与 deep 检测同源、不依赖扩展名。
+
+**备选方案对比**：
+
+| 方案 | 做法 | 结论 |
+| --- | --- | --- |
+| A 不修 | 保留每任务 2 次 UNO 往返 | 拒绝：C7 性能问题未解决 |
+| B 静态映射 | 用静态扩展名/格式 → FilterName 表 | 拒绝：违反 SPEC-001 静态映射禁令 |
+| C 内容嗅探 + 连接缓存 | classHint 来自本地内容嗅探，按类在 Session 上缓存权威服务名 | **采用**：语义安全、行为零回归、符合 SPEC-001 |
+| D impl-name 作 key | 用 `getImplementationName()` 分桶 | 拒绝：Writer 的 Text/Web/Global 共享 `SwXTextDocument`，无法区分内容类 |
+| E supportsService | 每任务多次 `supportsService()` 探测 | 拒绝：JODConverter 式做法，调用次数更多且 core 每次重建数组，更贵 |
+
+**决策**：以本地内容嗅探（DFD：ODF 的 `mimetype` / OOXML 的 `[Content_Types].xml` / CFB 的流名，不看扩展名）得到 `classHint`；在长生命周期的 `*uno.Session` 上按 `classHint` 缓存首次权威服务名列表。相同类的后续任务命中缓存、零 UNO 调用；hint 为空或无法判定时始终走权威查询。解析失败且结果来自缓存时，失效该条目并回退权威查询重试一次，保证行为零回归。
+
+**实现要点**：
+
+- 缓存挂在 `*uno.Session` 上（与连接同生命周期），按 `classHint` 分桶；内容分类器只输出 classHint 作为缓存 key，不参与 Filter 决策。
+- 读路径用 `RWMutex`，返回切片副本，避免调用方改动污染缓存。
+- 失效边界：`DiscoverCapabilities`（成功与失败都清，能力快照变化即失效）、重连/回收（新 Session）、`Close`；条目上限 16 条。
+- hint 为空/不可判定 → 直接走权威查询且不写缓存；解析失败且命中缓存 → 删除该条目并回退权威查询重试一次。
+- **审查加固（同日 dev-conventions 评审）**：
+  - **错类缓存零回归**：`ResolveFilter` 在 auto-detect 下对"合法但属于别的类"的服务列表会成功返回错误 Filter（`err==nil`，不触发失败回退）。故在缓存 **miss** 时用 `sourceclass.go` 的 `hintFamily`/`serviceFamily` 比对 hint 族与权威服务族，两者均已知且不一致即 `InvalidateServiceCache(hint)`——错误映射不会进入长生命周期连接，当前任务仍用权威服务（Filter 正确）。补 `TestConvertPipelineServiceCacheRejectsInconsistentMiss` 回归。
+  - **B2 读侧 TOCTOU**：`classifySource(srcPath)` 按路径二次打开文件，在 `LoadComponent` 之后的窗口内可能被替换，把错误 hint 写入连接缓存。加载后分类前对 path-mode 源再跑一次 `c.verifySource(srcRef)`，流输入（私有 staging 目录）豁免。
+  - **容器解析去重**：`sourceclass.go` 与 `interaction/probe.go` 的 CFB/zip 有界解析抽到 `internal/container` 共享包（`OleMagic`/`DecodeCFBName`/`NextCFBSector`/`ZipWithinLimit`），两处调用方行为不变，避免两份边界逻辑各自维护产生分叉。
+  - 测试按领域合并：原 `servicecache_integration_test.go` 的三个脚本化用例并入 `converter_scripted_test.go`（引擎无对应生产文件，不应按场景独立成文件）；`internal/container` 自带 CFB/zip 边界测试。
+  - **自定义 LoadOptions 旁路（同日 C7 缺口修复）**：`Request.LoadOptions` 是通用 MediaDescriptor map，`FilterName` 等键可强制 LibreOffice 用另一种文档类型加载同一份字节，且不在 `protectedLoadOptions`/`requestLoadOptions` 拒绝名单中；miss 时的 `hintFamily`/`serviceFamily` 校验只在首次生效，若缓存已有「内容类 A → 服务族 A」，后续带 LoadOptions 加载成族 B 的请求会命中族 A 服务；若请求的导出 Filter 恰好属于族 A，`ResolveFilter` 返回 `err==nil`，`fromCache` 回退不触发，`storeToURL` 可能仍成功但产出错误内容。`task.go` 计算 hint 后对 `len(req.LoadOptions)!=0` 直接置空 hint（任何自定义 LoadOptions 都可能改变加载出的文档类型；这是罕见路径，牺牲其缓存命中可接受），走权威查询且不写缓存；补 `TestConvertPipelineServiceCacheBypassedByLoadOptions` 回归：两次权威服务回复不同文档族，断言第二次取权威服务、filter 选择正确、查询计数为 2，且原有缓存条目未被污染。
+  - **诊断口径与文件归属（同日 minor 清理）**：`ServiceCacheStats` 原先对空 hint（禁用缓存、直连权威查询）也计入 misses，命中率被系统性低估；现仅统计非空 hint 的可缓存调用，`TestServiceNamesCacheLifecycle` 断言相应更新为 2 hits / 3 misses。`serviceconsistency.go`（族常量与 `hintFamily`/`serviceFamily`）并入 `sourceclass.go`，测试并入 `sourceclass_test.go`：两者同属"从源推导文档类型"主题；下沉到 `uno.ServiceNames` 要么让下层承担 hint 命名约定、要么新增参数并改动全部调用点，净复杂度不降反升，故保留引擎层编排、只做文件合并。行为零变化。
+
+**对约束/测试/覆盖率的影响**：
+
+- 约束：不引入硬编码 FilterName/扩展名映射（hint 只做缓存 key），过滤器仍由运行时 `DocumentService` 决定，符合 SPEC-001；保持 FR-04「load first, resolve second」——先加载文档、再解析 Filter，顺序不变。
+- 测试：classifier 表驱动夹具测试；ServiceNames 命中/失效/并发/回退用例；engine 脚本化集成测试证明同连接同类第二次不再发起服务查询、错类提示能回退权威查询。
+- 覆盖率：`-race` 干净；覆盖率不低于 85%。
+- 性能收益（scripted RTT benchmark：`go test -run '^$' -bench BenchmarkServiceNamesCache -benchmem ./internal/uno`，Apple M5 / Go 1.27.4）：
+
+  | 模拟 RTT | bypass（空 hint，2 次权威查询） | hit（固定 hint，0 次查询） |
+  | --- | --- | --- |
+  | 0（纯框架开销） | 295 ns/op，2 uno-calls/op | 17 ns/op，0 uno-calls/op |
+  | 200 µs（loopback） | 466 µs/op，2 uno-calls/op | 17 ns/op，0 uno-calls/op |
+  | 1 ms（SSH 隧道） | 2.29 ms/op，2 uno-calls/op | 18 ns/op，0 uno-calls/op |
+
+  对照 AC-030 单次转换约 25–27 ms（本地 LO、5 KB DOCX→PDF，报告 §2）：命中消除的两次往返约占 1.9%（loopback）至 9%（SSH）的单任务耗时；批量同类文档按命中次数线性累积。命中路径自身仅 17 ns，无额外负担。**决策**：本地部署收益有限但为正，SSH + 批量同类场景有实际价值；考虑实现已交付、质量门全绿且正确性缺口已堵，保留当前方案，不再追加方案 2（能力表派生族服务集）或方案 3（合成 XServiceInfo 引用省 1 RTT）的改造。
+
+**验证**：`make check`（含 race，lint 0 issues）/ `make cover`（87.2%，≥85%）/ `make purego` / `make cross` 全绿；新增 `sourceclass.go`（内容嗅探与族校验，10 类 / 有界读取）、`internal/container`（CFB/zip 有界解析共享包）、`servicecache.go`（连接级缓存，16 条上限 / RWMutex / 命中零 UNO 调用）、`task.go` 缓存接入 + miss 时一致性校验 + 失败回退 + 分类前 B2 复核，配套分类器表驱动测试、共享容器解析测试、缓存命中/失效/失败清缓存/并发/回退单测与引擎脚本化集成测试（同连接同文档类第二次不再发起服务查询、陈旧条目回退、按类隔离、auto-detect 错类 miss 不污染缓存）。

@@ -1,0 +1,499 @@
+// Copyright (c) 2026 chaunsin
+// SPDX-License-Identifier: Apache-2.0
+
+package uno
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"testing"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+)
+
+const (
+	cacheWriterService = "com.sun.star.text.TextDocument"
+	cacheOfficeService = "com.sun.star.document.OfficeDocument"
+)
+
+func TestServiceNamesCacheLifecycle(t *testing.T) {
+	s, f := newCacheSession(t, serviceReply)
+	defer func() { _ = s.Close() }()
+
+	ctx := context.Background()
+	want := []string{cacheWriterService, cacheOfficeService}
+
+	const hint = "writer"
+
+	// First call with a hint: miss, one authoritative query on a brand-new
+	// document object.
+	names, fromCache, err := s.ServiceNames(ctx, freshServiceDoc(s), hint)
+	if err != nil {
+		t.Fatalf("first ServiceNames: %v", err)
+	}
+
+	if fromCache {
+		t.Fatal("first ServiceNames reported a cache hit")
+	}
+
+	if !slices.Equal(names, want) {
+		t.Fatalf("services = %v, want %v", names, want)
+	}
+
+	assertServiceQueries(t, f, 1, "first call")
+
+	// Second call with the same hint: hit, no additional UNO roundtrips.
+	names, fromCache, err = s.ServiceNames(ctx, freshServiceDoc(s), hint)
+	if err != nil {
+		t.Fatalf("second ServiceNames: %v", err)
+	}
+
+	if !fromCache {
+		t.Fatal("second ServiceNames with the same hint was not a cache hit")
+	}
+
+	if !slices.Equal(names, want) {
+		t.Fatalf("cached services = %v, want %v", names, want)
+	}
+
+	assertServiceQueries(t, f, 1, "cache hit")
+
+	// A caller mutating its copy must not corrupt the cached list.
+	names[0] = "mutated"
+
+	names, fromCache, err = s.ServiceNames(ctx, freshServiceDoc(s), hint)
+	if err != nil {
+		t.Fatalf("post-mutation ServiceNames: %v", err)
+	}
+
+	if !fromCache || !slices.Equal(names, want) {
+		t.Fatalf("mutation leaked into cache: fromCache=%v services=%v", fromCache, names)
+	}
+
+	// A different hint is a new cache key: miss and a fresh query.
+	_, fromCache, err = s.ServiceNames(ctx, freshServiceDoc(s), "calc")
+	if err != nil {
+		t.Fatalf("different-hint ServiceNames: %v", err)
+	}
+
+	if fromCache {
+		t.Fatal("different hint unexpectedly hit the cache")
+	}
+
+	assertServiceQueries(t, f, 2, "different hint")
+
+	// Explicit invalidation forces the next call to query again.
+	s.InvalidateServiceCache(hint)
+
+	_, fromCache, err = s.ServiceNames(ctx, freshServiceDoc(s), hint)
+	if err != nil {
+		t.Fatalf("post-invalidate ServiceNames: %v", err)
+	}
+
+	if fromCache {
+		t.Fatal("call after InvalidateServiceCache unexpectedly hit the cache")
+	}
+
+	assertServiceQueries(t, f, 3, "after invalidation")
+
+	// An empty hint is never cached: every call queries again.
+	for range 2 {
+		_, fromCache, err = s.ServiceNames(ctx, freshServiceDoc(s), "")
+		if err != nil {
+			t.Fatalf("empty-hint ServiceNames: %v", err)
+		}
+
+		if fromCache {
+			t.Fatal("empty hint unexpectedly hit the cache")
+		}
+	}
+
+	assertServiceQueries(t, f, 5, "empty hints")
+
+	hits, misses := s.ServiceCacheStats()
+	// The two empty-hint calls bypass the cache and are not counted as misses.
+	if hits != 2 || misses != 3 {
+		t.Fatalf("stats = (%d hits, %d misses), want (2, 3)", hits, misses)
+	}
+}
+
+func TestServiceNamesErrorNotCached(t *testing.T) {
+	queryErr := errors.New("scripted service query failure")
+	calls := 0
+
+	s, f := newCacheSession(t, func() (any, []any, error) {
+		calls++
+		if calls == 1 {
+			return nil, nil, queryErr
+		}
+		return serviceReply()
+	})
+	defer func() { _ = s.Close() }()
+
+	ctx := context.Background()
+
+	const hint = "writer"
+
+	_, fromCache, err := s.ServiceNames(ctx, freshServiceDoc(s), hint)
+	if !errors.Is(err, queryErr) {
+		t.Fatalf("first err = %v, want %v", err, queryErr)
+	}
+
+	if fromCache {
+		t.Fatal("failed query reported a cache hit")
+	}
+
+	assertServiceQueries(t, f, 1, "failed query")
+
+	// The same hint with a fresh doc: the failure was not cached, so a new
+	// authoritative query runs and succeeds.
+	names, fromCache, err := s.ServiceNames(ctx, freshServiceDoc(s), hint)
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+
+	if fromCache {
+		t.Fatal("retry after a failed query unexpectedly hit the cache")
+	}
+
+	if !slices.Equal(names, []string{cacheWriterService, cacheOfficeService}) {
+		t.Fatalf("services = %v", names)
+	}
+
+	assertServiceQueries(t, f, 2, "retry")
+
+	// The successful answer is now cached.
+	_, fromCache, err = s.ServiceNames(ctx, freshServiceDoc(s), hint)
+	if err != nil {
+		t.Fatalf("cached query: %v", err)
+	}
+
+	if !fromCache {
+		t.Fatal("successful answer was not cached")
+	}
+
+	assertServiceQueries(t, f, 2, "cached after retry")
+}
+
+func TestServiceCacheBoundedEntries(t *testing.T) {
+	s, _ := newCacheSession(t, serviceReply)
+	defer func() { _ = s.Close() }()
+
+	ctx := context.Background()
+
+	for i := range maxServiceCacheEntries {
+		hint := fmt.Sprintf("class-%d", i)
+
+		_, fromCache, err := s.ServiceNames(ctx, freshServiceDoc(s), hint)
+		if err != nil {
+			t.Fatalf("ServiceNames(%q): %v", hint, err)
+		}
+
+		if fromCache {
+			t.Fatalf("fresh hint %q hit the cache", hint)
+		}
+	}
+
+	// A new hint cannot be stored once the cap is reached.
+	const overflow = "class-overflow"
+
+	_, fromCache, err := s.ServiceNames(ctx, freshServiceDoc(s), overflow)
+	if err != nil {
+		t.Fatalf("overflow ServiceNames: %v", err)
+	}
+
+	if fromCache {
+		t.Fatal("overflow hint unexpectedly hit the cache")
+	}
+
+	_, fromCache, err = s.ServiceNames(ctx, freshServiceDoc(s), overflow)
+	if err != nil {
+		t.Fatalf("second overflow ServiceNames: %v", err)
+	}
+
+	if fromCache {
+		t.Fatal("overflow hint was stored despite the cap")
+	}
+
+	// Existing entries still hit.
+	_, fromCache, err = s.ServiceNames(ctx, freshServiceDoc(s), "class-0")
+	if err != nil {
+		t.Fatalf("existing hint ServiceNames: %v", err)
+	}
+
+	if !fromCache {
+		t.Fatal("existing hint stopped hitting the cache")
+	}
+
+	s.serviceCache.mu.RLock()
+	size := len(s.serviceCache.names)
+	s.serviceCache.mu.RUnlock()
+
+	if size != maxServiceCacheEntries {
+		t.Fatalf("cache size = %d, want %d", size, maxServiceCacheEntries)
+	}
+}
+
+func TestServiceCacheResetOnDiscoverCapabilities(t *testing.T) {
+	f := newFakeTransport()
+	f.handle = func(c fakeCall) (any, []any, error) {
+		if c.method == GetSupportedServiceNames {
+			return serviceReply()
+		}
+		return discoverHandle(c)
+	}
+
+	s := testSession(t, f)
+	defer func() { _ = s.Close() }()
+
+	ctx := context.Background()
+
+	const hint = "writer"
+
+	_, fromCache, err := s.ServiceNames(ctx, freshServiceDoc(s), hint)
+	if err != nil {
+		t.Fatalf("first ServiceNames: %v", err)
+	}
+
+	if fromCache {
+		t.Fatal("first ServiceNames hit the cache")
+	}
+
+	if _, discoverErr := s.DiscoverCapabilities(ctx); discoverErr != nil {
+		t.Fatalf("DiscoverCapabilities: %v", discoverErr)
+	}
+
+	// The capability epoch changed: the same hint must query again.
+	_, fromCache, err = s.ServiceNames(ctx, freshServiceDoc(s), hint)
+	if err != nil {
+		t.Fatalf("post-discovery ServiceNames: %v", err)
+	}
+
+	if fromCache {
+		t.Fatal("cache survived DiscoverCapabilities")
+	}
+}
+
+func TestServiceCacheResetOnFailedDiscoverCapabilities(t *testing.T) {
+	discoveryErr := errors.New("scripted discovery failure")
+
+	f := newFakeTransport()
+
+	var failDiscovery bool
+
+	f.handle = func(c fakeCall) (any, []any, error) {
+		if c.method == GetSupportedServiceNames {
+			return serviceReply()
+		}
+
+		if failDiscovery && c.method == GetElementNames {
+			return nil, nil, discoveryErr
+		}
+		return discoverHandle(c)
+	}
+
+	s := testSession(t, f)
+	defer func() { _ = s.Close() }()
+
+	ctx := context.Background()
+
+	const hint = "writer"
+
+	// Prime the cache under the hint and confirm a hit.
+	if _, _, err := s.ServiceNames(ctx, freshServiceDoc(s), hint); err != nil {
+		t.Fatalf("prime ServiceNames: %v", err)
+	}
+
+	if _, fromCache, err := s.ServiceNames(ctx, freshServiceDoc(s), hint); err != nil || !fromCache {
+		t.Fatalf("primed ServiceNames: fromCache=%v err=%v, want hit", fromCache, err)
+	}
+
+	// A failed refresh still marks a new capability epoch and must reset the
+	// cache (capabilities.go promises a reset even on a failed refresh).
+	failDiscovery = true
+
+	if _, err := s.DiscoverCapabilities(ctx); !errors.Is(err, discoveryErr) {
+		t.Fatalf("DiscoverCapabilities error = %v, want %v", err, discoveryErr)
+	}
+
+	// Restore discovery and prove the cached entry was cleared: the same hint
+	// must issue a fresh authoritative query instead of hitting the cache.
+	failDiscovery = false
+
+	_, fromCache, err := s.ServiceNames(ctx, freshServiceDoc(s), hint)
+	if err != nil {
+		t.Fatalf("post-failure ServiceNames: %v", err)
+	}
+
+	if fromCache {
+		t.Fatal("cache survived failed DiscoverCapabilities")
+	}
+}
+
+func TestServiceCacheResetOnClose(t *testing.T) {
+	s, f := newCacheSession(t, serviceReply)
+	ctx := context.Background()
+
+	const hint = "writer"
+
+	if _, _, err := s.ServiceNames(ctx, freshServiceDoc(s), hint); err != nil {
+		t.Fatalf("ServiceNames: %v", err)
+	}
+
+	s.serviceCache.mu.RLock()
+	before := len(s.serviceCache.names)
+	s.serviceCache.mu.RUnlock()
+
+	if before != 1 {
+		t.Fatalf("cache size before Close = %d, want 1", before)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	s.serviceCache.mu.RLock()
+	after := len(s.serviceCache.names)
+	s.serviceCache.mu.RUnlock()
+
+	if after != 0 {
+		t.Fatalf("cache size after Close = %d, want 0", after)
+	}
+
+	// The fake transport still answers after Close, so the reset is observable
+	// as a miss for the same hint.
+	if _, fromCache, err := s.ServiceNames(ctx, freshServiceDoc(s), hint); err != nil || fromCache {
+		t.Fatalf("post-Close ServiceNames: fromCache=%v err=%v, want miss without error", fromCache, err)
+	}
+
+	if f.closed != 1 {
+		t.Fatalf("connection closed %d times, want 1", f.closed)
+	}
+}
+
+func TestServiceCacheConcurrent(t *testing.T) {
+	s, f := newCacheSession(t, serviceReply)
+	defer func() { _ = s.Close() }()
+
+	ctx := context.Background()
+
+	const hint = "writer"
+
+	want := []string{cacheWriterService, cacheOfficeService}
+
+	const callers = 16
+
+	var (
+		wg   sync.WaitGroup
+		errs = make(chan error, callers)
+	)
+
+	for range callers {
+		wg.Go(func() {
+			names, _, err := s.ServiceNames(ctx, freshServiceDoc(s), hint)
+			if err != nil {
+				errs <- fmt.Errorf("ServiceNames: %w", err)
+				return
+			}
+
+			if !slices.Equal(names, want) {
+				errs <- fmt.Errorf("services = %v, want %v", names, want)
+			}
+		})
+	}
+
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Error(err)
+	}
+
+	// Every caller either hit an existing entry or raced to store the first
+	// authoritative answer; no caller saw a corrupt or partial list.
+	s.serviceCache.mu.RLock()
+	size := len(s.serviceCache.names)
+	cached := slices.Clone(s.serviceCache.names[hint])
+	s.serviceCache.mu.RUnlock()
+
+	if size != 1 {
+		t.Fatalf("cache size = %d, want 1", size)
+	}
+
+	if !slices.Equal(cached, want) {
+		t.Fatalf("cached services = %v, want %v", cached, want)
+	}
+
+	hits, misses := s.ServiceCacheStats()
+	if hits+misses != callers {
+		t.Fatalf("hits+misses = %d, want %d", hits+misses, callers)
+	}
+
+	q := countServiceNamesCalls(f)
+	if q < 1 || q > callers {
+		t.Fatalf("getSupportedServiceNames calls = %d, want 1..%d", q, callers)
+	}
+}
+
+// newCacheSession builds a session whose getSupportedServiceNames replies with
+// a scripted value. reply is the seam tests use to inject errors or change the
+// authoritative answer between calls.
+func newCacheSession(t *testing.T, reply func() (any, []any, error)) (*Session, *fakeTransport) {
+	t.Helper()
+
+	f := newFakeTransport()
+	f.handle = serviceHandle(reply)
+	return testSession(t, f), f
+}
+
+// freshServiceDoc mirrors the engine: every task gets a new Object, so only the
+// connection-scoped cache can dedupe authoritative queries across calls.
+func freshServiceDoc(s *Session) *Object {
+	return &Object{session: s, oid: "doc-1", iface: XComponent}
+}
+
+func serviceReply() (any, []any, error) {
+	return []any{cacheWriterService, cacheOfficeService}, nil, nil
+}
+
+// countServiceNamesCalls counts authoritative getSupportedServiceNames
+// roundtrips recorded by the fake transport.
+func countServiceNamesCalls(f *fakeTransport) int {
+	n := 0
+
+	for _, c := range f.recorded() {
+		if c.method == GetSupportedServiceNames {
+			n++
+		}
+	}
+	return n
+}
+
+// countServiceInfoQueries counts the queryInterface calls that ask for
+// XServiceInfo; bootstrap only asks for XInterface and XComponentContext, so
+// every one of these comes from an authoritative service-name lookup.
+func countServiceInfoQueries(f *fakeTransport) int {
+	n := 0
+
+	for _, c := range f.recorded() {
+		if c.method == urp.MethodQueryInterface && len(c.args) == 1 && c.args[0] == XServiceInfo {
+			n++
+		}
+	}
+	return n
+}
+
+func assertServiceQueries(t *testing.T, f *fakeTransport, want int, label string) {
+	t.Helper()
+
+	if got := countServiceNamesCalls(f); got != want {
+		t.Errorf("%s: getSupportedServiceNames calls = %d, want %d", label, got, want)
+	}
+
+	if got := countServiceInfoQueries(f); got != want {
+		t.Errorf("%s: XServiceInfo queryInterface calls = %d, want %d", label, got, want)
+	}
+}

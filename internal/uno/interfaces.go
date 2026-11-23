@@ -56,9 +56,13 @@ var NamedValue = &urp.Type{
 // Exceptions the bootstrap chain can raise. An exception whose type is not
 // registered cannot be decoded, so every declared exception is listed here.
 var (
-	Exception                = urp.TypeException
-	RuntimeException         = urp.TypeRuntimeException
-	IOException              = &urp.Type{Class: urp.ClassException, Name: "com.sun.star.io.IOException", Base: Exception}
+	Exception        = urp.TypeException
+	RuntimeException = urp.TypeRuntimeException
+	IOException      = &urp.Type{
+		Class: urp.ClassException,
+		Name:  "com.sun.star.io.IOException",
+		Base:  Exception,
+	}
 	IllegalArgumentException = &urp.Type{
 		Class: urp.ClassException,
 		Name:  "com.sun.star.lang.IllegalArgumentException",
@@ -67,7 +71,11 @@ var (
 			{Name: "ArgumentPosition", Type: urp.TypeShort},
 		},
 	}
-	DisposedException  = &urp.Type{Class: urp.ClassException, Name: "com.sun.star.lang.DisposedException", Base: RuntimeException}
+	DisposedException = &urp.Type{
+		Class: urp.ClassException,
+		Name:  "com.sun.star.lang.DisposedException",
+		Base:  RuntimeException,
+	}
 	CloseVetoException = &urp.Type{
 		Class: urp.ClassException,
 		Name:  "com.sun.star.util.CloseVetoException",

@@ -157,22 +157,22 @@ func New(ctx context.Context, endpoints []string, opts ...Option) (*Pool, error)
 		return nil, err
 	}
 
-	p := &Pool{
-		cfg:          cfg,
-		change:       make(chan struct{}),
-		reconnecting: make(map[*Worker]bool),
-		healthStop:   make(chan struct{}),
-		healthDone:   make(chan struct{}),
-	}
-
 	type dialResult struct {
 		conn Session
 		err  error
 	}
 
-	results := make([]dialResult, len(endpoints))
-
-	var wg sync.WaitGroup
+	var (
+		wg      sync.WaitGroup
+		results = make([]dialResult, len(endpoints))
+		p       = &Pool{
+			cfg:          cfg,
+			change:       make(chan struct{}),
+			reconnecting: make(map[*Worker]bool),
+			healthStop:   make(chan struct{}),
+			healthDone:   make(chan struct{}),
+		}
+	)
 
 	for i, endpoint := range endpoints {
 		wg.Add(1)
@@ -182,11 +182,9 @@ func New(ctx context.Context, endpoints []string, opts ...Option) (*Pool, error)
 			results[i].conn, results[i].err = p.dialOnce(ctx, endpoint)
 		}(i, endpoint)
 	}
-
 	wg.Wait()
 
 	var errs []error
-
 	for _, r := range results {
 		if r.err != nil {
 			errs = append(errs, r.err)

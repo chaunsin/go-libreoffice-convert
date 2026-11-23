@@ -216,15 +216,63 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 		}
 	}()
 
-	// 7. Filter resolution against the loaded document's services (FR-04:
-	// load first, resolve second, so Writer/Calc/Impress PDF targets split
-	// correctly).
-	services, err := doc.SupportedServiceNames(ctx)
+	// 7. Filter resolution (FR-04: load first, resolve second, so Writer/Calc/
+	// Impress PDF targets split correctly). A cache hit reuses the class-scoped
+	// service-name list; a miss uses the authoritative list from the loaded
+	// document and drops any entry whose document family disagrees with the
+	// class hint so a wrong mapping cannot poison later tasks (C7).
+	//
+	// classifySource reopens srcPath by name, so re-verify the validation pin
+	// first: a swap after LoadComponent must not feed a wrong hint into the
+	// connection-scoped service cache (B2 read-side TOCTOU).
+	if srcRef != nil {
+		if verr := c.verifySource(srcRef); verr != nil {
+			return fail(OpValidate, verr)
+		}
+	}
+
+	hint := string(classifySource(srcPath))
+
+	// Any custom LoadOptions can change the document type LibreOffice loads
+	// from the same bytes (e.g. LoadOptions.FilterName forces a different
+	// document service family), so the content-class hint no longer describes
+	// the loaded document and a cache hit could return the wrong service
+	// family. This is a rare path: disable the cache for it, taking the
+	// authoritative query and writing no entry.
+	if len(req.LoadOptions) != 0 {
+		hint = ""
+	}
+
+	services, fromCache, err := session.ServiceNames(ctx, doc, hint)
 	if err != nil {
 		return fail(OpFilter, err)
 	}
 
+	if !fromCache {
+		// ServiceNames caches its authoritative answer under hint on a miss.
+		// If the hint and the loaded document disagree on the document family,
+		// discard that entry now; this task still uses the authoritative
+		// services, but later tasks must re-query instead of silently choosing
+		// a filter from the wrong family. Unknown families are not flagged.
+		if hf, sf := hintFamily(hint), serviceFamily(services); hf != "" && sf != "" && hf != sf {
+			session.InvalidateServiceCache(hint)
+		}
+	}
+
 	filter, err := caps.ResolveFilter(services, res.Format, req.FilterName, req.AutoDetectFilter)
+	if err != nil && fromCache {
+		// A stale/misclassified cache entry must not change behavior: invalidate
+		// and redo resolution from the authoritative loaded document once.
+		session.InvalidateServiceCache(hint)
+
+		services, serviceErr := doc.SupportedServiceNames(ctx)
+		if serviceErr != nil {
+			return fail(OpFilter, serviceErr)
+		}
+
+		filter, err = caps.ResolveFilter(services, res.Format, req.FilterName, req.AutoDetectFilter)
+	}
+
 	if err != nil {
 		return fail(OpFilter, err)
 	}

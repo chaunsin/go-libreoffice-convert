@@ -131,6 +131,31 @@ func (s *scriptedTransport) closeCount() int {
 	return s.closeCalls
 }
 
+// serviceQueryCount reports the number of getSupportedServiceNames calls the
+// scripted peer has answered.
+func (s *scriptedTransport) serviceQueryCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var n int
+
+	for _, name := range s.calls {
+		if name == uno.GetSupportedServiceNames.Name {
+			n++
+		}
+	}
+	return n
+}
+
+// setServices replaces the reply scripted for getSupportedServiceNames. Tests
+// only call it between conversions, never while a conversion is in flight.
+func (s *scriptedTransport) setServices(services any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.services = services
+}
+
 func TestConvertPipelineSucceeds(t *testing.T) {
 	var (
 		tr  = newScriptedTransport()
@@ -310,6 +335,282 @@ func TestConvertPipelineWriterFailure(t *testing.T) {
 	}
 }
 
+// The following tests exercise the C7 connection-level service-name cache
+// through the full scripted conversion pipeline (no live LibreOffice). The
+// scripted peer counts getSupportedServiceNames roundtrips, which is the
+// observable signal that a cache hit avoided remote traffic.
+
+func TestConvertPipelineServiceCacheSameClassReuses(t *testing.T) {
+	var (
+		tr  = newScriptedTransport()
+		c   = newScriptedConverter(t, tr, cacheTestCapabilities())
+		src = cacheTestFixture(t, "sample.docx")
+	)
+
+	cacheTestClass(t, src)
+	tr.setServices([]any{"com.sun.star.text.TextDocument"})
+
+	for i := range 2 {
+		res, err := c.Convert(context.Background(), cacheTestRequest(t, src, "writer_pdf_Export"))
+		if err != nil {
+			t.Fatalf("conversion %d: %v", i+1, err)
+		}
+
+		if res.FilterName != "writer_pdf_Export" {
+			t.Fatalf("conversion %d filter = %q, want writer_pdf_Export", i+1, res.FilterName)
+		}
+	}
+
+	if got := tr.serviceQueryCount(); got != 1 {
+		t.Fatalf("getSupportedServiceNames calls = %d, want 1 (first conversion only)", got)
+	}
+}
+
+func TestConvertPipelineServiceCacheStaleEntryFallsBack(t *testing.T) {
+	t.Run("authoritative query recovers the correct filter", func(t *testing.T) {
+		var (
+			tr  = newScriptedTransport()
+			c   = newScriptedConverter(t, tr, cacheTestCapabilities())
+			src = cacheTestFixture(t, "sample.docx")
+		)
+
+		cacheTestClass(t, src)
+
+		// The first authoritative answer populates the cache with a service
+		// list that only fits the calc filter (a misclassified cache entry).
+		tr.setServices([]any{"com.sun.star.sheet.SpreadsheetDocument"})
+
+		primed, err := c.Convert(context.Background(), cacheTestRequest(t, src, "calc_pdf_Export"))
+		if err != nil {
+			t.Fatalf("prime conversion: %v", err)
+		}
+
+		if primed.FilterName != "calc_pdf_Export" {
+			t.Fatalf("prime filter = %q, want calc_pdf_Export", primed.FilterName)
+		}
+
+		// The mismatched entry is invalidated at prime time, so the next
+		// conversion must issue a fresh authoritative query and resolve the
+		// writer filter correctly.
+		tr.setServices([]any{"com.sun.star.text.TextDocument"})
+
+		res, err := c.Convert(context.Background(), cacheTestRequest(t, src, "writer_pdf_Export"))
+		if err != nil {
+			t.Fatalf("fallback conversion: %v", err)
+		}
+
+		if res.FilterName != "writer_pdf_Export" {
+			t.Fatalf("fallback filter = %q, want writer_pdf_Export", res.FilterName)
+		}
+
+		if got := tr.serviceQueryCount(); got != 2 {
+			t.Fatalf("getSupportedServiceNames calls = %d, want 2 (prime + authoritative fallback)", got)
+		}
+	})
+
+	t.Run("authoritative query failure stays an OpFilter protocol error", func(t *testing.T) {
+		var (
+			tr  = newScriptedTransport()
+			c   = newScriptedConverter(t, tr, cacheTestCapabilities())
+			src = cacheTestFixture(t, "sample.docx")
+		)
+
+		cacheTestClass(t, src)
+
+		tr.setServices([]any{"com.sun.star.sheet.SpreadsheetDocument"})
+
+		if _, err := c.Convert(context.Background(), cacheTestRequest(t, src, "calc_pdf_Export")); err != nil {
+			t.Fatalf("prime conversion: %v", err)
+		}
+
+		// A malformed service reply makes the authoritative query fail after
+		// the stale cache entry broke filter resolution.
+		tr.setServices("not a service sequence")
+
+		res, err := c.Convert(context.Background(), cacheTestRequest(t, src, "writer_pdf_Export"))
+		if err == nil {
+			t.Fatal("conversion accepted a failed authoritative service query")
+		}
+
+		if !errors.Is(err, ErrProtocol) {
+			t.Fatalf("err = %v, want ErrProtocol", err)
+		}
+
+		if res.Status != StatusFailed {
+			t.Fatalf("status = %v, want Failed", res.Status)
+		}
+
+		var cerr *Error
+		if !errors.As(err, &cerr) {
+			t.Fatalf("err = %v, want *engine.Error", err)
+		}
+
+		if cerr.Op != OpFilter || cerr.Code != CodeProtocol {
+			t.Fatalf("error op/code = %s/%s, want %s/%s", cerr.Op, cerr.Code, OpFilter, CodeProtocol)
+		}
+	})
+}
+
+func TestConvertPipelineServiceCacheIsPerClass(t *testing.T) {
+	var (
+		tr       = newScriptedTransport()
+		c        = newScriptedConverter(t, tr, cacheTestCapabilities())
+		textSrc  = cacheTestFixture(t, "sample.docx")
+		sheetSrc = cacheTestFixture(t, "sample.xlsx")
+	)
+
+	textHint := cacheTestClass(t, textSrc)
+	sheetHint := cacheTestClass(t, sheetSrc)
+
+	if textHint == sheetHint {
+		t.Fatalf("fixtures share class hint %q; distinct classes are required", textHint)
+	}
+
+	tr.setServices([]any{"com.sun.star.text.TextDocument"})
+
+	res, err := c.Convert(context.Background(), cacheTestRequest(t, textSrc, "writer_pdf_Export"))
+	if err != nil || res.FilterName != "writer_pdf_Export" {
+		t.Fatalf("text conversion: res=%+v err=%v", res, err)
+	}
+
+	if got := tr.serviceQueryCount(); got != 1 {
+		t.Fatalf("after text conversion calls = %d, want 1", got)
+	}
+
+	tr.setServices([]any{"com.sun.star.sheet.SpreadsheetDocument"})
+
+	res, err = c.Convert(context.Background(), cacheTestRequest(t, sheetSrc, "calc_pdf_Export"))
+	if err != nil || res.FilterName != "calc_pdf_Export" {
+		t.Fatalf("sheet conversion: res=%+v err=%v", res, err)
+	}
+
+	if got := tr.serviceQueryCount(); got != 2 {
+		t.Fatalf("after sheet conversion calls = %d, want 2 (different classes must not share entries)", got)
+	}
+
+	// Repeating the first class must reuse its own entry; a wrong reply here
+	// would force a fallback and increase the query count (or change the filter).
+	tr.setServices([]any{"com.sun.star.sheet.SpreadsheetDocument"})
+
+	res, err = c.Convert(context.Background(), cacheTestRequest(t, textSrc, "writer_pdf_Export"))
+	if err != nil || res.FilterName != "writer_pdf_Export" {
+		t.Fatalf("repeated text conversion: res=%+v err=%v", res, err)
+	}
+
+	if got := tr.serviceQueryCount(); got != 2 {
+		t.Fatalf("after repeated text conversion calls = %d, want 2", got)
+	}
+}
+
+// TestConvertPipelineServiceCacheRejectsInconsistentMiss closes the silent
+// wrong-filter hole: a text-hinted source whose miss-time authoritative reply
+// reports spreadsheet services must not leave that mapping cached. An
+// auto-detect conversion of the same source would otherwise pick
+// calc_pdf_Export from the stale entry without any remote re-query.
+func TestConvertPipelineServiceCacheRejectsInconsistentMiss(t *testing.T) {
+	var (
+		tr  = newScriptedTransport()
+		c   = newScriptedConverter(t, tr, cacheTestCapabilities())
+		src = cacheTestFixture(t, "sample.docx")
+	)
+
+	cacheTestClass(t, src)
+
+	tr.setServices([]any{"com.sun.star.sheet.SpreadsheetDocument"})
+
+	primed, err := c.Convert(context.Background(), cacheTestRequest(t, src, "calc_pdf_Export"))
+	if err != nil || primed.FilterName != "calc_pdf_Export" {
+		t.Fatalf("prime conversion: res=%+v err=%v", primed, err)
+	}
+
+	// The mismatch was detected on the miss, so the wrong entry is gone.
+	tr.setServices([]any{"com.sun.star.text.TextDocument"})
+
+	autoReq := cacheTestRequest(t, src, "")
+	autoReq.AutoDetectFilter = true
+
+	res, err := c.Convert(context.Background(), autoReq)
+	if err != nil {
+		t.Fatalf("auto-detect conversion: %v", err)
+	}
+
+	if res.FilterName != "writer_pdf_Export" {
+		t.Fatalf("auto-detect filter = %q, want writer_pdf_Export", res.FilterName)
+	}
+
+	if got := tr.serviceQueryCount(); got != 2 {
+		t.Fatalf("getSupportedServiceNames calls = %d, want 2 (wrong entry was invalidated)", got)
+	}
+}
+
+// TestConvertPipelineServiceCacheBypassedByLoadOptions closes the C7 gap where
+// a custom MediaDescriptor could force LibreOffice to load the same bytes as a
+// different document type: the content-class cache key (derived from local
+// sniffing) would then hit and return the first document family's services even
+// though the authoritative reply reports another family. With an explicit
+// export filter of the cached family, ResolveFilter would succeed and silently
+// export with the wrong filter. Any non-empty LoadOptions now disable the hint,
+// so the second task takes an authoritative query and writes no cache entry.
+func TestConvertPipelineServiceCacheBypassedByLoadOptions(t *testing.T) {
+	var (
+		tr  = newScriptedTransport()
+		c   = newScriptedConverter(t, tr, cacheTestCapabilities())
+		src = cacheTestFixture(t, "sample.docx")
+	)
+
+	cacheTestClass(t, src)
+
+	// Default load: the authoritative text-family answer populates the cache
+	// under the source's content class ("ooxml:word" → text family).
+	tr.setServices([]any{serviceTextDocument})
+
+	primed, err := c.Convert(context.Background(), cacheTestRequest(t, src, "writer_pdf_Export"))
+	if err != nil || primed.FilterName != "writer_pdf_Export" {
+		t.Fatalf("prime conversion: res=%+v err=%v", primed, err)
+	}
+
+	if got := tr.serviceQueryCount(); got != 1 {
+		t.Fatalf("after prime: getSupportedServiceNames calls = %d, want 1", got)
+	}
+
+	// LoadOptions.FilterName forces a different document type from the same
+	// bytes; the scripted peer now reports spreadsheet services for the load.
+	tr.setServices([]any{serviceSpreadsheetDocument})
+
+	req := cacheTestRequest(t, src, "")
+	req.AutoDetectFilter = true
+	req.LoadOptions = map[string]any{"FilterName": "writer8"}
+
+	res, err := c.Convert(context.Background(), req)
+	if err != nil {
+		t.Fatalf("LoadOptions conversion: %v", err)
+	}
+
+	// The authoritative spreadsheet services (not the cached text list) drive
+	// auto-detection, so calc_pdf_Export is selected. Without the bypass the
+	// first conversion's entry would be hit and writer_pdf_Export chosen.
+	if res.FilterName != "calc_pdf_Export" {
+		t.Fatalf("LoadOptions conversion filter = %q, want calc_pdf_Export", res.FilterName)
+	}
+
+	if got := tr.serviceQueryCount(); got != 2 {
+		t.Fatalf("getSupportedServiceNames calls = %d, want 2 (LoadOptions must bypass the cache)", got)
+	}
+
+	// A plain third conversion must still reuse the original entry: the bypass
+	// neither wrote a new entry nor evicted the existing one.
+	tr.setServices([]any{servicePresentationDocument}) // wrong reply; must not be consulted
+
+	plain, err := c.Convert(context.Background(), cacheTestRequest(t, src, "writer_pdf_Export"))
+	if err != nil || plain.FilterName != "writer_pdf_Export" {
+		t.Fatalf("plain conversion after bypass: res=%+v err=%v", plain, err)
+	}
+
+	if got := tr.serviceQueryCount(); got != 2 {
+		t.Fatalf("getSupportedServiceNames calls = %d, want 2 (plain task must hit cache)", got)
+	}
+}
+
 func newScriptedTransport() *scriptedTransport {
 	return &scriptedTransport{
 		services: []any{"com.sun.star.text.TextDocument"},
@@ -332,6 +633,68 @@ func scriptedCapabilities() *uno.Capabilities {
 			Extensions:      []string{"pdf"},
 		},
 	})
+}
+
+func cacheTestCapabilities() *uno.Capabilities {
+	return uno.NewCapabilities(uno.RuntimeInfo{ProductName: "LibreOffice", Version: "26.8.0.0"}, []uno.Filter{
+		{
+			Name:            "writer_pdf_Export",
+			DocumentService: "com.sun.star.text.TextDocument",
+			Type:            "writer_pdf_Export",
+			Flags:           uno.FilterExport,
+			Extensions:      []string{"pdf"},
+		},
+		{
+			Name:            "calc_pdf_Export",
+			DocumentService: "com.sun.star.sheet.SpreadsheetDocument",
+			Type:            "calc_pdf_Export",
+			Flags:           uno.FilterExport,
+			Extensions:      []string{"pdf"},
+		},
+	})
+}
+
+// cacheTestFixture copies a real document fixture into a private temp dir so
+// the classifier sees its true container content instead of a scratch file.
+func cacheTestFixture(t *testing.T, name string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", name, err)
+	}
+
+	path := filepath.Join(t.TempDir(), name)
+
+	if err := os.WriteFile(path, data, 0o600); err != nil { //nolint:gosec // path is a t.TempDir output built from a fixed fixture name.
+		t.Fatalf("write fixture %s: %v", name, err)
+	}
+	return path
+}
+
+// cacheTestClass asserts the fixture produces a usable class hint (the cache
+// is keyed by hint; classUnknown always goes straight to the authoritative
+// query and cannot exercise caching).
+func cacheTestClass(t *testing.T, path string) string {
+	t.Helper()
+
+	hint := string(classifySource(path))
+	if hint == "" {
+		t.Fatalf("classifySource(%q) = classUnknown; need a classified source for the C7 cache", path)
+	}
+	return hint
+}
+
+func cacheTestRequest(t *testing.T, src, filterName string) Request {
+	t.Helper()
+
+	return Request{
+		Source:      src,
+		Destination: filepath.Join(t.TempDir(), "out.pdf"),
+		Format:      "pdf",
+		FilterName:  filterName,
+		Overwrite:   true,
+	}
 }
 
 // newScriptedConverter builds a Converter whose worker session is backed by
