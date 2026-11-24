@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -463,8 +464,7 @@ func (p *Pool) healthLoop() {
 // arbitrate probes every worker whose state allows health decisions.
 func (p *Pool) arbitrate() {
 	p.mu.Lock()
-	workers := make([]*Worker, len(p.workers))
-	copy(workers, p.workers)
+	workers := slices.Clone(p.workers)
 	p.mu.Unlock()
 
 	for _, w := range workers {

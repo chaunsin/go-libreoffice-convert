@@ -165,13 +165,13 @@ func TestConvertBatchCancelMarksUndelivered(t *testing.T) {
 			t.Fatalf("completed item carries an error: %v", results[0].Err)
 		}
 
-		for i := 1; i < 4; i++ {
-			if results[i].Err == nil {
-				t.Fatalf("item %d was neither processed nor marked", i)
+		for i, res := range results[1:] {
+			if res.Err == nil {
+				t.Fatalf("item %d was neither processed nor marked", i+1)
 			}
 
-			if !errors.Is(results[i].Err, context.Canceled) {
-				t.Fatalf("item %d err = %v, want context.Canceled chain", i, results[i].Err)
+			if !errors.Is(res.Err, context.Canceled) {
+				t.Fatalf("item %d err = %v, want context.Canceled chain", i+1, res.Err)
 			}
 		}
 	})

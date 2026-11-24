@@ -174,24 +174,13 @@ func TestIdleProbeFailureEscalatesAfterThreshold(t *testing.T) {
 
 	// Never acquire: the health checker must escalate the idle worker on its
 	// own after HealthCheckFailures consecutive bad probes.
-	deadline := time.Now().Add(5 * time.Second)
-
-	for {
+	waitFor(t, func() bool {
 		stats := p.Stats()
-		if stats.Idle == 1 && stats.Reconnects == 1 {
-			return
-		}
-
 		if stats.Removed == 1 {
 			t.Fatalf("worker removed instead of reconnected: %+v", stats)
 		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("idle escalation did not happen: %+v", stats)
-		}
-
-		time.Sleep(5 * time.Millisecond)
-	}
+		return stats.Idle == 1 && stats.Reconnects == 1
+	})
 }
 
 func TestCloseUnblocksAcquire(t *testing.T) {
@@ -612,7 +601,7 @@ func TestRecycleAfterLifetime(t *testing.T) {
 		t.Fatalf("Acquire: %v", err)
 	}
 
-	time.Sleep(2 * time.Millisecond)
+	waitFor(t, func() bool { return time.Since(w.ConnectedAt()) >= time.Millisecond })
 	p.Release(w)
 
 	waitFor(t, func() bool { return p.Stats().Reconnects >= 1 })
@@ -1021,20 +1010,10 @@ func TestDrainProbeFailReconnectSuccess(t *testing.T) {
 	close(dialGate)
 
 	// Wait for the reconnect singleflight to finish.
-	deadline := time.Now().Add(5 * time.Second)
-
-	for {
+	waitFor(t, func() bool {
 		stats := p.Stats()
-		if stats.Idle == 1 && stats.Reconnects == 1 {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("reconnect did not complete: %+v", stats)
-		}
-
-		time.Sleep(5 * time.Millisecond)
-	}
+		return stats.Idle == 1 && stats.Reconnects == 1
+	})
 
 	if w.State() != StateIdle {
 		t.Fatalf("state = %v, want idle", w.State())
@@ -1078,20 +1057,9 @@ func TestReconnectExhaustionRemovesWorker(t *testing.T) {
 
 	p.Drain(w)
 
-	deadline := time.Now().Add(5 * time.Second)
-
-	for {
-		stats := p.Stats()
-		if stats.Removed == 1 {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("worker not removed: %+v", stats)
-		}
-
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitFor(t, func() bool {
+		return p.Stats().Removed == 1
+	})
 
 	if _, err := p.Acquire(context.Background()); !errors.Is(err, ErrExhausted) {
 		t.Fatalf("Acquire after exhaustion = %v, want ErrExhausted", err)

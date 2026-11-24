@@ -237,13 +237,45 @@ func TestReusableFailure(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		if got := reusableFailure(&Error{Code: tc.code}); got != tc.want {
-			t.Errorf("reusableFailure(%s) = %v, want %v", tc.code, got, tc.want)
+		err := &Error{Code: tc.code}
+		if got := err.IsReusable(); got != tc.want {
+			t.Errorf("(&Error{Code: %s}).IsReusable() = %v, want %v", tc.code, got, tc.want)
 		}
 	}
 
-	if reusableFailure(nil) {
+	var nilErr *Error
+	if nilErr.IsReusable() {
 		t.Error("nil error must not be reusable")
+	}
+}
+
+func TestCodeIsUncertain(t *testing.T) {
+	cases := []struct {
+		code Code
+		want bool
+	}{
+		{CodeTimeout, true},
+		{CodeConnection, true},
+		{CodeProtocol, true},
+		{CodeCleanupFailed, true},
+		{CodeInvalidRequest, false},
+		{CodeUnsupportedFormat, false},
+		{CodeFilterNotFound, false},
+		{CodeAmbiguousFilter, false},
+		{CodeEncryptedDocument, false},
+		{CodeWrongPassword, false},
+		{CodeIO, false},
+		{CodeOutputInvalid, false},
+		{CodeClosed, false},
+		{CodeWorkerUnavailable, false},
+		{CodeQueueFull, false},
+		{CodeInternal, false},
+	}
+
+	for _, tc := range cases {
+		if got := tc.code.IsUncertain(); got != tc.want {
+			t.Errorf("Code(%q).IsUncertain() = %v, want %v", tc.code, got, tc.want)
+		}
 	}
 }
 

@@ -30,6 +30,10 @@ func TestStopKillsProcessGroup(t *testing.T) {
 
 	port, err := allocPort()
 	if err != nil {
+		if isSandboxNetworkErr(err) {
+			t.Skipf("skipping: allocPort failed due to sandbox restriction: %v", err)
+		}
+
 		t.Fatalf("allocPort: %v", err)
 	}
 
@@ -41,6 +45,10 @@ func TestStopKillsProcessGroup(t *testing.T) {
 	}
 
 	if err := waitReady(context.Background(), p, port, 5*time.Second); err != nil {
+		if isSandboxNetworkErr(err) {
+			t.Skipf("skipping: waitReady failed due to sandbox restriction: %v", err)
+		}
+
 		t.Fatalf("waitReady: %v", err)
 	}
 
