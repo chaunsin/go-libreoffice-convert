@@ -31,14 +31,6 @@ import (
 
 const defaultEndpoint = "127.0.0.1:2002"
 
-func main() {
-	if err := run(os.Args[1:]); err != nil {
-		_, _ = fmt.Fprintln(os.Stderr, "example:", err)
-
-		os.Exit(1)
-	}
-}
-
 func run(args []string) error {
 	if len(args) == 0 {
 		usage(os.Stdout)
@@ -222,4 +214,12 @@ func printResult(label string, res *loconvert.Result) {
 		label, res.FilterName, res.Size, res.OutputValidated,
 		res.LoadDuration.Round(time.Millisecond), res.ExportDuration.Round(time.Millisecond),
 		res.Duration.Round(time.Millisecond))
+}
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "example:", err)
+
+		os.Exit(1)
+	}
 }

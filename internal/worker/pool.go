@@ -172,6 +172,7 @@ func (p *Pool) Acquire(ctx context.Context) (*Worker, error) {
 			// existing backing array so Release's append reuses it (no alloc).
 			w := p.idle[0]
 			copy(p.idle, p.idle[1:])
+			p.idle[n-1] = nil
 			p.idle = p.idle[:n-1]
 
 			if w.State() == StateIdle {
@@ -423,11 +424,8 @@ func (p *Pool) signalChange() {
 
 // removeIdle drops w from the idle list. It must be called with p.mu held.
 func (p *Pool) removeIdle(w *Worker) {
-	for i, cand := range p.idle {
-		if cand == w {
-			p.idle = append(p.idle[:i], p.idle[i+1:]...)
-			return
-		}
+	if i := slices.Index(p.idle, w); i >= 0 {
+		p.idle = slices.Delete(p.idle, i, i+1)
 	}
 }
 

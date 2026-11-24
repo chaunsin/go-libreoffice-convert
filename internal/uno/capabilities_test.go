@@ -307,18 +307,6 @@ func TestConfigNodeReleasesIntermediateInterface(t *testing.T) {
 	if got := trackedCount(s); got != base {
 		t.Fatalf("refs = %d after access Release, want %d", got, base)
 	}
-
-	// Verify legacy ConfigNode function wrapper and nil session guard.
-	if _, nilErr := ConfigNode(context.Background(), nil, productNode); nilErr == nil {
-		t.Fatal("ConfigNode accepted nil session")
-	}
-
-	node2, err := ConfigNode(context.Background(), s, productNode)
-	if err != nil {
-		t.Fatalf("ConfigNode wrapper: %v", err)
-	}
-
-	_ = node2.Release()
 }
 
 // discoverHandle scripts the full DiscoverCapabilities chain: the bootstrap,

@@ -47,7 +47,8 @@ func scenePasswords(ctx context.Context, args []string) error {
 		requests = append(requests, &loconvert.Request{
 			InputPath: src, OutputPath: filepath.Join(dir, fmt.Sprintf("password-%d.pdf", i/2)),
 			OutputFormat: "pdf",
-			Options:      map[string]any{"readOnly": true, "password": password},
+			Password:     password,
+			ReadOnly:     new(bool(true)),
 		})
 	}
 

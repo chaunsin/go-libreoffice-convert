@@ -481,7 +481,7 @@ func TestSSHHandshakeContextCancel(t *testing.T) {
 func TestSSHKeepAliveNormalShutdown(t *testing.T) {
 	keyPath, signer := genKeyFile(t)
 
-	var keepaliveCount int32
+	var keepaliveCount atomic.Int32
 
 	keepaliveCh := make(chan struct{}, 1)
 
@@ -508,7 +508,7 @@ func TestSSHKeepAliveNormalShutdown(t *testing.T) {
 		t.Fatal("timed out waiting for keepalive request")
 	}
 
-	count := atomic.LoadInt32(&keepaliveCount)
+	count := keepaliveCount.Load()
 	if count < 1 {
 		t.Fatalf("expected at least 1 keepalive request, got %d", count)
 	}
@@ -522,7 +522,7 @@ func TestSSHKeepAliveNormalShutdown(t *testing.T) {
 func TestSSHKeepAliveErrorShutdown(t *testing.T) {
 	keyPath, signer := genKeyFile(t)
 
-	var keepaliveCount int32
+	var keepaliveCount atomic.Int32
 
 	srv := startSSHServerWithKeepaliveTracker(t, signer.PublicKey(), &keepaliveCount, nil)
 	knownHosts := writeKnownHosts(t, srv.hostKeyLine)
@@ -790,7 +790,7 @@ func serveSSH(conn net.Conn, cfg *ssh.ServerConfig, echoAddr string, allowForwar
 	}
 }
 
-func startSSHServerWithKeepaliveTracker(t *testing.T, clientPub ssh.PublicKey, keepaliveCount *int32, notify chan struct{}) sshServer {
+func startSSHServerWithKeepaliveTracker(t *testing.T, clientPub ssh.PublicKey, keepaliveCount *atomic.Int32, notify chan struct{}) sshServer {
 	t.Helper()
 
 	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
@@ -866,7 +866,7 @@ func startSSHServerWithKeepaliveTracker(t *testing.T, clientPub ssh.PublicKey, k
 					for req := range reqs {
 						if req.Type == "keepalive@openssh.com" {
 							if keepaliveCount != nil {
-								atomic.AddInt32(keepaliveCount, 1)
+								keepaliveCount.Add(1)
 							}
 
 							if notify != nil {

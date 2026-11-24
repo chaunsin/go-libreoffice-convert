@@ -13,10 +13,10 @@ import (
 	"unicode/utf16"
 )
 
-// OleMagic is the 8-byte signature at the start of every OLE2 Compound File
+// oleMagic is the 8-byte signature at the start of every OLE2 Compound File
 // Binary (MS-CFB §2.2). It is shared by the classifier and the encryption
 // probe; neither decides document type or encryption from the magic alone.
-var OleMagic = [8]byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}
+var oleMagic = [8]byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}
 
 // CFB header fields needed to locate the directory chain (MS-CFB §2.2).
 // Callers that read a header must first check that len(hdr) >= CFBHeaderSize.

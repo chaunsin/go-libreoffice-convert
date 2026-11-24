@@ -159,8 +159,3 @@ var simpleTypes = map[TypeClass]*Type{ //nolint:exhaustive // only simple classe
 func (c TypeClass) Type() *Type {
 	return simpleTypes[c]
 }
-
-// SimpleType returns the built-in type for a simple type class, or nil for any
-// other class. The map stays private so callers cannot mutate the shared
-// built-in descriptions.
-func SimpleType(c TypeClass) *Type { return c.Type() }

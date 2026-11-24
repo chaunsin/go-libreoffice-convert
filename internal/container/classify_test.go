@@ -277,7 +277,7 @@ func TestClassify(t *testing.T) {
 			name: "ole truncated header",
 			write: func(t *testing.T, path string) {
 				t.Helper()
-				writeClassifyBytes(t, path, OleMagic[:])
+				writeClassifyBytes(t, path, oleMagic[:])
 			},
 			want: ClassUnknown,
 		},
@@ -367,7 +367,7 @@ func writeClassifyCFB(t *testing.T, path string, fx classifyCFBFixture) {
 	t.Helper()
 
 	hdr := make([]byte, CFBHeaderSize)
-	copy(hdr, OleMagic[:])
+	copy(hdr, oleMagic[:])
 	binary.LittleEndian.PutUint16(hdr[CFBSectorSizeOff:], fx.sectorShift)
 	binary.LittleEndian.PutUint32(hdr[CFBNumFATOff:], fx.numFAT)
 	binary.LittleEndian.PutUint32(hdr[CFBDirSectorOff:], 0)

@@ -96,7 +96,7 @@ func (u *UnoSession) Probe(ctx context.Context) error {
 
 	defer func() { _ = desktop.Release() }()
 
-	count, err := uno.ComponentCount(ctx, desktop)
+	count, err := u.Sess.ComponentCount(ctx, desktop)
 	if err != nil {
 		return err
 	}

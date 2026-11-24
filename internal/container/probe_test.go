@@ -85,7 +85,7 @@ func TestProbeEncryptedContainerEvidence(t *testing.T) {
 		// a corrupt legacy .doc shares it. The probe needs EncryptionInfo or
 		// EncryptedPackage directory entries (see TestProbeEncryptedCFB).
 		path := filepath.Join(t.TempDir(), "legacy.doc")
-		if err := os.WriteFile(path, OleMagic[:], 0o600); err != nil {
+		if err := os.WriteFile(path, oleMagic[:], 0o600); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
 
@@ -312,7 +312,7 @@ func cfbFixture(dirName string) []byte {
 	var b bytes.Buffer
 
 	hdr := make([]byte, CFBHeaderSize)
-	copy(hdr, OleMagic[:])
+	copy(hdr, oleMagic[:])
 	binary.LittleEndian.PutUint16(hdr[CFBSectorSizeOff:], 9) // sector shift = 512
 	binary.LittleEndian.PutUint32(hdr[CFBNumFATOff:], 1)     // one FAT sector
 	binary.LittleEndian.PutUint32(hdr[CFBDirSectorOff:], 1)  // dir starts at sector 1

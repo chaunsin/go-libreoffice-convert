@@ -271,6 +271,7 @@ func (r *reader) readReply(flags uint8, pending map[string]*Request) (*incomingR
 	}
 
 	reply.Return = ret
+	reply.OutArgs = make([]any, 0, len(req.Method.Out))
 
 	for _, t := range req.Method.Out {
 		v, err := r.dec.readValue(t)

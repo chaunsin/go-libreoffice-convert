@@ -79,7 +79,7 @@ AC-012 逐项见 `docs/reports/ac-012-purego.md`（D14 修订：第三方依赖�
 
 | 设计节 | 验收点 | 测试 |
 | --- | --- | --- |
-| §18.1 | Transport 契约（双向读写/失败明确/Context 取消/Close/重复 Close/Deadline） | `transport/tcp_test.go`、`transport/ssh_test.go` |
+| §18.1 | Transport 契约（双向读写/失败明确/Context 取消/Close/重复 Close/Deadline） | `transport/transport_test.go`、`transport/ssh_test.go` |
 | §18.2 | SSH 公钥认证/Host Key 校验/错误 Host Key 拒绝/认证失败/Forwarding 拒绝/Close 释放/无明文降级 | `transport/ssh_test.go`（`TestSSHTunnelEndToEnd`、`TestSSHHostKeyMismatch`、`TestSSHAuthFailure`、`TestSSHForwardRefused` 等） |
 | §18.3 | UNO Bridge 只依赖 net.Conn、不导入 Transport/SSH、Mock conn 可测 | `internal/uno`/`internal/urp` 协议单元测试 + grep 验证无 transport 导入 |
 | §18.4 | Standalone 探测/独立 profile/独立端口/意外退出检测/失败 Worker 恢复 | `standalone/runtime_test.go`、`standalone/supervise_test.go`（`TestSuperviseRestartsExitedProcess`、`TestSuperviseHonorsRestartLimit`，用 testdata/fakelo  stand-in，无需真实 LO） |
@@ -98,4 +98,4 @@ AC-012 逐项见 `docs/reports/ac-012-purego.md`（D14 修订：第三方依赖�
 
 ## 6. 示例
 
-`examples/loconvert.go` 提供 `sceneStandalone`（ModeStandalone，SDK 启动 LO）与 `sceneRemote`（ModeRemote，经 Transport 连接 endpoint）；场景表见 `examples/README.md`，与 `examples/main_test.go` 同步。运行 `go run ./examples <scene>`。
+`examples/modes.go` 提供 `sceneStandalone`（ModeStandalone，SDK 启动 LO）与 `sceneRemote`（ModeRemote，经 Transport 连接 endpoint）；场景表见 `examples/README.md`，与 `examples/main_test.go` 同步。运行 `go run ./examples <scene>`。

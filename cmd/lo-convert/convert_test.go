@@ -265,20 +265,6 @@ func TestConvertUsage(t *testing.T) {
 	}
 }
 
-func TestIsInvalidConfigError(t *testing.T) {
-	if !isInvalidConfigError(&loconvert.Error{Code: loconvert.ErrInvalidConfig}) {
-		t.Error("isInvalidConfigError(ErrInvalidConfig) must be true")
-	}
-
-	if isInvalidConfigError(&loconvert.Error{Code: loconvert.ErrDocumentExport}) {
-		t.Error("isInvalidConfigError(ErrDocumentExport) must be false")
-	}
-
-	if isInvalidConfigError(errors.New("plain error")) {
-		t.Error("isInvalidConfigError(plain error) must be false")
-	}
-}
-
 // TestConvertFailureLine checks the stderr failure line: only an unknown
 // terminal status appends the marker; nil results and Failed/Canceled keep
 // the original line (design.md §11.3).

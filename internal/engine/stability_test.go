@@ -198,7 +198,9 @@ func TestStabilityMidFlightDisconnect(t *testing.T) {
 	}
 
 	close(begin)
-	time.Sleep(30 * time.Millisecond)
+	waitFor(t, 5*time.Second, "at least one task in flight", func() bool {
+		return c.p.Stats().Busy > 0
+	})
 
 	killLO(t, endpoint)
 

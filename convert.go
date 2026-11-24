@@ -276,7 +276,7 @@ func (c *Converter) ConvertStream(ctx context.Context, in <-chan *Request) <-cha
 // ConvertIter is the iter.Seq2 form of ConvertStream: it yields (Result, error)
 // pairs in input order. Breaking out of the range loop cancels production,
 // releasing workers and temporary files.
-func (c *Converter) ConvertIter(ctx context.Context, in func(yield func(*Request) bool)) iter.Seq2[*Result, error] {
+func (c *Converter) ConvertIter(ctx context.Context, in iter.Seq[*Request]) iter.Seq2[*Result, error] {
 	return func(yield func(*Result, error) bool) {
 		iterCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -583,6 +583,7 @@ func (q *streamSlots) pop() streamSlot {
 	}
 
 	s := q.slots[0]
+	q.slots[0] = streamSlot{}
 	q.slots = q.slots[1:]
 
 	return s

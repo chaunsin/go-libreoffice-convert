@@ -136,7 +136,7 @@ var (
 	// interaction to "unhandled" (offapi/.../ucb/IOErrorCode.idl).
 	IOErrorCode = func() *unotype.Type {
 		values := make([]int32, 36)
-		for i := range values {
+		for i := range 36 {
 			values[i] = int32(i)
 		}
 		return &unotype.Type{Class: unotype.ClassEnum, Name: "com.sun.star.ucb.IOErrorCode", Values: values}

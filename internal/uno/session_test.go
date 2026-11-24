@@ -595,14 +595,7 @@ func TestDesktopAccessAndComponentCount(t *testing.T) {
 		t.Fatalf("s.ComponentCount = %d, %v; want 2, nil", count, err)
 	}
 
-	tr.handle = desktopHandle(2)
-
-	count2, err := ComponentCount(context.Background(), desktop)
-	if err != nil || count2 != 2 {
-		t.Fatalf("ComponentCount wrapper = %d, %v; want 2, nil", count2, err)
-	}
-
-	if _, err := ComponentCount(context.Background(), nil); err == nil {
+	if _, err := s.ComponentCount(context.Background(), nil); err == nil {
 		t.Fatal("ComponentCount accepted nil desktop")
 	}
 }

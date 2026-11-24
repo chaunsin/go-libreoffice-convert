@@ -198,7 +198,7 @@ func cmdConvert(ctx context.Context, args []string, cfg func() []loconvert.Optio
 	if err != nil {
 		_, _ = fmt.Fprint(os.Stderr, convertFailureLine(src, res, err))
 
-		if isInvalidConfigError(err) {
+		if errors.Is(err, &loconvert.Error{Code: loconvert.ErrInvalidConfig}) {
 			return exitUsage
 		}
 		return exitFailed
@@ -255,11 +255,4 @@ func convertFailureLine(src string, res *loconvert.Result, err error) string {
 		statusSuffix = " (status=unknown)"
 	}
 	return fmt.Sprintf("lo-convert: convert %s: %s: %v%s\n", src, errorCode(err), err, statusSuffix)
-}
-
-// isInvalidConfigError reports whether the exit code should be the argument/config
-// code (1) instead of the conversion-failure code (2).
-func isInvalidConfigError(err error) bool {
-	cerr, ok := errors.AsType[*loconvert.Error](err)
-	return ok && cerr.Code == loconvert.ErrInvalidConfig
 }

@@ -14,8 +14,8 @@ import (
 
 func TestOleMagic(t *testing.T) {
 	want := []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}
-	if got := OleMagic[:]; !bytes.Equal(got, want) {
-		t.Fatalf("OleMagic = %x, want %x", got, want)
+	if got := oleMagic[:]; !bytes.Equal(got, want) {
+		t.Fatalf("oleMagic = %x, want %x", got, want)
 	}
 }
 
@@ -145,7 +145,7 @@ func cfbSectorFixture(t *testing.T) (*os.File, []byte, int64) {
 	const firstFATSector = 1
 
 	hdr := make([]byte, CFBHeaderSize)
-	copy(hdr, OleMagic[:])
+	copy(hdr, oleMagic[:])
 	binary.LittleEndian.PutUint16(hdr[CFBSectorSizeOff:], 9) // 512-byte sectors
 	binary.LittleEndian.PutUint32(hdr[CFBNumFATOff:], 1)
 	binary.LittleEndian.PutUint32(hdr[CFBDirSectorOff:], 0)

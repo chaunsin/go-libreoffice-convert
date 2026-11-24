@@ -52,7 +52,7 @@ func Classify(path string) Class {
 	}
 
 	switch {
-	case head == OleMagic:
+	case head == oleMagic:
 		return cfbClass(f)
 	case head[0] == 'P' && head[1] == 'K' && head[2] == 0x03 && head[3] == 0x04:
 		return zipClass(f)

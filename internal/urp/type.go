@@ -37,18 +37,16 @@ var (
 func NewRegistry() *unotype.Registry {
 	r := unotype.NewRegistry()
 
-	for _, t := range protocolTypes() {
+	for _, t := range protocolTypes {
 		r.Register(t)
 	}
 	return r
 }
 
-func protocolTypes() []*unotype.Type {
-	return []*unotype.Type{
-		TypeProtocolProperty,
-		TypeProtocolPropertySeq,
-		TypeInvalidProtocolChange,
-		TypeXProtocolProps,
-		TypeXCurrentContext,
-	}
+var protocolTypes = []*unotype.Type{
+	TypeProtocolProperty,
+	TypeProtocolPropertySeq,
+	TypeInvalidProtocolChange,
+	TypeXProtocolProps,
+	TypeXCurrentContext,
 }

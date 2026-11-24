@@ -10,21 +10,23 @@ import (
 	"sync"
 )
 
-// passwordRequestTypes lists the password-family UNO exception types
-// (offapi/com/sun/star/task/*.idl). These are the requests that carry a
-// PasswordRequestMode member and drive the encryption evidence state machine.
-var passwordRequestTypes = map[string]bool{
-	"com.sun.star.task.PasswordRequest":            true,
-	"com.sun.star.task.DocumentPasswordRequest":    true,
-	"com.sun.star.task.DocumentPasswordRequest2":   true,
-	"com.sun.star.task.DocumentMSPasswordRequest":  true,
-	"com.sun.star.task.DocumentMSPasswordRequest2": true,
-	"com.sun.star.task.MasterPasswordRequest":      true,
-}
-
 // IsPasswordEvent reports whether a UNO exception type is a password-family
-// request. Exported so capability tests can assert event classification.
-func IsPasswordEvent(t string) bool { return passwordRequestTypes[t] }
+// request (offapi/com/sun/star/task/*.idl). These are the requests that carry a
+// PasswordRequestMode member and drive the encryption evidence state machine.
+// Exported so capability tests can assert event classification.
+func IsPasswordEvent(t string) bool {
+	switch t {
+	case "com.sun.star.task.PasswordRequest",
+		"com.sun.star.task.DocumentPasswordRequest",
+		"com.sun.star.task.DocumentPasswordRequest2",
+		"com.sun.star.task.DocumentMSPasswordRequest",
+		"com.sun.star.task.DocumentMSPasswordRequest2",
+		"com.sun.star.task.MasterPasswordRequest":
+		return true
+	default:
+		return false
+	}
+}
 
 // AbortAllHandler is the built-in default: every request is aborted. With no
 // policy injected the handler behaves exactly like v1.0 headless operation

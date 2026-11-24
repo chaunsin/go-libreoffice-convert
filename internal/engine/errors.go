@@ -259,26 +259,28 @@ func codeOf(op string, err error) (Code, error) {
 	return CodeInternal, nil
 }
 
-// passwordExceptionTypes are the six registered com.sun.star.task exception
-// types (uno/interfaces.go). Loading an encrypted document without an
-// InteractionHandler raises one of them as a plain UNO exception
-// (MediaDescriptor.idl:232); the converter reports ErrEncryptedDocument
-// instead of hanging for headless interaction.
-var passwordExceptionTypes = map[string]struct{}{
-	"com.sun.star.task.ClassifiedInteractionRequest": {},
-	"com.sun.star.task.PasswordRequest":              {},
-	"com.sun.star.task.DocumentPasswordRequest":      {},
-	"com.sun.star.task.DocumentPasswordRequest2":     {},
-	"com.sun.star.task.DocumentMSPasswordRequest":    {},
-	"com.sun.star.task.DocumentMSPasswordRequest2":   {},
-}
-
+// isPasswordRequest reports whether err is a UNO remote exception from the six
+// registered com.sun.star.task password exception types (uno/interfaces.go).
+// Loading an encrypted document without an InteractionHandler raises one of
+// them as a plain UNO exception (MediaDescriptor.idl:232); the converter reports
+// ErrEncryptedDocument instead of hanging for headless interaction.
 func isPasswordRequest(err error) bool {
-	if remote, ok := errors.AsType[*urp.RemoteError](err); ok {
-		_, ok := passwordExceptionTypes[remote.Type.Name]
-		return ok
+	remote, ok := errors.AsType[*urp.RemoteError](err)
+	if !ok || remote.Type == nil {
+		return false
 	}
-	return false
+
+	switch remote.Type.Name {
+	case "com.sun.star.task.ClassifiedInteractionRequest",
+		"com.sun.star.task.PasswordRequest",
+		"com.sun.star.task.DocumentPasswordRequest",
+		"com.sun.star.task.DocumentPasswordRequest2",
+		"com.sun.star.task.DocumentMSPasswordRequest",
+		"com.sun.star.task.DocumentMSPasswordRequest2":
+		return true
+	default:
+		return false
+	}
 }
 
 // isNetworkFault reports a connection-level I/O fault. *net.OpError is the

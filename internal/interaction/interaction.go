@@ -162,6 +162,7 @@ func (i *Interaction) drain() {
 		}
 
 		call := i.queue[0]
+		i.queue[0] = nil
 		i.queue = i.queue[1:]
 		i.mu.Unlock()
 
@@ -179,6 +180,7 @@ func (i *Interaction) drain() {
 				}
 
 				pending := i.queue[0]
+				i.queue[0] = nil
 				i.queue = i.queue[1:]
 				i.mu.Unlock()
 				i.replyVoid(pending)

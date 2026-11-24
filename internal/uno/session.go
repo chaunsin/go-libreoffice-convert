@@ -106,14 +106,6 @@ func NewSessionWithTransport(ctx context.Context, conn Transport, objectName str
 	return newSession(ctx, conn, objectName, log)
 }
 
-// ComponentCount returns how many components the desktop currently holds.
-func ComponentCount(ctx context.Context, desktop *Object) (int, error) {
-	if desktop == nil || desktop.session == nil {
-		return 0, errors.New("uno: nil desktop or session")
-	}
-	return desktop.session.ComponentCount(ctx, desktop)
-}
-
 func newSession(ctx context.Context, conn Transport, objectName string, log *slog.Logger) (*Session, error) {
 	if log == nil {
 		log = slog.Default()
@@ -229,6 +221,10 @@ func (s *Session) DesktopAccess(ctx context.Context) (*Object, error) {
 // the bridge (verified against 26.8.3.1). The access and enumeration references
 // are released before returning; the caller owns the desktop reference.
 func (s *Session) ComponentCount(ctx context.Context, desktop *Object) (int, error) {
+	if desktop == nil {
+		return 0, errors.New("uno: nil desktop")
+	}
+
 	ret, _, err := desktop.Call(ctx, GetComponents)
 	if err != nil {
 		return 0, fmt.Errorf("uno: desktop getComponents: %w", err)
