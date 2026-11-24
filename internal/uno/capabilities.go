@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 )
 
@@ -275,7 +276,7 @@ func readTypeExtensions(ctx context.Context, detection *Object, typeName string)
 }
 
 func decodePropertyValues(value any) (map[string]any, error) {
-	a, ok := value.(urp.Any)
+	a, ok := value.(unotype.Any)
 	if !ok {
 		return nil, fmt.Errorf("uno: getByName returned %T, want any", value)
 	}
@@ -287,7 +288,7 @@ func decodePropertyValues(value any) (map[string]any, error) {
 
 	properties := make(map[string]any, len(sequence))
 	for _, element := range sequence {
-		property, ok := element.(*urp.Struct)
+		property, ok := element.(*unotype.Struct)
 		if !ok || property.Type.Name != PropertyValue.Name {
 			return nil, fmt.Errorf("uno: sequence element is %T, want PropertyValue", element)
 		}
@@ -301,7 +302,7 @@ func decodePropertyValues(value any) (map[string]any, error) {
 			return nil, fmt.Errorf("uno: PropertyValue.Name is %T, want string", property.Values[0])
 		}
 
-		propertyValue, ok := property.Values[2].(urp.Any)
+		propertyValue, ok := property.Values[2].(unotype.Any)
 		if !ok {
 			return nil, fmt.Errorf("uno: PropertyValue %q Value is %T, want any", name, property.Values[2])
 		}

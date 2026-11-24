@@ -35,7 +35,7 @@ import (
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/interaction"
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
-	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 	"github.com/chaunsin/go-libreoffice-convert/internal/worker"
 )
 
@@ -69,8 +69,11 @@ func TestIntegrationConvertDocumentFamilies(t *testing.T) {
 			defer cancel()
 
 			res, err := c.Convert(ctx, Request{
-				Source: tc.src, Destination: out, Format: "pdf",
-				AutoDetectFilter: true, ReadOnly: true,
+				Source:           tc.src,
+				Destination:      out,
+				Format:           "pdf",
+				AutoDetectFilter: true,
+				ReadOnly:         true,
 			})
 			if err != nil || res.Err != nil {
 				t.Fatalf("convert %s: %v / %v", tc.src, err, res.Err)
@@ -573,9 +576,9 @@ func TestWithInteractionHandler(t *testing.T) {
 		t.Fatalf("props = %+v, want 2 entries", got)
 	}
 
-	value, ok := got[1].(*urp.Struct)
+	value, ok := got[1].(*unotype.Struct)
 	if !ok {
-		t.Fatalf("interaction property is %T, want *urp.Struct", got[1])
+		t.Fatalf("interaction property is %T, want *unotype.Struct", got[1])
 	}
 
 	if len(value.Values) < 4 {
@@ -587,12 +590,12 @@ func TestWithInteractionHandler(t *testing.T) {
 		t.Fatalf("property name = %v", value.Values[0])
 	}
 
-	anyValue, ok := value.Values[2].(urp.Any)
+	anyValue, ok := value.Values[2].(unotype.Any)
 	if !ok || anyValue.Type != uno.XInteractionHandler {
 		t.Fatalf("property value = %+v", value.Values[2])
 	}
 
-	ref, ok := anyValue.Value.(urp.Interface)
+	ref, ok := anyValue.Value.(unotype.Interface)
 	if !ok || ref.OID != "handler-1" || ref.Type != uno.XInteractionHandler {
 		t.Fatalf("handler reference = %+v", anyValue.Value)
 	}
@@ -883,7 +886,7 @@ func newEncryptedFixtureWith(t *testing.T, endpoint, path, password, filter stri
 	defer func() { _ = s.Close() }()
 
 	doc, err := s.LoadComponent(ctx, "private:factory/swriter", []any{
-		uno.PropertyValueOf("Hidden", urpBool(true)),
+		uno.PropertyValueOf("Hidden", unoBool(true)),
 	})
 	if err != nil {
 		t.Fatalf("create writer document: %v", err)
@@ -895,9 +898,9 @@ func newEncryptedFixtureWith(t *testing.T, endpoint, path, password, filter stri
 	}
 
 	props := []any{
-		uno.PropertyValueOf("FilterName", urpString(filter)),
-		uno.PropertyValueOf("Overwrite", urpBool(true)),
-		uno.PropertyValueOf("Password", urpString(password)),
+		uno.PropertyValueOf("FilterName", unoString(filter)),
+		uno.PropertyValueOf("Overwrite", unoBool(true)),
+		uno.PropertyValueOf("Password", unoString(password)),
 	}
 
 	if err := storeToURL(ctx, doc, fileURL, props); err != nil {

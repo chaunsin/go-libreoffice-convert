@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
-	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 // fakeUnoTransport answers the bootstrap and desktop chains used by
@@ -22,10 +22,10 @@ type fakeUnoTransport struct {
 	closed      bool
 }
 
-func (f *fakeUnoTransport) Call(_ context.Context, oid string, _ *urp.Type, m *urp.Method, args []any) (any, []any, error) {
+func (f *fakeUnoTransport) Call(_ context.Context, oid string, _ *unotype.Type, m *unotype.Method, args []any) (any, []any, error) {
 	switch m {
-	case urp.MethodQueryInterface:
-		want, ok := args[0].(*urp.Type)
+	case unotype.MethodQueryInterface:
+		want, ok := args[0].(*unotype.Type)
 		if !ok {
 			return nil, nil, fmt.Errorf("queryInterface argument is %T", args[0])
 		}
@@ -39,17 +39,17 @@ func (f *fakeUnoTransport) Call(_ context.Context, oid string, _ *urp.Type, m *u
 		}
 		return fakeAny(want, oid), nil, nil
 	case uno.GetServiceManager:
-		return urp.Interface{OID: "sm-1", Type: uno.XMultiComponentFactory}, nil, nil
+		return unotype.Interface{OID: "sm-1", Type: uno.XMultiComponentFactory}, nil, nil
 	case uno.CreateInstanceWithContext:
 		name, _ := args[0].(string)
 		if name == f.failService {
 			return nil, nil, errors.New("scripted service failure")
 		}
-		return urp.Interface{OID: "desktop-1", Type: uno.XInterface}, nil, nil
+		return unotype.Interface{OID: "desktop-1", Type: uno.XInterface}, nil, nil
 	case uno.GetComponents:
-		return urp.Interface{OID: "access-1", Type: uno.XEnumerationAccess}, nil, nil
+		return unotype.Interface{OID: "access-1", Type: uno.XEnumerationAccess}, nil, nil
 	case uno.CreateEnumeration:
-		return urp.Interface{OID: "enum-1", Type: uno.XEnumeration}, nil, nil
+		return unotype.Interface{OID: "enum-1", Type: uno.XEnumeration}, nil, nil
 	case uno.HasMoreElements:
 		return false, nil, nil
 	default:
@@ -57,7 +57,7 @@ func (f *fakeUnoTransport) Call(_ context.Context, oid string, _ *urp.Type, m *u
 	}
 }
 
-func (f *fakeUnoTransport) Release(string, *urp.Type) error { return nil }
+func (f *fakeUnoTransport) Release(string, *unotype.Type) error { return nil }
 
 func (f *fakeUnoTransport) Close() error {
 	f.closed = true
@@ -133,34 +133,6 @@ func TestPoolCapabilitiesWithoutSnapshot(t *testing.T) {
 	}
 }
 
-func TestPoolAccessors(t *testing.T) {
-	p, err := New(context.Background(), []string{"127.0.0.1:1"}, WithDial(dialer(&fakeSession{})))
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	defer func() { _ = p.Close() }()
-
-	w, err := p.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer p.Release(w)
-
-	if w.Endpoint() != "127.0.0.1:1" {
-		t.Fatalf("Endpoint = %q", w.Endpoint())
-	}
-
-	if _, ok := w.UnoSession(); ok {
-		t.Fatal("UnoSession reported a fake session as a UNO session")
-	}
-
-	for _, state := range []State{StateIdle, StateBusy, StateUnhealthy, StateReconnecting, StateRemoved, State(99)} {
-		if state.String() == "" {
-			t.Fatalf("State(%d).String() is empty", state)
-		}
-	}
-}
-
 func TestNewUnoSessionWithCapabilitiesNilSession(t *testing.T) {
 	us := NewUnoSessionWithCapabilities(nil, nil)
 	if us.Capabilities() != nil {
@@ -168,8 +140,8 @@ func TestNewUnoSessionWithCapabilitiesNilSession(t *testing.T) {
 	}
 }
 
-func fakeAny(t *urp.Type, oid string) urp.Any {
-	return urp.Any{Type: t, Value: urp.Interface{OID: oid, Type: t}}
+func fakeAny(t *unotype.Type, oid string) unotype.Any {
+	return unotype.Any{Type: t, Value: unotype.Interface{OID: oid, Type: t}}
 }
 
 func newTestUnoSession(t *testing.T, tr *fakeUnoTransport) *uno.Session {

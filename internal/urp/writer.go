@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 // writer encodes outgoing messages and tracks the last type/OID/TID so they can
@@ -49,7 +51,7 @@ func (w *writer) encodeRequest(r *Request) error {
 
 	fid := r.Method.FunctionID
 	// writer.cxx:235 — oneway methods must still be answered, except release.
-	forceSync := r.Method.OneWay && fid != FuncRelease
+	forceSync := r.Method.OneWay && fid != unotype.FuncRelease
 	newType := r.Iface.Name != w.lastType
 	newOID := r.OID != w.lastOID
 	newTID := r.TID != w.lastTID
@@ -113,10 +115,10 @@ func (w *writer) encodeRequest(r *Request) error {
 		w.enc.write8(uint8(fid & 0xFF))
 	}
 
-	if w.currentContextOn && r.OID != ProtocolPropertiesOID && fid != FuncRelease {
+	if w.currentContextOn && r.OID != ProtocolPropertiesOID && fid != unotype.FuncRelease {
 		// The Go side exports no UNO service object, so the current context is
 		// always null (bridge.cxx:287-300 with an empty UnoInterfaceReference).
-		if err := w.enc.writeValue(TypeXCurrentContext, Interface{}); err != nil {
+		if err := w.enc.writeValue(TypeXCurrentContext, unotype.Interface{}); err != nil {
 			return err
 		}
 	}
@@ -163,7 +165,7 @@ func (w *writer) encodeReply(r *Reply) error {
 	}
 
 	if r.Exception {
-		if err := w.enc.writeValue(TypeAny, r.Return); err != nil {
+		if err := w.enc.writeValue(unotype.TypeAny, r.Return); err != nil {
 			return err
 		}
 	} else {

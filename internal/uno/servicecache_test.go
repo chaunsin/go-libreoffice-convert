@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 const (
@@ -479,7 +479,7 @@ func countServiceInfoQueries(f *fakeTransport) int {
 	n := 0
 
 	for _, c := range f.recorded() {
-		if c.method == urp.MethodQueryInterface && len(c.args) == 1 && c.args[0] == XServiceInfo {
+		if c.method == unotype.MethodQueryInterface && len(c.args) == 1 && c.args[0] == XServiceInfo {
 			n++
 		}
 	}

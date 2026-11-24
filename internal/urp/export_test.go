@@ -11,24 +11,26 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 // Test-exported interface: XInteractionHandler-shaped, with one method taking
 // a single interface argument (handle) and one taking a string (echo).
 var (
-	testExportIface = &Type{Class: ClassInterface, Name: "com.sun.star.task.TestInteractionHandler"}
+	testExportIface = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.task.TestInteractionHandler"}
 
-	methodHandle = &Method{
+	methodHandle = &unotype.Method{
 		Name:       "handle",
 		FunctionID: 3, // XInterface contributes 0/1/2, so first own member is 3
-		In:         []*Type{TypeXInterface},
-		Return:     TypeVoid,
+		In:         []*unotype.Type{unotype.TypeXInterface},
+		Return:     unotype.TypeVoid,
 	}
-	methodEcho = &Method{
+	methodEcho = &unotype.Method{
 		Name:       "echo",
 		FunctionID: 4,
-		In:         []*Type{TypeString},
-		Return:     TypeString,
+		In:         []*unotype.Type{unotype.TypeString},
+		Return:     unotype.TypeString,
 	}
 )
 
@@ -60,7 +62,7 @@ func (o *recordingObject) snapshot() []*IncomingCall {
 	return append([]*IncomingCall(nil), o.calls...)
 }
 
-func exportRegistry() *Registry { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
+func exportRegistry() *unotype.Registry { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
 	r := NewRegistry()
 	r.Register(testExportIface)
 	r.RegisterMethod(testExportIface, methodHandle)
@@ -173,7 +175,7 @@ func TestExportUnknownMethodRejected(t *testing.T) {
 		t.Fatalf("Export: %v", err)
 	}
 
-	unknown := &Method{Name: "bogus", FunctionID: 99, In: []*Type{TypeString}, Return: TypeVoid}
+	unknown := &unotype.Method{Name: "bogus", FunctionID: 99, In: []*unotype.Type{unotype.TypeString}, Return: unotype.TypeVoid}
 	p.request(t, &Request{
 		TID:    "call-bad",
 		OID:    oid,
@@ -266,7 +268,7 @@ func TestSendReplyAsyncOnClosedConnection(t *testing.T) {
 // interface; queryInterface for anything else must return a void any.
 type restrictedObject struct{ recordingObject }
 
-func (*restrictedObject) SupportsInterface(iface *Type) bool {
+func (*restrictedObject) SupportsInterface(iface *unotype.Type) bool {
 	return iface != nil && iface.Name == testExportIface.Name
 }
 
@@ -282,8 +284,8 @@ func TestExportQueryInterfaceRespectsExporter(t *testing.T) {
 		TID:    "qi-unsupported",
 		OID:    oid,
 		Iface:  testExportIface,
-		Method: MethodQueryInterface,
-		Args:   []any{TypeXInterface},
+		Method: unotype.MethodQueryInterface,
+		Args:   []any{unotype.TypeXInterface},
 	})
 
 	msg := p.next(t)
@@ -293,13 +295,13 @@ func TestExportQueryInterfaceRespectsExporter(t *testing.T) {
 		t.Fatalf("message = %T, want *incomingReply", msg)
 	}
 
-	got, ok := reply.Return.(Any)
-	if !ok || got.Type != TypeVoid || got.Value != nil {
+	got, ok := reply.Return.(unotype.Any)
+	if !ok || got.Type != unotype.TypeVoid || got.Value != nil {
 		t.Fatalf("queryInterface reply = %+v, want void any", reply.Return)
 	}
 }
 
-// noMethodObject returns a Reply without Method, exercising the connection's
+// noMethodObject returns a Reply with no Method set, exercising the connection's
 // contract to override it from the decoded request (export.go).
 type noMethodObject struct{}
 
@@ -350,7 +352,7 @@ func TestServeInboundQueueFullDegrades(t *testing.T) {
 		return &incomingRequest{
 			TID: tid, OID: "oid", Iface: testExportIface,
 			Method: methodHandle, FunctionID: methodHandle.FunctionID,
-			Args: []any{Interface{OID: "req"}},
+			Args: []any{unotype.Interface{OID: "req"}},
 		}
 	}
 

@@ -6,14 +6,16 @@ package urp
 import (
 	"errors"
 	"fmt"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 // incomingRequest is a call received from the peer.
 type incomingRequest struct {
 	TID              string
 	OID              string
-	Iface            *Type
-	Method           *Method // resolved from (Iface, FunctionID) during arg decode
+	Iface            *unotype.Type
+	Method           *unotype.Method // resolved from (Iface, FunctionID) during arg decode
 	FunctionID       uint16
 	ForceSynchronous bool
 	Args             []any
@@ -31,15 +33,15 @@ type incomingReply struct {
 // (binaryurp/source/reader.cxx). Its caches span blocks, so one reader serves
 // the whole connection.
 type reader struct {
-	reg      *Registry
+	reg      *unotype.Registry
 	state    *readerState
 	dec      *decoder
-	lastType *Type
+	lastType *unotype.Type
 	lastOID  string
 	lastTID  string
 }
 
-func newReader(reg *Registry) *reader {
+func newReader(reg *unotype.Registry) *reader {
 	return &reader{reg: reg, state: &readerState{}}
 }
 
@@ -128,7 +130,7 @@ func (r *reader) readRequest(flags uint8, currentContextOn bool) (*incomingReque
 	}
 
 	req.Iface = r.lastType
-	if req.Iface.Class != ClassInterface {
+	if req.Iface.Class != unotype.ClassInterface {
 		return nil, fmt.Errorf("urp: request interface type %s is not an interface", req.Iface.Name)
 	}
 
@@ -158,7 +160,7 @@ func (r *reader) readRequest(flags uint8, currentContextOn bool) (*incomingReque
 
 	req.TID = tid
 
-	if currentContextOn && req.OID != ProtocolPropertiesOID && req.FunctionID != FuncRelease {
+	if currentContextOn && req.OID != ProtocolPropertiesOID && req.FunctionID != unotype.FuncRelease {
 		if _, err = r.dec.readValue(TypeXCurrentContext); err != nil {
 			return nil, err
 		}
@@ -180,23 +182,24 @@ func (r *reader) readRequest(flags uint8, currentContextOn bool) (*incomingReque
 // rather than a guess about an argument layout (PRD H8 / SPEC M6a W2).
 //
 // The protocol-property OID keeps its own dispatch because those function IDs
-// are shared across interfaces; XInterface's special functions are registered
-// under com.sun.star.uno.XInterface and resolved through the same table.
+// are shared across interfaces. XInterface's special functions
+// (queryInterface/release) are special-cased by FunctionID instead: they may
+// arrive on any interface and need no registry entry.
 func (r *reader) readRequestArgs(req *incomingRequest) ([]any, error) {
 	if req.FunctionID == funcReserved {
 		return nil, errors.New("urp: reserved function ID 1 received")
 	}
 
-	var m *Method
+	var m *unotype.Method
 
 	switch req.FunctionID {
-	case FuncQueryInterface:
+	case unotype.FuncQueryInterface:
 		// XInterface special functions are global by FunctionID
 		// (specialfunctionids.hxx) and may arrive on any interface, not just
 		// com.sun.star.uno.XInterface.
-		m = MethodQueryInterface
-	case FuncRelease:
-		m = MethodRelease
+		m = unotype.MethodQueryInterface
+	case unotype.FuncRelease:
+		m = unotype.MethodRelease
 	default:
 		if req.OID == ProtocolPropertiesOID && req.Iface.Name == TypeXProtocolProps.Name {
 			switch req.FunctionID {
@@ -249,7 +252,7 @@ func (r *reader) readReply(flags uint8, pending map[string]*Request) (*incomingR
 
 	reply := &incomingReply{TID: tid, Exception: flags&flagException != 0}
 	if reply.Exception {
-		v, excErr := r.dec.readValue(TypeAny)
+		v, excErr := r.dec.readValue(unotype.TypeAny)
 		if excErr != nil {
 			return nil, excErr
 		}

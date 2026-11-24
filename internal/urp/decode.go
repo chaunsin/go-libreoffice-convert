@@ -10,12 +10,14 @@ import (
 	"math"
 	"slices"
 	"unicode/utf8"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 // readerState holds the reader-side caches, which persist across blocks
 // (binaryurp/source/readerstate.hxx).
 type readerState struct {
-	types indexCache[*Type]
+	types indexCache[*unotype.Type]
 	oids  indexCache[string]
 	tids  indexCache[string]
 }
@@ -25,11 +27,11 @@ type readerState struct {
 type decoder struct {
 	buf   []byte
 	pos   int
-	reg   *Registry
+	reg   *unotype.Registry
 	state *readerState
 }
 
-func newDecoder(buf []byte, reg *Registry, state *readerState) *decoder {
+func newDecoder(buf []byte, reg *unotype.Registry, state *readerState) *decoder {
 	return &decoder{buf: buf, reg: reg, state: state}
 }
 
@@ -138,22 +140,22 @@ func (d *decoder) readString() (string, error) {
 }
 
 // readType decodes a type description (unmarshal.cxx:124-202).
-func (d *decoder) readType() (*Type, error) {
+func (d *decoder) readType() (*unotype.Type, error) {
 	flags, err := d.read8()
 	if err != nil {
 		return nil, err
 	}
 
-	tc := TypeClass(flags & 0x7F)
-	if tc.simple() {
+	tc := unotype.TypeClass(flags & 0x7F)
+	if simpleClass(tc) {
 		if flags&0x80 != 0 {
 			return nil, fmt.Errorf("urp: cache flag set on simple type %s", tc)
 		}
-		return simpleTypes[tc], nil
+		return unotype.SimpleType(tc), nil
 	}
 
 	switch tc {
-	case ClassSequence, ClassEnum, ClassStruct, ClassException, ClassInterface:
+	case unotype.ClassSequence, unotype.ClassEnum, unotype.ClassStruct, unotype.ClassException, unotype.ClassInterface:
 	default:
 		return nil, fmt.Errorf("urp: unknown type class %d", tc)
 	}
@@ -252,15 +254,15 @@ func (d *decoder) readTid() (string, error) {
 	return tid, nil
 }
 
-func (d *decoder) readValue(t *Type) (any, error) {
+func (d *decoder) readValue(t *unotype.Type) (any, error) {
 	if t == nil {
 		return nil, errors.New("urp: nil value type")
 	}
 
 	switch t.Class {
-	case ClassVoid:
+	case unotype.ClassVoid:
 		return nil, nil //nolint:nilnil // a void value is nil, and that is not an error
-	case ClassBoolean:
+	case unotype.ClassBoolean:
 		v, err := d.read8()
 		if err != nil {
 			return nil, err
@@ -270,28 +272,28 @@ func (d *decoder) readValue(t *Type) (any, error) {
 			return nil, fmt.Errorf("urp: boolean of unknown value %d", v)
 		}
 		return v == 1, nil
-	case ClassByte:
+	case unotype.ClassByte:
 		v, err := d.read8()
 		return int8(v), err
-	case ClassChar:
+	case unotype.ClassChar:
 		v, err := d.read16()
 		return v, err
-	case ClassShort:
+	case unotype.ClassShort:
 		v, err := d.read16()
 		return int16(v), err
-	case ClassUnsignedShort:
+	case unotype.ClassUnsignedShort:
 		v, err := d.read16()
 		return v, err
-	case ClassLong:
+	case unotype.ClassLong:
 		v, err := d.read32()
 		return int32(v), err
-	case ClassUnsignedLong:
+	case unotype.ClassUnsignedLong:
 		v, err := d.read32()
 		return v, err
-	case ClassFloat:
+	case unotype.ClassFloat:
 		v, err := d.read32()
 		return math.Float32frombits(v), err
-	case ClassEnum:
+	case unotype.ClassEnum:
 		v, err := d.read32()
 		if err != nil {
 			return nil, err
@@ -302,26 +304,26 @@ func (d *decoder) readValue(t *Type) (any, error) {
 			return nil, fmt.Errorf("urp: unknown value %d for enum %s", n, t.Name)
 		}
 		return n, nil
-	case ClassHyper:
+	case unotype.ClassHyper:
 		v, err := d.read64()
 		return int64(v), err
-	case ClassUnsignedHyper:
+	case unotype.ClassUnsignedHyper:
 		v, err := d.read64()
 		return v, err
-	case ClassDouble:
+	case unotype.ClassDouble:
 		v, err := d.read64()
 		return math.Float64frombits(v), err
-	case ClassString:
+	case unotype.ClassString:
 		return d.readString()
-	case ClassType:
+	case unotype.ClassType:
 		return d.readType()
-	case ClassAny:
+	case unotype.ClassAny:
 		t2, err := d.readType()
 		if err != nil {
 			return nil, err
 		}
 
-		if t2.Class == ClassAny {
+		if t2.Class == unotype.ClassAny {
 			return nil, errors.New("urp: any of type any")
 		}
 
@@ -329,10 +331,10 @@ func (d *decoder) readValue(t *Type) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return Any{Type: t2, Value: v}, nil
-	case ClassSequence:
+		return unotype.Any{Type: t2, Value: v}, nil
+	case unotype.ClassSequence:
 		return d.readSequence(t)
-	case ClassStruct, ClassException:
+	case unotype.ClassStruct, unotype.ClassException:
 		types := t.MemberTypes()
 
 		values := make([]any, 0, len(types))
@@ -344,19 +346,19 @@ func (d *decoder) readValue(t *Type) (any, error) {
 
 			values = append(values, v)
 		}
-		return &Struct{Type: t, Values: values}, nil
-	case ClassInterface:
+		return &unotype.Struct{Type: t, Values: values}, nil
+	case unotype.ClassInterface:
 		oid, err := d.readOid()
 		if err != nil {
 			return nil, err
 		}
-		return Interface{OID: oid, Type: t}, nil
+		return unotype.Interface{OID: oid, Type: t}, nil
 	default:
 		return nil, fmt.Errorf("urp: cannot decode type class %d", t.Class)
 	}
 }
 
-func (d *decoder) readSequence(t *Type) (any, error) {
+func (d *decoder) readSequence(t *unotype.Type) (any, error) {
 	if t.Elem == nil {
 		return nil, fmt.Errorf("urp: sequence type %s has no component type", t.Name)
 	}
@@ -375,7 +377,7 @@ func (d *decoder) readSequence(t *Type) (any, error) {
 		return nil, fmt.Errorf("urp: sequence length %d of %s exceeds remaining block", n, t.Elem.Name)
 	}
 
-	if t.Elem.Class == ClassByte {
+	if t.Elem.Class == unotype.ClassByte {
 		b := make([]byte, n)
 		copy(b, d.buf[d.pos:d.pos+int(n)])
 		d.pos += int(n)
@@ -398,22 +400,22 @@ func (d *decoder) readSequence(t *Type) (any, error) {
 
 // minWireSize is the fewest bytes one value of t can occupy on the wire, so a
 // claimed sequence length can be rejected before any element is decoded.
-func minWireSize(t *Type) int {
+func minWireSize(t *unotype.Type) int {
 	switch t.Class {
-	case ClassVoid:
+	case unotype.ClassVoid:
 		return 0
-	case ClassBoolean, ClassByte, ClassString, ClassType, ClassAny, ClassSequence:
+	case unotype.ClassBoolean, unotype.ClassByte, unotype.ClassString, unotype.ClassType, unotype.ClassAny, unotype.ClassSequence:
 		// any<void> is a bare type byte; an empty sequence is a zero length.
 		return 1
-	case ClassChar, ClassShort, ClassUnsignedShort:
+	case unotype.ClassChar, unotype.ClassShort, unotype.ClassUnsignedShort:
 		return 2
-	case ClassLong, ClassUnsignedLong, ClassFloat, ClassEnum:
+	case unotype.ClassLong, unotype.ClassUnsignedLong, unotype.ClassFloat, unotype.ClassEnum:
 		return 4
-	case ClassHyper, ClassUnsignedHyper, ClassDouble:
+	case unotype.ClassHyper, unotype.ClassUnsignedHyper, unotype.ClassDouble:
 		return 8
-	case ClassInterface:
+	case unotype.ClassInterface:
 		return 3 // null OID: zero length plus the ignore index
-	case ClassStruct, ClassException:
+	case unotype.ClassStruct, unotype.ClassException:
 		n := 0
 		for _, mt := range t.MemberTypes() {
 			n += minWireSize(mt)

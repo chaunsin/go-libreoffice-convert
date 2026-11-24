@@ -10,15 +10,15 @@ import (
 	"slices"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
-	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
-// urpBool, urpShort and urpString build typed UNO Any values for the
+// unoBool, unoShort and unoString build typed UNO Any values for the
 // mandatory load/store properties.
-func urpBool(v bool) urp.Any   { return urp.Any{Type: urp.TypeBoolean, Value: v} }
-func urpShort(v int16) urp.Any { return urp.Any{Type: urp.TypeShort, Value: v} }
-func urpString(v string) urp.Any {
-	return urp.Any{Type: urp.TypeString, Value: v}
+func unoBool(v bool) unotype.Any   { return unotype.Any{Type: unotype.TypeBoolean, Value: v} }
+func unoShort(v int16) unotype.Any { return unotype.Any{Type: unotype.TypeShort, Value: v} }
+func unoString(v string) unotype.Any {
+	return unotype.Any{Type: unotype.TypeString, Value: v}
 }
 
 // protectedLoadOptions are MediaDescriptor keys the engine fixes for security
@@ -43,44 +43,44 @@ var requestLoadOptions = map[string]string{
 // the UNO type, so callers must match the filter's declaration (e.g. PDF
 // Quality and MaxImageResolution are long; filter/source/pdf/pdfexport.hxx:48-49,
 // references/libreoffice/core commit 34554daa75201720d66f503661ab6a6ea558eb73).
-func unoAny(v any) (urp.Any, error) {
+func unoAny(v any) (unotype.Any, error) {
 	switch x := v.(type) {
 	case bool:
-		return urp.Any{Type: urp.TypeBoolean, Value: x}, nil
+		return unotype.Any{Type: unotype.TypeBoolean, Value: x}, nil
 	case string:
-		return urp.Any{Type: urp.TypeString, Value: x}, nil
+		return unotype.Any{Type: unotype.TypeString, Value: x}, nil
 	case int8:
-		return urp.Any{Type: urp.TypeByte, Value: x}, nil
+		return unotype.Any{Type: unotype.TypeByte, Value: x}, nil
 	case int16:
-		return urp.Any{Type: urp.TypeShort, Value: x}, nil
+		return unotype.Any{Type: unotype.TypeShort, Value: x}, nil
 	case uint16:
-		return urp.Any{Type: urp.TypeUnsignedShort, Value: x}, nil
+		return unotype.Any{Type: unotype.TypeUnsignedShort, Value: x}, nil
 	case int32:
-		return urp.Any{Type: urp.TypeLong, Value: x}, nil
+		return unotype.Any{Type: unotype.TypeLong, Value: x}, nil
 	case uint32:
-		return urp.Any{Type: urp.TypeUnsignedLong, Value: x}, nil
+		return unotype.Any{Type: unotype.TypeUnsignedLong, Value: x}, nil
 	case int:
 		if x < math.MinInt32 || x > math.MaxInt32 {
-			return urp.Any{}, fmt.Errorf("%w: property value %d overflows UNO long", ErrInvalidRequest, x)
+			return unotype.Any{}, fmt.Errorf("%w: property value %d overflows UNO long", ErrInvalidRequest, x)
 		}
 
-		return urp.Any{Type: urp.TypeLong, Value: int32(x)}, nil
+		return unotype.Any{Type: unotype.TypeLong, Value: int32(x)}, nil
 	case uint:
 		if x > math.MaxUint32 {
-			return urp.Any{}, fmt.Errorf("%w: property value %d overflows UNO unsigned long", ErrInvalidRequest, x)
+			return unotype.Any{}, fmt.Errorf("%w: property value %d overflows UNO unsigned long", ErrInvalidRequest, x)
 		}
 
-		return urp.Any{Type: urp.TypeUnsignedLong, Value: uint32(x)}, nil
+		return unotype.Any{Type: unotype.TypeUnsignedLong, Value: uint32(x)}, nil
 	case int64:
-		return urp.Any{Type: urp.TypeHyper, Value: x}, nil
+		return unotype.Any{Type: unotype.TypeHyper, Value: x}, nil
 	case uint64:
-		return urp.Any{Type: urp.TypeUnsignedHyper, Value: x}, nil
+		return unotype.Any{Type: unotype.TypeUnsignedHyper, Value: x}, nil
 	case float32:
-		return urp.Any{Type: urp.TypeFloat, Value: x}, nil
+		return unotype.Any{Type: unotype.TypeFloat, Value: x}, nil
 	case float64:
-		return urp.Any{Type: urp.TypeDouble, Value: x}, nil
+		return unotype.Any{Type: unotype.TypeDouble, Value: x}, nil
 	default:
-		return urp.Any{}, fmt.Errorf("%w: unsupported property value type %T", ErrInvalidRequest, v)
+		return unotype.Any{}, fmt.Errorf("%w: unsupported property value type %T", ErrInvalidRequest, v)
 	}
 }
 
@@ -109,13 +109,13 @@ func propertyValues(m map[string]any) ([]any, error) {
 
 // filterDataValue wraps export options as the sequence<PropertyValue> any carried
 // by storeToURL's FilterData property (filter/source/pdf/pdffilter.cxx:57-69).
-func filterDataValue(m map[string]any) (urp.Any, error) {
+func filterDataValue(m map[string]any) (unotype.Any, error) {
 	items, err := propertyValues(m)
 	if err != nil {
-		return urp.Any{}, err
+		return unotype.Any{}, err
 	}
 
-	return urp.Any{Type: urp.SequenceOf(uno.PropertyValue), Value: items}, nil
+	return unotype.Any{Type: unotype.SequenceOf(uno.PropertyValue), Value: items}, nil
 }
 
 // validatePropertyMaps fails fast on unsupported value types, on LoadOptions

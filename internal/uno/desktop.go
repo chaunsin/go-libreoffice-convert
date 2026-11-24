@@ -7,7 +7,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 // DesktopAccess creates the desktop service and queries the XDesktop interface
@@ -32,7 +32,7 @@ func ComponentCount(ctx context.Context, desktop *Object) (int, error) {
 		return 0, fmt.Errorf("uno: desktop getComponents: %w", err)
 	}
 
-	ref, ok := ret.(urp.Interface)
+	ref, ok := ret.(unotype.Interface)
 	if !ok || ref.OID == "" {
 		return 0, fmt.Errorf("uno: getComponents returned %T, want an interface", ret)
 	}
@@ -46,7 +46,7 @@ func ComponentCount(ctx context.Context, desktop *Object) (int, error) {
 		return 0, fmt.Errorf("uno: components createEnumeration: %w", err)
 	}
 
-	eref, ok := eret.(urp.Interface)
+	eref, ok := eret.(unotype.Interface)
 	if !ok || eref.OID == "" {
 		return 0, fmt.Errorf("uno: createEnumeration returned %T, want an interface", eret)
 	}

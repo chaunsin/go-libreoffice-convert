@@ -3,13 +3,16 @@
 
 package urp
 
+import "github.com/chaunsin/go-libreoffice-convert/internal/unotype"
+
 // Special function IDs (binaryurp/source/specialfunctionids.hxx:29-37).
+// queryInterface (0) and release (2) are XInterface member slots defined in
+// unotype (unotype.FuncQueryInterface / unotype.FuncRelease); the IDs here are
+// the protocol's own special cases.
 const (
-	FuncQueryInterface uint16 = 0
-	funcReserved       uint16 = 1
-	FuncRelease        uint16 = 2
-	FuncRequestChange  uint16 = 4
-	FuncCommitChange   uint16 = 5
+	funcReserved      uint16 = 1
+	FuncRequestChange uint16 = 4
+	FuncCommitChange  uint16 = 5
 )
 
 // Header flag bits (writer.cxx:254-285 and reader.cxx:133-168).
@@ -39,51 +42,40 @@ const (
 type Request struct {
 	TID    string
 	OID    string
-	Iface  *Type
-	Method *Method
+	Iface  *unotype.Type
+	Method *unotype.Method
 	Args   []any // in arguments, in declaration order
 }
 
 // Reply is an outgoing response to an incoming request.
 type Reply struct {
 	TID       string
-	Method    *Method
+	Method    *unotype.Method
 	Exception bool
 	Return    any
 	OutArgs   []any
 }
 
 // Method tables for the interfaces the protocol layer itself uses. Function IDs
-// follow the typelib member ordering rule (see Method).
+// follow the typelib member ordering rule (see unotype.Method). The XInterface
+// methods queryInterface/release live in unotype.
 var (
-	MethodQueryInterface = &Method{
-		Name:       "queryInterface",
-		FunctionID: FuncQueryInterface,
-		In:         []*Type{TypeType},
-		Return:     TypeAny,
-	}
-	MethodRelease = &Method{
-		Name:       "release",
-		FunctionID: FuncRelease,
-		Return:     TypeVoid,
-		OneWay:     true,
-	}
-	MethodGetProperties = &Method{
+	MethodGetProperties = &unotype.Method{
 		Name:       "getProperties",
 		FunctionID: 3,
 		Return:     TypeProtocolPropertySeq,
 	}
-	MethodRequestChange = &Method{
+	MethodRequestChange = &unotype.Method{
 		Name:       "requestChange",
 		FunctionID: FuncRequestChange,
-		In:         []*Type{TypeLong},
-		Return:     TypeLong,
+		In:         []*unotype.Type{unotype.TypeLong},
+		Return:     unotype.TypeLong,
 	}
-	MethodCommitChange = &Method{
+	MethodCommitChange = &unotype.Method{
 		Name:       "commitChange",
 		FunctionID: FuncCommitChange,
-		In:         []*Type{TypeProtocolPropertySeq},
-		Return:     TypeVoid,
-		Exceptions: []*Type{TypeInvalidProtocolChange},
+		In:         []*unotype.Type{TypeProtocolPropertySeq},
+		Return:     unotype.TypeVoid,
+		Exceptions: []*unotype.Type{TypeInvalidProtocolChange},
 	}
 )

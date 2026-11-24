@@ -11,110 +11,11 @@ import (
 	"fmt"
 	"net"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
-
-// H1: a hostile peer controls type names on the wire, so Lookup must reject
-// pathological nesting, padding and registry growth without allocating for
-// them.
-
-func TestLookupRejectsDeepNesting(t *testing.T) {
-	r := NewRegistry()
-	before := len(r.types)
-
-	name := strings.Repeat("[]", 100000) + "long"
-	if _, err := r.Lookup(name); err == nil {
-		t.Fatal("deeply nested sequence name accepted, want error")
-	}
-
-	if len(r.types) != before {
-		t.Fatalf("registry grew by %d entries on a rejected name", len(r.types)-before)
-	}
-}
-
-func TestLookupSequenceDepthLimit(t *testing.T) {
-	r := NewRegistry()
-
-	name := strings.Repeat("[]", maxSequenceDepth) + "long"
-
-	tt, err := r.Lookup(name)
-	if err != nil {
-		t.Fatalf("Lookup at the depth limit: %v", err)
-	}
-
-	if tt.Name != name {
-		t.Fatalf("name = %q, want %q", tt.Name, name)
-	}
-
-	elem := tt
-	for range maxSequenceDepth {
-		if elem.Class != ClassSequence || elem.Elem == nil {
-			t.Fatalf("broken sequence chain at %q", elem.Name)
-		}
-
-		elem = elem.Elem
-	}
-
-	if elem != TypeLong {
-		t.Fatalf("innermost type = %v, want long", elem)
-	}
-
-	// A fresh registry: the lookup above cached every intermediate level, and
-	// a registered intermediate legitimately short-circuits derivation.
-	deep := strings.Repeat("[]", maxSequenceDepth+1) + "long"
-	if _, err := NewRegistry().Lookup(deep); err == nil {
-		t.Fatal("nesting beyond the depth limit accepted, want error")
-	}
-}
-
-func TestLookupRejectsOverlongName(t *testing.T) {
-	r := NewRegistry()
-
-	name := "[]" + strings.Repeat("x", maxTypeNameLen)
-	if _, err := r.Lookup(name); err == nil {
-		t.Fatal("overlong type name accepted, want error")
-	}
-}
-
-func TestLookupRegistryFull(t *testing.T) {
-	r := NewRegistry()
-	for i := len(r.types); i < maxRegistryEntries; i++ {
-		r.Register(&Type{Class: ClassStruct, Name: fmt.Sprintf("filler.%d", i)})
-	}
-
-	if _, err := r.Lookup("[]long"); err == nil {
-		t.Fatal("sequence derivation on a full registry accepted, want error")
-	}
-
-	if _, err := r.Lookup("long"); err != nil {
-		t.Fatalf("registered type on a full registry: %v", err)
-	}
-}
-
-func TestLookupNestedSequenceCachesLevels(t *testing.T) {
-	r := NewRegistry()
-
-	outer, err := r.Lookup("[][]long")
-	if err != nil {
-		t.Fatalf("Lookup: %v", err)
-	}
-
-	inner, err := r.Lookup("[]long")
-	if err != nil {
-		t.Fatalf("Lookup of the derived inner level: %v", err)
-	}
-
-	if inner != outer.Elem {
-		t.Fatal("inner level was re-derived instead of served from the registry")
-	}
-
-	again, err := r.Lookup("[][]long")
-	if err != nil || again != outer {
-		t.Fatalf("repeated Lookup = (%v, %v), want the cached type", again, err)
-	}
-}
 
 // M1: a claimed sequence length must not reserve memory for elements that
 // cannot fit on the wire, and growth must follow decoded elements.
@@ -131,7 +32,7 @@ func TestSequenceLengthTightenedByElementSize(t *testing.T) {
 	runtime.ReadMemStats(&before)
 
 	d := newDecoder(buf, testRegistry(), &readerState{})
-	_, err := d.readValue(SequenceOf(TypeLong))
+	_, err := d.readValue(unotype.SequenceOf(unotype.TypeLong))
 
 	runtime.ReadMemStats(&after)
 
@@ -153,7 +54,7 @@ func TestSequenceManyEmptyStrings(t *testing.T) {
 
 	d := newDecoder(buf, testRegistry(), &readerState{})
 
-	v, err := d.readValue(SequenceOf(TypeString))
+	v, err := d.readValue(unotype.SequenceOf(unotype.TypeString))
 	if err != nil {
 		t.Fatalf("readValue: %v", err)
 	}
@@ -180,7 +81,7 @@ func TestFailedRequestDoesNotPolluteCaches(t *testing.T) {
 		{
 			name: "tid",
 			bad: &Request{
-				TID: "tid-2", OID: "oid-1", Iface: TypeXInterface,
+				TID: "tid-2", OID: "oid-1", Iface: unotype.TypeXInterface,
 				Method: badArgMethod(), Args: []any{"not a long"},
 			},
 			third: queryRequest("tid-2"),
@@ -188,12 +89,12 @@ func TestFailedRequestDoesNotPolluteCaches(t *testing.T) {
 		{
 			name: "oid",
 			bad: &Request{
-				TID: "tid-1", OID: "oid-2", Iface: TypeXInterface,
+				TID: "tid-1", OID: "oid-2", Iface: unotype.TypeXInterface,
 				Method: badArgMethod(), Args: []any{"not a long"},
 			},
 			third: &Request{
-				TID: "tid-1", OID: "oid-2", Iface: TypeXInterface,
-				Method: MethodQueryInterface, Args: []any{TypeXInterface},
+				TID: "tid-1", OID: "oid-2", Iface: unotype.TypeXInterface,
+				Method: unotype.MethodQueryInterface, Args: []any{unotype.TypeXInterface},
 			},
 		},
 		{
@@ -204,7 +105,7 @@ func TestFailedRequestDoesNotPolluteCaches(t *testing.T) {
 			},
 			third: &Request{
 				TID: "tid-1", OID: "oid-1", Iface: TypeXCurrentContext,
-				Method: MethodQueryInterface, Args: []any{TypeXInterface},
+				Method: unotype.MethodQueryInterface, Args: []any{unotype.TypeXInterface},
 			},
 		},
 	}
@@ -274,15 +175,15 @@ func TestFailedRequestRollsBackEviction(t *testing.T) {
 	w := newWriter()
 	for i := range cacheSize {
 		writeRequestBytes(t, w, &Request{
-			TID: fmt.Sprintf("tid-%d", i), OID: "oid-1", Iface: TypeXInterface,
-			Method: MethodQueryInterface, Args: []any{TypeXInterface},
+			TID: fmt.Sprintf("tid-%d", i), OID: "oid-1", Iface: unotype.TypeXInterface,
+			Method: unotype.MethodQueryInterface, Args: []any{unotype.TypeXInterface},
 		})
 	}
 
 	w.enc.buf = w.enc.buf[:0]
 
 	bad := &Request{
-		TID: "tid-new", OID: "oid-1", Iface: TypeXInterface,
+		TID: "tid-new", OID: "oid-1", Iface: unotype.TypeXInterface,
 		Method: badArgMethod(), Args: []any{"not a long"},
 	}
 	if err := w.writeRequest(bad); err == nil {
@@ -294,8 +195,8 @@ func TestFailedRequestRollsBackEviction(t *testing.T) {
 	}
 
 	buf := writeRequestBytes(t, w, &Request{
-		TID: "tid-new", OID: "oid-1", Iface: TypeXInterface,
-		Method: MethodQueryInterface, Args: []any{TypeXInterface},
+		TID: "tid-new", OID: "oid-1", Iface: unotype.TypeXInterface,
+		Method: unotype.MethodQueryInterface, Args: []any{unotype.TypeXInterface},
 	})
 	// Without rollback the failed encode leaves tid-new cached, so this
 	// request would reference an index the peer associates with tid-0.
@@ -313,7 +214,7 @@ func TestCallTimeoutPendingSweptAfterTTL(t *testing.T) {
 	ch := make(chan error, 1)
 
 	go func() {
-		_, _, err := c.Call(ctx, "oid-1", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+		_, _, err := c.Call(ctx, "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
 		ch <- err
 	}()
 
@@ -342,12 +243,12 @@ func TestCallTimeoutPendingSweptAfterTTL(t *testing.T) {
 	ch2 := make(chan error, 1)
 
 	go func() {
-		_, _, err := c.Call(context.Background(), "oid-2", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+		_, _, err := c.Call(context.Background(), "oid-2", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
 		ch2 <- err
 	}()
 
 	req2 := p.nextRequest(t)
-	p.reply(t, &Reply{TID: req2.TID, Method: MethodQueryInterface, Return: Any{Type: TypeVoid}})
+	p.reply(t, &Reply{TID: req2.TID, Method: unotype.MethodQueryInterface, Return: unotype.Any{Type: unotype.TypeVoid}})
 
 	if err := <-ch2; err != nil {
 		t.Fatalf("Call after sweep: %v", err)
@@ -373,7 +274,7 @@ func TestRepeatedTimeoutsBounded(t *testing.T) {
 		ch := make(chan error, 1)
 
 		go func() {
-			_, _, err := c.Call(ctx, "oid-1", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+			_, _, err := c.Call(ctx, "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
 			ch <- err
 		}()
 
@@ -399,12 +300,12 @@ func TestRepeatedTimeoutsBounded(t *testing.T) {
 	ch := make(chan error, 1)
 
 	go func() {
-		_, _, err := c.Call(context.Background(), "oid-1", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+		_, _, err := c.Call(context.Background(), "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
 		ch <- err
 	}()
 
 	req := p.nextRequest(t)
-	p.reply(t, &Reply{TID: req.TID, Method: MethodQueryInterface, Return: Any{Type: TypeVoid}})
+	p.reply(t, &Reply{TID: req.TID, Method: unotype.MethodQueryInterface, Return: unotype.Any{Type: unotype.TypeVoid}})
 
 	if err := <-ch; err != nil {
 		t.Fatalf("Call after sweep: %v", err)
@@ -424,7 +325,7 @@ func TestLateReplyAfterTTLFailsConnection(t *testing.T) {
 	ch := make(chan error, 1)
 
 	go func() {
-		_, _, err := c.Call(ctx, "oid-1", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+		_, _, err := c.Call(ctx, "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
 		ch <- err
 	}()
 
@@ -443,14 +344,14 @@ func TestLateReplyAfterTTLFailsConnection(t *testing.T) {
 	ch2 := make(chan error, 1)
 
 	go func() {
-		_, _, err := c.Call(context.Background(), "oid-2", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+		_, _, err := c.Call(context.Background(), "oid-2", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
 		ch2 <- err
 	}()
 
 	// The new call sweeps the aged entry; the late reply then arrives for a
 	// TID the connection no longer knows, which is a protocol error.
 	p.nextRequest(t)
-	p.reply(t, &Reply{TID: req.TID, Method: MethodQueryInterface, Return: Any{Type: TypeVoid}})
+	p.reply(t, &Reply{TID: req.TID, Method: unotype.MethodQueryInterface, Return: unotype.Any{Type: unotype.TypeVoid}})
 
 	waitValue(t, c.done, "late reply after the TTL to terminate the connection")
 
@@ -464,7 +365,7 @@ func TestCloseClearsPending(t *testing.T) {
 	ch := make(chan error, 1)
 
 	go func() {
-		_, _, err := c.Call(context.Background(), "oid-1", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+		_, _, err := c.Call(context.Background(), "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
 		ch <- err
 	}()
 
@@ -499,7 +400,7 @@ func TestWriteQueueBackpressure(t *testing.T) {
 	var fullErr error
 
 	for range maxQueueLen + 64 {
-		err := c.Release("oid-1", TypeXInterface)
+		err := c.Release("oid-1", unotype.TypeXInterface)
 		if err != nil {
 			fullErr = err
 			break
@@ -524,7 +425,7 @@ func TestWriteQueueBackpressure(t *testing.T) {
 		p.nextRequest(t)
 	}
 
-	if err := c.Release("oid-1", TypeXInterface); err != nil {
+	if err := c.Release("oid-1", unotype.TypeXInterface); err != nil {
 		t.Fatalf("Release after drain: %v", err)
 	}
 
@@ -621,8 +522,8 @@ func TestDialLocalAcceptor(t *testing.T) {
 	}
 }
 
-func badArgMethod() *Method {
-	return &Method{Name: "bad", FunctionID: 3, In: []*Type{TypeLong}, Return: TypeVoid}
+func badArgMethod() *unotype.Method {
+	return &unotype.Method{Name: "bad", FunctionID: 3, In: []*unotype.Type{unotype.TypeLong}, Return: unotype.TypeVoid}
 }
 
 func writeReplyBytes(t *testing.T, w *writer, r *Reply) []byte {

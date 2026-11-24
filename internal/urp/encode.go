@@ -9,7 +9,13 @@ import (
 	"fmt"
 	"math"
 	"unicode/utf8"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
+
+// simpleClass reports whether the type class is encoded as a bare class byte
+// with no cache index (marshal.cxx:132, unmarshal.cxx:128-148).
+func simpleClass(c unotype.TypeClass) bool { return c <= unotype.ClassAny }
 
 // encoder marshals UNO values into a URP message body.
 //
@@ -25,11 +31,11 @@ import (
 //	float           float32    double          float64
 //	enum            int32
 //	string          string
-//	type            *Type
-//	any             Any
+//	type            *unotype.Type
+//	any             unotype.Any
 //	sequence<T>     []any, or []byte when T is byte
-//	struct/except   *Struct
-//	interface       Interface
+//	struct/except   *unotype.Struct
+//	interface       unotype.Interface
 type encoder struct {
 	buf   []byte
 	types *lruCache[string]
@@ -92,12 +98,12 @@ func (e *encoder) writeString(s string) error {
 }
 
 // writeType encodes a type description (marshal.cxx:125-146).
-func (e *encoder) writeType(t *Type) error {
+func (e *encoder) writeType(t *unotype.Type) error {
 	if t == nil {
 		return errors.New("urp: nil type")
 	}
 
-	if t.Class.simple() {
+	if simpleClass(t.Class) {
 		e.write8(uint8(t.Class))
 		return nil
 	}
@@ -151,15 +157,15 @@ func (e *encoder) writeTid(tid string) error {
 	return nil
 }
 
-func (e *encoder) writeValue(t *Type, v any) error {
+func (e *encoder) writeValue(t *unotype.Type, v any) error {
 	if t == nil {
 		return errors.New("urp: nil value type")
 	}
 
 	switch t.Class {
-	case ClassVoid:
+	case unotype.ClassVoid:
 		return nil
-	case ClassBoolean:
+	case unotype.ClassBoolean:
 		b, ok := v.(bool)
 		if !ok {
 			return typeMismatch(t, v)
@@ -171,7 +177,7 @@ func (e *encoder) writeValue(t *Type, v any) error {
 			e.write8(0)
 		}
 		return nil
-	case ClassByte:
+	case unotype.ClassByte:
 		n, ok := v.(int8)
 		if !ok {
 			return typeMismatch(t, v)
@@ -179,7 +185,7 @@ func (e *encoder) writeValue(t *Type, v any) error {
 
 		e.write8(uint8(n))
 		return nil
-	case ClassChar:
+	case unotype.ClassChar:
 		n, ok := v.(uint16)
 		if !ok {
 			return typeMismatch(t, v)
@@ -187,7 +193,7 @@ func (e *encoder) writeValue(t *Type, v any) error {
 
 		e.write16(n)
 		return nil
-	case ClassShort:
+	case unotype.ClassShort:
 		n, ok := v.(int16)
 		if !ok {
 			return typeMismatch(t, v)
@@ -195,7 +201,7 @@ func (e *encoder) writeValue(t *Type, v any) error {
 
 		e.write16(uint16(n))
 		return nil
-	case ClassUnsignedShort:
+	case unotype.ClassUnsignedShort:
 		n, ok := v.(uint16)
 		if !ok {
 			return typeMismatch(t, v)
@@ -203,7 +209,7 @@ func (e *encoder) writeValue(t *Type, v any) error {
 
 		e.write16(n)
 		return nil
-	case ClassLong:
+	case unotype.ClassLong:
 		n, ok := v.(int32)
 		if !ok {
 			return typeMismatch(t, v)
@@ -211,7 +217,7 @@ func (e *encoder) writeValue(t *Type, v any) error {
 
 		e.write32(uint32(n))
 		return nil
-	case ClassUnsignedLong:
+	case unotype.ClassUnsignedLong:
 		n, ok := v.(uint32)
 		if !ok {
 			return typeMismatch(t, v)
@@ -219,7 +225,7 @@ func (e *encoder) writeValue(t *Type, v any) error {
 
 		e.write32(n)
 		return nil
-	case ClassFloat:
+	case unotype.ClassFloat:
 		n, ok := v.(float32)
 		if !ok {
 			return typeMismatch(t, v)
@@ -227,7 +233,7 @@ func (e *encoder) writeValue(t *Type, v any) error {
 
 		e.write32(math.Float32bits(n))
 		return nil
-	case ClassEnum:
+	case unotype.ClassEnum:
 		n, ok := v.(int32)
 		if !ok {
 			return typeMismatch(t, v)
@@ -235,7 +241,7 @@ func (e *encoder) writeValue(t *Type, v any) error {
 
 		e.write32(uint32(n))
 		return nil
-	case ClassHyper:
+	case unotype.ClassHyper:
 		n, ok := v.(int64)
 		if !ok {
 			return typeMismatch(t, v)
@@ -243,7 +249,7 @@ func (e *encoder) writeValue(t *Type, v any) error {
 
 		e.write64(uint64(n))
 		return nil
-	case ClassUnsignedHyper:
+	case unotype.ClassUnsignedHyper:
 		n, ok := v.(uint64)
 		if !ok {
 			return typeMismatch(t, v)
@@ -251,7 +257,7 @@ func (e *encoder) writeValue(t *Type, v any) error {
 
 		e.write64(n)
 		return nil
-	case ClassDouble:
+	case unotype.ClassDouble:
 		n, ok := v.(float64)
 		if !ok {
 			return typeMismatch(t, v)
@@ -259,20 +265,20 @@ func (e *encoder) writeValue(t *Type, v any) error {
 
 		e.write64(math.Float64bits(n))
 		return nil
-	case ClassString:
+	case unotype.ClassString:
 		s, ok := v.(string)
 		if !ok {
 			return typeMismatch(t, v)
 		}
 		return e.writeString(s)
-	case ClassType:
-		t2, ok := v.(*Type)
+	case unotype.ClassType:
+		t2, ok := v.(*unotype.Type)
 		if !ok {
 			return typeMismatch(t, v)
 		}
 		return e.writeType(t2)
-	case ClassAny:
-		a, ok := v.(Any)
+	case unotype.ClassAny:
+		a, ok := v.(unotype.Any)
 		if !ok {
 			return typeMismatch(t, v)
 		}
@@ -285,10 +291,10 @@ func (e *encoder) writeValue(t *Type, v any) error {
 			return err
 		}
 		return e.writeValue(a.Type, a.Value)
-	case ClassSequence:
+	case unotype.ClassSequence:
 		return e.writeSequence(t, v)
-	case ClassStruct, ClassException:
-		s, ok := v.(*Struct)
+	case unotype.ClassStruct, unotype.ClassException:
+		s, ok := v.(*unotype.Struct)
 		if !ok {
 			return typeMismatch(t, v)
 		}
@@ -304,8 +310,8 @@ func (e *encoder) writeValue(t *Type, v any) error {
 			}
 		}
 		return nil
-	case ClassInterface:
-		iface, ok := v.(Interface)
+	case unotype.ClassInterface:
+		iface, ok := v.(unotype.Interface)
 		if !ok {
 			return typeMismatch(t, v)
 		}
@@ -315,12 +321,12 @@ func (e *encoder) writeValue(t *Type, v any) error {
 	}
 }
 
-func (e *encoder) writeSequence(t *Type, v any) error {
+func (e *encoder) writeSequence(t *unotype.Type, v any) error {
 	if t.Elem == nil {
 		return fmt.Errorf("urp: sequence type %s has no component type", t.Name)
 	}
 
-	if t.Elem.Class == ClassByte {
+	if t.Elem.Class == unotype.ClassByte {
 		b, ok := v.([]byte)
 		if !ok {
 			return typeMismatch(t, v)
@@ -346,6 +352,6 @@ func (e *encoder) writeSequence(t *Type, v any) error {
 	return nil
 }
 
-func typeMismatch(t *Type, v any) error {
+func typeMismatch(t *unotype.Type, v any) error {
 	return fmt.Errorf("urp: cannot encode %T as %s", v, t.Name)
 }

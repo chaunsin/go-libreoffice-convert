@@ -87,15 +87,6 @@ func NewUnoSessionWithCapabilities(sess *uno.Session, caps *uno.Capabilities) *U
 	return &UnoSession{Sess: sess, caps: caps}
 }
 
-func unoURL(endpoint string) string {
-	host, port, err := net.SplitHostPort(endpoint)
-	if err != nil {
-		// ValidateEndpoints rejects this shape before dial; keep a sane fallback.
-		return "uno:socket,host=" + endpoint + ",port=0;urp;StarOffice.ComponentContext"
-	}
-	return "uno:socket,host=" + host + ",port=" + port + ";urp;StarOffice.ComponentContext"
-}
-
 // Probe implements the health/cleanliness probe on the live session.
 func (u *UnoSession) Probe(ctx context.Context) error {
 	desktop, err := u.Sess.DesktopAccess(ctx)
@@ -140,3 +131,12 @@ func (u *UnoSession) RefreshCapabilities(ctx context.Context) (*uno.Capabilities
 
 // Close implements Session.
 func (u *UnoSession) Close() error { return u.Sess.Close() }
+
+func unoURL(endpoint string) string {
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		// ValidateEndpoints rejects this shape before dial; keep a sane fallback.
+		return "uno:socket,host=" + endpoint + ",port=0;urp;StarOffice.ComponentContext"
+	}
+	return "uno:socket,host=" + host + ",port=" + port + ";urp;StarOffice.ComponentContext"
+}

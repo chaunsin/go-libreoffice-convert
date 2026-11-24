@@ -7,77 +7,18 @@ package interaction
 //
 //	go test ./internal/interaction -run '^$' -bench . -benchmem -count=3
 //
-// These measure the bounded CFB/ODF probe (FR-26.4 memory ceiling) and the
-// per-task handler allocation budget. They need no running LibreOffice.
+// These measure the per-task handler allocation budget. The bounded CFB/ODF
+// probe benchmark (FR-26.4 memory ceiling) lives with the probe itself in
+// internal/container. They need no running LibreOffice.
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 )
-
-func odfFixture(encrypted bool) []byte { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
-	var buf bytes.Buffer
-
-	zw := zip.NewWriter(&buf)
-
-	w, _ := zw.Create("META-INF/manifest.xml")
-	if encrypted {
-		_, _ = w.Write([]byte(`<manifest:file-entry encryption-data="x"/>`))
-	} else {
-		_, _ = w.Write([]byte(`<manifest:file-entry manifest:full-path="/"/>`))
-	}
-
-	w2, _ := zw.Create("content.xml")
-	_, _ = w2.Write([]byte("<office:document/>"))
-	_ = zw.Close()
-	return buf.Bytes()
-}
-
-func benchFixture(b *testing.B, data []byte, ext string) string { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
-	b.Helper()
-
-	path := filepath.Join(b.TempDir(), "fixture"+ext)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		b.Fatal(err)
-	}
-	return path
-}
-
-// BenchmarkProbeEncrypted reports the allocation ceiling of the degradation
-// probe. The CFB path allocates one fixed-size header buffer plus one sector
-// buffer per visited directory sector; the ODF path uses archive/zip's reader.
-func BenchmarkProbeEncrypted(b *testing.B) {
-	truncated := cfbFixture("EncryptionInfo")[:512] // header only: no directory
-	cases := []struct {
-		name string
-		data []byte
-		ext  string
-	}{
-		{"cfb_encryption_info", cfbFixture("EncryptionInfo"), ".doc"},
-		{"cfb_plain_legacy_doc", cfbFixture("WordDocument"), ".doc"},
-		{"cfb_truncated", truncated, ".doc"},
-		{"odf_encrypted", odfFixture(true), ".odt"},
-		{"odf_plain", odfFixture(false), ".odt"},
-	}
-
-	for _, tc := range cases {
-		b.Run(tc.name, func(b *testing.B) {
-			path := benchFixture(b, tc.data, tc.ext)
-			b.ReportAllocs()
-
-			for b.Loop() {
-				ProbeEncrypted(path)
-			}
-		})
-	}
-}
 
 // BenchmarkInteractionPerTask measures the heap cost of one task's interaction
 // lifecycle: construction, one callback, deferred reply, and shutdown. The
@@ -89,7 +30,7 @@ func BenchmarkInteractionPerTask(b *testing.B) {
 		Iface:      uno.XInteractionHandler,
 		Method:     uno.Handle,
 		FunctionID: 3,
-		Args:       []any{urp.Interface{OID: "req", Type: uno.XInteractionRequest}},
+		Args:       []any{unotype.Interface{OID: "req", Type: uno.XInteractionRequest}},
 	}
 
 	b.ReportAllocs()

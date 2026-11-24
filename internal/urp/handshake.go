@@ -8,6 +8,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 // protPropMode is a protocol property negotiation mode (bridge.cxx:190, 619-809).
@@ -64,14 +66,14 @@ func (h *handshake) sendRequestChange(c *Conn) error {
 
 func (h *handshake) sendCommitChange(c *Conn) error {
 	h.kind = kindCommitChange
-	prop := &Struct{
+	prop := &unotype.Struct{
 		Type:   TypeProtocolProperty,
-		Values: []any{CurrentContextProperty, Any{Type: TypeVoid}},
+		Values: []any{CurrentContextProperty, unotype.Any{Type: unotype.TypeVoid}},
 	}
 	return c.sendProtProp(MethodCommitChange, []any{[]any{prop}})
 }
 
-func (c *Conn) sendProtProp(m *Method, args []any) error {
+func (c *Conn) sendProtProp(m *unotype.Method, args []any) error {
 	req := &Request{
 		TID:    ProtocolPropertiesTID,
 		OID:    ProtocolPropertiesOID,
@@ -101,7 +103,7 @@ func (h *handshake) requestChangeReply(c *Conn, r *incomingReply) error {
 	if r.Exception {
 		// Before OOo 2.2 the Java bridge threw RuntimeException here; treat
 		// that as a peer without protocol property support (bridge.cxx:634-648).
-		if h.mode == modeRequested && exceptionNamed(r.Return, TypeRuntimeException.Name) {
+		if h.mode == modeRequested && exceptionNamed(r.Return, unotype.TypeRuntimeException.Name) {
 			h.finish(c, false)
 			return nil
 		}
@@ -249,7 +251,7 @@ func acceptedProperties(v any) (bool, any) {
 	currentContext := false
 
 	for _, item := range items {
-		s, ok := item.(*Struct)
+		s, ok := item.(*unotype.Struct)
 		if !ok || len(s.Values) == 0 {
 			return false, invalidProtocolChange(nil)
 		}
@@ -263,17 +265,17 @@ func acceptedProperties(v any) (bool, any) {
 	return currentContext, nil
 }
 
-func invalidProtocolChange(prop *Struct) Any {
+func invalidProtocolChange(prop *unotype.Struct) unotype.Any {
 	if prop == nil {
-		prop = &Struct{Type: TypeProtocolProperty, Values: []any{"", Any{Type: TypeVoid}}}
+		prop = &unotype.Struct{Type: TypeProtocolProperty, Values: []any{"", unotype.Any{Type: unotype.TypeVoid}}}
 	}
-	return Any{
+	return unotype.Any{
 		Type: TypeInvalidProtocolChange,
-		Value: &Struct{
+		Value: &unotype.Struct{
 			Type: TypeInvalidProtocolChange,
 			Values: []any{
 				"InvalidProtocolChangeException",
-				Interface{},
+				unotype.Interface{},
 				prop,
 				int32(1),
 			},
@@ -282,6 +284,6 @@ func invalidProtocolChange(prop *Struct) Any {
 }
 
 func exceptionNamed(v any, name string) bool {
-	a, ok := v.(Any)
+	a, ok := v.(unotype.Any)
 	return ok && a.Type != nil && a.Type.Name == name
 }

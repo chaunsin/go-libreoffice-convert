@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"time"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 // exportedOIDPrefix namespaces client-exported objects apart from OIDs the
@@ -39,7 +41,7 @@ type ExportedObject interface {
 // keeps the interface one-way (urp never imports the capability layer) while
 // avoiding a peer invoking a method the object cannot decode (SPEC §5.2).
 type InterfaceExporter interface {
-	SupportsInterface(iface *Type) bool
+	SupportsInterface(iface *unotype.Type) bool
 }
 
 // IncomingCall is one decoded request addressed to an exported object. Fields
@@ -48,8 +50,8 @@ type InterfaceExporter interface {
 type IncomingCall struct {
 	TID        string
 	OID        string
-	Iface      *Type
-	Method     *Method // resolved method; handler sets it on the Reply for encoding
+	Iface      *unotype.Type
+	Method     *unotype.Method // resolved method; handler sets it on the Reply for encoding
 	FunctionID uint16
 	Args       []any
 	// ReceivedAt is stamped when serve() finishes decoding the request. It is

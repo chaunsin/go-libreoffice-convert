@@ -4,23 +4,19 @@
 package interaction
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 
-	"github.com/chaunsin/go-libreoffice-convert/internal/container"
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 )
 
@@ -103,12 +99,12 @@ func TestEvidenceTracker(t *testing.T) {
 // --- Event translation tests ---
 
 func TestApplyRequestAny(t *testing.T) {
-	st := &urp.Struct{
+	st := &unotype.Struct{
 		Type:   uno.DocumentPasswordRequest2,
-		Values: []any{"msg", urp.Interface{}, int32(3), int32(1), "file:///doc.odt", false},
+		Values: []any{"msg", unotype.Interface{}, int32(3), int32(1), "file:///doc.odt", false},
 	}
 
-	got := applyRequestAny(Event{}, urp.Any{Type: uno.DocumentPasswordRequest2, Value: st})
+	got := applyRequestAny(Event{}, unotype.Any{Type: uno.DocumentPasswordRequest2, Value: st})
 	if got.Type != "com.sun.star.task.DocumentPasswordRequest2" {
 		t.Fatalf("type = %q", got.Type)
 	}
@@ -124,116 +120,13 @@ func TestApplyRequestAny(t *testing.T) {
 
 func TestContinuationNames(t *testing.T) {
 	v := []any{
-		urp.Interface{OID: "a", Type: uno.XInteractionAbort},
-		urp.Interface{OID: "b", Type: uno.XInteractionPassword},
+		unotype.Interface{OID: "a", Type: uno.XInteractionAbort},
+		unotype.Interface{OID: "b", Type: uno.XInteractionPassword},
 	}
 
 	names := continuationNames(v)
 	if len(names) != 2 || names[0] != uno.XInteractionAbort.Name || names[1] != uno.XInteractionPassword.Name {
 		t.Fatalf("names = %v", names)
-	}
-}
-
-// --- Probe tests ---
-
-func makeCFB(t *testing.T, dirName string) string { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
-	t.Helper()
-
-	path := filepath.Join(t.TempDir(), "encrypted.doc")
-	if err := os.WriteFile(path, cfbFixture(dirName), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-// cfbFixture builds a minimal CFB: 512-byte header + one FAT sector + one
-// directory sector. It is shared by the unit tests and the W8 benchmarks.
-func cfbFixture(dirName string) []byte { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
-	var b bytes.Buffer
-
-	hdr := make([]byte, 512)
-	hdr[0], hdr[1], hdr[2], hdr[3] = 0xD0, 0xCF, 0x11, 0xE0
-	hdr[4], hdr[5], hdr[6], hdr[7] = 0xA1, 0xB1, 0x1A, 0xE1
-	binary.LittleEndian.PutUint16(hdr[30:], 9) // sector shift = 512
-	binary.LittleEndian.PutUint32(hdr[44:], 1) // one FAT sector
-	binary.LittleEndian.PutUint32(hdr[48:], 1) // dir starts at sector 1
-	binary.LittleEndian.PutUint32(hdr[76:], 0) // first FAT sector = 0
-	b.Write(hdr)
-
-	fat := make([]byte, 512)
-	binary.LittleEndian.PutUint32(fat[1*4:], container.CFBEndOfChain) // sector 1 -> EOC
-	b.Write(fat)
-
-	dir := make([]byte, 512)
-	name := utf16LE(dirName)
-	copy(dir, name)
-	binary.LittleEndian.PutUint16(dir[64:], uint16(len(name)))
-	b.Write(dir)
-	return b.Bytes()
-}
-
-func utf16LE(s string) []byte { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
-	var out bytes.Buffer
-
-	for _, r := range s {
-		var b [2]byte
-		binary.LittleEndian.PutUint16(b[:], uint16(r))
-		out.Write(b[:])
-	}
-
-	out.Write([]byte{0, 0})
-	return out.Bytes()
-}
-
-func TestProbeEncryptedCFB(t *testing.T) {
-	if !ProbeEncrypted(makeCFB(t, "EncryptionInfo")) {
-		t.Fatal("EncryptionInfo CFB not detected")
-	}
-
-	if !ProbeEncrypted(makeCFB(t, "EncryptedPackage")) {
-		t.Fatal("EncryptedPackage CFB not detected")
-	}
-
-	if ProbeEncrypted(makeCFB(t, "WordDocument")) {
-		t.Fatal("plain legacy .doc CFB falsely detected as encrypted")
-	}
-}
-
-func TestProbeEncryptedODF(t *testing.T) {
-	var buf bytes.Buffer
-
-	zw := zip.NewWriter(&buf)
-	w, _ := zw.Create("META-INF/manifest.xml")
-	_, _ = w.Write([]byte(`<manifest:file-entry encryption-data="x"/>`))
-
-	_ = zw.Close()
-
-	path := filepath.Join(t.TempDir(), "enc.odt")
-	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if !ProbeEncrypted(path) {
-		t.Fatal("encrypted ODF not detected")
-	}
-}
-
-func TestProbeEncryptedPlainZip(t *testing.T) {
-	var buf bytes.Buffer
-
-	zw := zip.NewWriter(&buf)
-	w, _ := zw.Create("readme.txt")
-	_, _ = w.Write([]byte("hello"))
-
-	_ = zw.Close()
-
-	path := filepath.Join(t.TempDir(), "plain.docx")
-	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if ProbeEncrypted(path) {
-		t.Fatal("plain zip falsely detected as encrypted")
 	}
 }
 
@@ -243,53 +136,53 @@ type scriptedCaller struct {
 	replies     chan replyCall
 	queryResult any // nil means "supported" for backwards-compatible scripts
 	mu          sync.Mutex
-	calls       []*urp.Method
+	calls       []*unotype.Method
 	queryArgs   [][]any
 }
 
 type replyCall struct {
 	tid    string
-	method *urp.Method
+	method *unotype.Method
 }
 
-func (c *scriptedCaller) Call(_ context.Context, _ string, iface *urp.Type, m *urp.Method, args []any) (any, []any, error) {
+func (c *scriptedCaller) Call(_ context.Context, _ string, iface *unotype.Type, m *unotype.Method, args []any) (any, []any, error) {
 	c.mu.Lock()
 
 	c.calls = append(c.calls, m)
-	if m == urp.MethodQueryInterface {
+	if m == unotype.MethodQueryInterface {
 		c.queryArgs = append(c.queryArgs, args)
 	}
 	c.mu.Unlock()
 
 	switch m {
 	case uno.GetRequest:
-		st := &urp.Struct{
+		st := &unotype.Struct{
 			Type:   uno.DocumentPasswordRequest2,
-			Values: []any{"msg", urp.Interface{}, int32(3), int32(1), "file:///x", false},
+			Values: []any{"msg", unotype.Interface{}, int32(3), int32(1), "file:///x", false},
 		}
-		return urp.Any{Type: uno.DocumentPasswordRequest2, Value: st}, nil, nil
+		return unotype.Any{Type: uno.DocumentPasswordRequest2, Value: st}, nil, nil
 	case uno.GetContinuations:
-		return []any{urp.Interface{OID: "c1", Type: uno.XInteractionAbort}}, nil, nil
+		return []any{unotype.Interface{OID: "c1", Type: uno.XInteractionAbort}}, nil, nil
 	case uno.Select:
 		return nil, nil, nil
-	case urp.MethodQueryInterface:
+	case unotype.MethodQueryInterface:
 		if c.queryResult != nil {
 			return c.queryResult, nil, nil
 		}
-		return urp.Any{Type: uno.XInteractionPassword, Value: urp.Interface{OID: "c1"}}, nil, nil
+		return unotype.Any{Type: uno.XInteractionPassword, Value: unotype.Interface{OID: "c1"}}, nil, nil
 	default:
 		return nil, nil, nil
 	}
 }
 
-func (c *scriptedCaller) called(m *urp.Method) bool { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
+func (c *scriptedCaller) called(m *unotype.Method) bool { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	return slices.Contains(c.calls, m)
 }
 
-func (c *scriptedCaller) queried(iface *urp.Type) bool { //nolint:funcorder // test helper grouped with called()
+func (c *scriptedCaller) queried(iface *unotype.Type) bool { //nolint:funcorder // test helper grouped with called()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -301,7 +194,7 @@ func (c *scriptedCaller) queried(iface *urp.Type) bool { //nolint:funcorder // t
 	return false
 }
 
-func (c *scriptedCaller) SendReplyAsync(tid string, m *urp.Method, _ any, _ bool) error {
+func (c *scriptedCaller) SendReplyAsync(tid string, m *unotype.Method, _ any, _ bool) error {
 	c.replies <- replyCall{tid: tid, method: m}
 	return nil
 }
@@ -315,11 +208,11 @@ type failingReplyCaller struct {
 	attempts []replyCall
 }
 
-func (*failingReplyCaller) Call(context.Context, string, *urp.Type, *urp.Method, []any) (any, []any, error) {
+func (*failingReplyCaller) Call(context.Context, string, *unotype.Type, *unotype.Method, []any) (any, []any, error) {
 	return nil, nil, nil
 }
 
-func (c *failingReplyCaller) SendReplyAsync(tid string, m *urp.Method, _ any, _ bool) error {
+func (c *failingReplyCaller) SendReplyAsync(tid string, m *unotype.Method, _ any, _ bool) error {
 	c.mu.Lock()
 	c.attempts = append(c.attempts, replyCall{tid: tid, method: m})
 	c.mu.Unlock()
@@ -408,7 +301,7 @@ func TestInteractionDeferredReplyAndEvidence(t *testing.T) {
 			Iface:      uno.XInteractionHandler,
 			Method:     uno.Handle,
 			FunctionID: 3,
-			Args:       []any{urp.Interface{OID: "req1", Type: uno.XInteractionRequest}},
+			Args:       []any{unotype.Interface{OID: "req1", Type: uno.XInteractionRequest}},
 		}
 
 		inline, err := h.Handle(call)
@@ -441,7 +334,7 @@ func TestQueryInterfaceVoidAnySkipsSetPassword(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		sc := &scriptedCaller{
 			replies:     make(chan replyCall, 4),
-			queryResult: urp.Any{Type: urp.TypeVoid, Value: nil},
+			queryResult: unotype.Any{Type: unotype.TypeVoid, Value: nil},
 		}
 
 		h := NewInteraction(context.Background(), sc, PasswordAwareHandler{Password: "secret"}, nil)
@@ -453,7 +346,7 @@ func TestQueryInterfaceVoidAnySkipsSetPassword(t *testing.T) {
 			Iface:      uno.XInteractionHandler,
 			Method:     uno.Handle,
 			FunctionID: 3,
-			Args:       []any{urp.Interface{OID: "req1", Type: uno.XInteractionRequest}},
+			Args:       []any{unotype.Interface{OID: "req1", Type: uno.XInteractionRequest}},
 		}
 		_, _ = h.Handle(call)
 
@@ -465,7 +358,7 @@ func TestQueryInterfaceVoidAnySkipsSetPassword(t *testing.T) {
 			t.Fatal("deferred reply never written")
 		}
 
-		if sc.called(setPasswordMethod) {
+		if sc.called(uno.SetPassword) {
 			t.Fatal("setPassword was sent to a continuation that does not support XInteractionPassword")
 		}
 
@@ -520,7 +413,7 @@ func testHandleCall(tid string) *urp.IncomingCall { //nolint:funcorder // shared
 		Iface:      uno.XInteractionHandler,
 		Method:     uno.Handle,
 		FunctionID: 3,
-		Args:       []any{urp.Interface{OID: "req1", Type: uno.XInteractionRequest}},
+		Args:       []any{unotype.Interface{OID: "req1", Type: uno.XInteractionRequest}},
 	}
 }
 
@@ -556,7 +449,7 @@ func TestInteractionHonorsRetryChoice(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		sc := &scriptedCaller{
 			replies:     make(chan replyCall, 4),
-			queryResult: urp.Any{Type: uno.XInteractionRetry, Value: urp.Interface{OID: "c1"}},
+			queryResult: unotype.Any{Type: uno.XInteractionRetry, Value: unotype.Interface{OID: "c1"}},
 		}
 
 		h := NewInteraction(context.Background(), sc, PolicyFunc(func(context.Context, Event) Response {
@@ -590,7 +483,7 @@ func TestInteractionSupportsInterface(t *testing.T) {
 	h := NewInteraction(context.Background(), &scriptedCaller{replies: make(chan replyCall, 1)}, nil, nil)
 	defer h.Close()
 
-	for _, iface := range []*urp.Type{uno.XInterface, uno.XInteractionHandler, nil} {
+	for _, iface := range []*unotype.Type{uno.XInterface, uno.XInteractionHandler, nil} {
 		if !h.SupportsInterface(iface) {
 			t.Fatalf("handler should support %v", iface)
 		}
@@ -609,17 +502,17 @@ type blockingCaller struct {
 	replies chan replyCall
 }
 
-func (c *blockingCaller) Call(context.Context, string, *urp.Type, *urp.Method, []any) (any, []any, error) {
+func (c *blockingCaller) Call(context.Context, string, *unotype.Type, *unotype.Method, []any) (any, []any, error) {
 	select {
 	case c.entered <- struct{}{}:
 	default:
 	}
 
 	<-c.release
-	return urp.Any{Type: uno.DocumentPasswordRequest2}, nil, nil
+	return unotype.Any{Type: uno.DocumentPasswordRequest2}, nil, nil
 }
 
-func (c *blockingCaller) SendReplyAsync(tid string, m *urp.Method, _ any, _ bool) error {
+func (c *blockingCaller) SendReplyAsync(tid string, m *unotype.Method, _ any, _ bool) error {
 	c.replies <- replyCall{tid: tid, method: m}
 	return nil
 }

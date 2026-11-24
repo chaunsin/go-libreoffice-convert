@@ -4,8 +4,10 @@
 package container
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/binary"
+	"io"
 	"math"
 	"os"
 )
@@ -50,4 +52,54 @@ func ZipWithinLimit(f *os.File, size int64) bool {
 		return false
 	}
 	return int(entries) <= ZipMaxEntries && int64(cdSize) <= ZipMaxCentralDirSize
+}
+
+// openBoundedZip validates f's central directory against the shared bounds and
+// returns a reader. Both ProbeEncrypted and Classify use it so a container
+// rejected by one is rejected by the other (D22).
+func openBoundedZip(f *os.File) (*zip.Reader, bool) {
+	stat, err := f.Stat()
+	if err != nil {
+		return nil, false
+	}
+
+	if !ZipWithinLimit(f, stat.Size()) {
+		return nil, false
+	}
+
+	r, err := zip.NewReader(f, stat.Size())
+	if err != nil {
+		return nil, false
+	}
+	return r, true
+}
+
+// readEntryPrefix reads at most limit bytes from one entry, ignoring its declared
+// size. Memory stays bounded by the bytes actually read. This is the probe's
+// contract: a manifest larger than the limit whose decisive marker sits in the
+// first limit bytes must still be detected (AC-033 / FR-26.4).
+func readEntryPrefix(entry *zip.File, limit int64) []byte {
+	rc, err := entry.Open()
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = rc.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(rc, limit))
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
+// readBoundedEntry reads at most limit bytes from one entry but rejects an entry
+// whose declared size already exceeds the limit. The classifier uses it so a
+// decisive marker truncated mid-token is never mistaken for a match. The probe
+// deliberately uses readEntryPrefix instead: for encryption evidence an
+// oversized manifest with an early marker is a true positive, not noise.
+func readBoundedEntry(entry *zip.File, limit int64) []byte {
+	if entry.UncompressedSize64 > uint64(limit) {
+		return nil
+	}
+	return readEntryPrefix(entry, limit)
 }

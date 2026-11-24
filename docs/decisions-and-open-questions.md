@@ -70,10 +70,12 @@ cmd/lo-convert/       CLI（M3）
 **需要用户确认是否授权我同步修改 `AGENTS.md` 与 PRD FR-01/H6 的措辞**（例如改为「`converter` 公共 API 不暴露 UNO 引用；`uno`/`urp` 作为高级/底层公开包，自行负责协议语义」）。
 在同步前，本文件登记该冲突为**已知偏差**，不擅自改动治理文档。详见 Q2。
 
-### D2 [已定] UNO 类型描述归属 `urp` 层
+### D2 [已修订] UNO 类型描述归属 `urp` 层
 
 `urp` 持有 `TypeClass` / `Type` / `Method` 等**线上编码所需**的类型描述与值编解码（对应官方 `binaryurp/source/marshal.cxx`、`unmarshal.cxx`）；`uno` 持有接口注册表（functionId 对照表）、远程对象生命周期与调用语义。
 **理由**: PRD 分层是 `uno → urp` 单向依赖，若类型描述放 `uno` 会造成 `urp → uno` 反向依赖/循环。类型描述不含任何转换业务逻辑，符合 H7「URP 层不含转换业务逻辑」。
+
+**修订（2026-11-23，见 D20）**: UNO 类型系统（`TypeClass` / `Type` / `Method` / `Any` / `Struct` / `Interface` / `Registry` 等）已抽离为独立底层包 `internal/unotype`，类型描述不再归属 `urp`。本条的「防循环」目标由独立底层包达成（`uno → urp → unotype` 单向无环）；原文保留为决策时基线，不改写历史。
 
 ### D3 [已定] 三类缓存严格对照官方实现，方向性分离
 
@@ -251,6 +253,101 @@ FR-03 起的转换链路、池、流式、CLI 属 M2~M4，**尚未实现**，不
 **影响**: design.md §8.7/§11.3/§13 更新为已落地基线（含判定口径表）；design-landing §3/§4 偏差项关闭；sdk-guide（§3.2/§5）、architecture、deployment、streaming、prd-001-fr-ac C.2 同步。
 
 **修订（2026-11-18，审查后）**：移除 `uncertainStage` 不可达的 `OpCleanup` 分支（op 集合收窄为 export/close/finalize）；删除根包 `mapResult` 的 `Err == nil` 强制覆盖分支（引擎不变量保证成功必为 `StatusSucceeded`，直接投影）；口径措辞修正为「`storeToURL` 即将派发」（标志调用前置位，偏保守），并明确 finalize 阶段 Unknown 为本地目标写入不确定（远端导出已确认）。决策语义不变。
+
+### D20 [已定] UNO 类型系统抽离为 `internal/unotype`（方案 B，取代 D2 的归属结论；2026-11-23）
+
+**背景**: D2 把 UNO 类型描述放在 `urp`，该决策早于 design.md v1.0 基线（D14）且从未复核。已批准基线 design.md §5.2 的依赖方向（UNO Bridge → URP Protocol → UNO Type System）与 §16 目录树（`internal/unotype/` 独立包）本就规定类型系统位于最底层；D15「完全按 §16 迁入 internal/」未落地 unotype，属未登记偏离。用户 2026-11-23 批准方案 B（独立底层包），代码与测试已全部完成并通过门禁，本次闭环。
+
+**决策**: UNO 类型系统词汇从 `internal/urp` 抽离为协议无关的独立底层包 `internal/unotype`（仅标准库 `fmt`/`maps`/`strings`）；`urp` 只保留线协议知识，`uno` 的业务类型注册职责不变。D2 标记为 [已修订]，原文保留为基线。
+
+**理由**:
+1. **概念归属倒置**: UNO 类型系统的知识来源是 typelib（`include/typelib/typeclass.h`、`cppu/source/typelib/static_types.cxx`、`cppu/source/typelib/typelib.cxx`、`udkapi/com/sun/star/uno/XInterface.idl`），而非 binaryurp；协议包不应拥有领域词汇。
+2. **基线本就如此规定**: design.md §5.2/§16 已随 D14 批准，D2 早于基线且从未复核；D15 未落地 unotype 是未登记偏离，本次闭环。
+3. **D2 的论证是假二分**: 只比较了「放 `uno` 会造成 `urp → uno` 循环」与「放 `urp`」两个选项，漏掉「独立底层包」第三选项——`uno → urp → unotype` 单向无环，防循环目标同样达成。
+4. **导入图夸大耦合**: 上层仅为使用 `Any`/`Struct` 值被迫 import 线协议包；抽离后值语义与线编码解耦。
+
+**实现要点**:
+- `internal/unotype` 落地三个文件（测试 `typeclass_test.go`、`registry_test.go`）：
+  - `typeclass.go`: 包文档 + `TypeClass` + 27 个 `Class*` 常量 + `String()` + 15 个内置 `Type*` 变量 + 未导出 `simpleTypes`/`simpleTypesByName` map + 新导出访问函数 `SimpleType(c TypeClass) *Type`。
+  - `type.go`: `Type`/`Field`/`MemberTypes`/`Method`/`Any`/`Struct`/`Interface`/`SequenceOf` + 核心类型 `TypeXInterface`/`TypeException`/`TypeRuntimeException` + `FuncQueryInterface`(0)/`FuncRelease`(2) + `MethodQueryInterface`/`MethodRelease`（Func 0/2 随 XInterface 方法移入）。
+  - `registry.go`: `Registry` 全套（Register/RegisterMethod/Lookup/LookupMethod）+ Lookup 安全边界 `maxSequenceDepth`/`maxTypeNameLen`/`maxRegistryEntries`。
+- `internal/urp` 保留：协议私有类型（`TypeXCurrentContext`/`TypeXProtocolProps`/`TypeProtocolProperty`/`TypeProtocolPropertySeq`/`TypeInvalidProtocolChange`）、握手、编解码、帧、缓存、`Conn`、导出机制（`ExportedObject`/`IncomingCall`/`InterfaceExporter`）、`RemoteError`、`ErrProtocol`/`MarkProtocol`、`funcReserved`/`FuncRequestChange`/`FuncCommitChange`。`simple()` 谓词改为 urp 包级函数 `simpleClass(c unotype.TypeClass)` 并入 `encode.go`（`marshal.cxx:132` 的线编码知识留协议侧）；原 `urp/typeclass.go` 按 dev-conventions 1.1/1.3 吸收删除（包文档移入中心文件 `conn.go`），其测试按领域归位：`TestSimpleClass`（原 `TestTypeClassSimple`，2.4 名称同步）入 `codec_test.go`，RemoteError/ReplyFailed/DialConn 测试入 `conn_test.go`。
+- Registry 链：`unotype.NewRegistry()`（内置+核心类型）→ `urp.NewRegistry()`（+协议类型，握手自足）→ `uno.NewRegistry()`（+业务类型，仍调 `urp.NewRegistry`）。`NewConn`/`Dial`/`DialConn` 接受 `*unotype.Registry`。
+- 依赖图（`go list` 实测）：unotype→仅标准库；urp→unotype+标准库；uno→urp+unotype；worker 生产代码不依赖 urp；engine/interaction→uno/urp/unotype；无环。
+- **边界决定（控制改动面）**: `XCurrentContext` 与 `RemoteError` 本期留 `urp`；Lookup 错误消息保留 `"urp: "` 前缀（零行为变更——`urp/errors.go` 已声明前缀是 presentation detail，调用方用 `errors.Is` 分类）。
+
+**对约束/测试/覆盖率的影响**:
+- 约束：D2 归属结论修订（原文保留）；H7「URP 层不含转换业务逻辑」与 `uno → urp` 单向依赖不受影响，unotype 位于最底层与 design.md §5.2 一致；AGENTS.md 分层链、prd-002 AC-034 类型依赖措辞同批同步。
+- 测试：官方向量与安全测试断言零改动；unotype 新增 7 个测试补齐包内覆盖率。
+- 覆盖率：总覆盖率 87.1%（≥85%），unotype 100%。
+
+**验证结果**（2026-11-23，最终代码）:
+- `make check` 全过（lint 0 issues、race 无警告）。
+- `make cover` 总覆盖率 **87.1%**：unotype 100% / urp 83.7% / uno 90.7% / engine 90.4% / interaction 90.9% / worker 87.8%（计时敏感路径存在 ±0.7pp 运行间波动，门禁 ≥85% 稳定通过；测试数量 urp 84 / unotype 13，迁移零丢失）。
+- `make purego` PASS；`make cross` 六平台 PASS。
+
+**同批次文档同步清单**:
+- 已更新为当前事实：`AGENTS.md`（分层链补 unotype、内部包描述、Coding Style 低层包措辞）；`docs/design.md` §16 unotype 子树改为落地文件（typeclass.go/type.go/registry.go）；`docs/architecture.md`（依赖图与链、包职责表、加固表、`urp.Any`→`unotype.Any`）；`docs/protocol.md`（§2 文件表、§2.1 注册表位置、§3 类型系统归属与 Registry 链）；`docs/prd/prd-002-interaction-handler.md`（AC-034、FR-22 Registry 路径、FR-24 内部类型措辞、§4.3 类型真相归属、Q3 原则、§9.2 参考）；`docs/design-landing.md` §2 追加状态注记。
+- 保留为决策时基线（不改写历史，差异在此登记）：本文件 D2 原文、§3 交付表（urp typeclass.go/type.go 旧归属）与 M0/M6 等历史报告中的 `urp.Any`/`urp.Interface` 旧称；`docs/prd/prd-001-*.md`（H7 与 §3.0 概念分层仍用 converter/pool/uno/urp 旧称且「uno: 类型系统」为需求基线表述，unotype 位于 urp 之下不改变 H7 语义，不擅自改需求）；`docs/spec/spec-001/002/005`（「类型真相归属 urp/uno」「依赖方向 uno → urp」等为定稿时表述）；`docs/reports/`（m6 报告旧称、architecture-review 的 `internal/urp/type.go` 旧路径）。
+
+### D21 [已定] `interaction` 保持独立包；加密探针归 `container`、`setPassword` 方法描述归 `uno`；按所有权合并文件（2026-11-24）
+
+**问题**：架构复核提出 `internal/interaction` 是否应并入 `urp` 或 `uno`。同时本轮按 dev-conventions 1.1/4.1 对多个包做了文件合并/拆分。需要（1）给出包边界结论，（2）修正两处归属瑕疵，（3）同步全部受影响文档。
+
+**调研结论**：
+- 官方 LibreOffice core（commit `34554daa`）的 `binaryurp/` 全量无 `XInteractionHandler|XInteraction` 引用；入站分发是通用 `(*object_.get()->pDispatcher)(...)`（`incomingrequest.cxx:236`），线协议层对交互语义零感知。交互行为在 `comphelper/source/misc/docpasswordrequest.cxx`（AbortContinuation/PasswordContinuation）、`uui/` 与 `sfx2/source/doc/docfile.cxx`，IDL 契约在 `udkapi/com/sun/star/task/XInteraction*.idl`。
+- 本项目 `urp.ExportedObject` + 消费者侧窄接口 `interaction.Caller` 就是 `http.Handler` 式接缝；并入 `urp` 会形成 `urp → uno → urp` 导入环（interaction 依赖 `uno.Handle/GetRequest/Select` 等描述符），并把密码策略/证据状态机/文件嗅探塞进协议层。并入 `uno` 无环但会把行为与描述符混成上帝包，还要背上 `container` 依赖。
+- `interaction` 包注释自称「never redefines UNO type/method descriptions」，但原先在本地定义了 `setPasswordMethod`——两处 UNO 方法描述（另一处在 `uno/interaction.go`），FunctionID 真值源分裂；26.8.3.1 实测曾因发错方法拆毁 bridge，方法表必须单一来源。
+
+**决策**：
+1. **保留 `internal/interaction` 独立包**：与官方 `comphelper`/`uui` 层同构。`uno` 持有交互类型/方法描述符，`urp` 持有协议接缝，`interaction` 持有导出对象生命周期 + R1 队列/worker 并发 + 策略 + 三态证据；根包做公共策略适配器。本包的 Q3 疑义就此闭环。
+2. **加密兜底探测归 `internal/container`**：`ProbeEncrypted`（原 `interaction/probe.go`）是不依赖任何 UNO/urp 概念的文件格式嗅探（CFB 目录流名 / ODF manifest），消费方是 `engine.classifyLoadFailure`。迁入 `container` 后与 `sourceclass.go` 共用同一套有界 CFB/zip 解析与边界常量，interaction 收敛为纯 UNO 交互通道。
+3. **`setPassword` 方法描述归 `uno`**：新增 `uno.SetPassword`（`XInteractionPassword.setPassword`，FunctionID 4，附 IDL 出处）并加入 `registerInteractionTypes`；`interaction.selectContinuation` 改用它，兑现「不重复定义类型/方法描述」不变量。
+4. **按所有权合并文件**（行为零变化）：`uno/fileurl.go` → `uno/url.go`（FileURL 与 URL 解析同属文件 URL 主题）；`uno/load.go` → `uno/session.go`（LoadComponent 属会话能力）；`worker/health.go` → `worker/pool.go` + `worker/option.go`（health/reconnect 由 Pool 拥有，配置项归 option）；`uno/interaction_spike_test.go` → `uno/integration_test.go`；`urp/codec_test.go`、`frame_test.go` 按测试对象拆入 `encode_test.go`、`writer_test.go` 等；`worker` 新增 `worker.go`/`option.go` 分拆 State/Worker 与配置。
+
+**对约束/测试/覆盖率的影响**：
+- 约束：`interaction → uno/urp` 单向依赖不变；`container` 无内部依赖；`uno → urp → unotype` 链不变；AC-034「interaction 不重复定义 Type/Method」由本轮真正兑现（此前仅有 `setPasswordMethod` 一处残留）。Q3 从「待定稿」转为已定。
+- 测试：probe 的 3 组单测 + W8 基准随文件迁入 `container/probe_test.go`（含原 `interaction_test.go` 的 CFB/ODF 用例），`container/zip_test.go` 已有的 `ZipWithinLimit` 超集测试去重；interaction 基准留在 `internal/interaction/benchmark_test.go`。测试总量不降。
+- 覆盖率：迁移前后按包重新摊分，`make cover` 门禁 ≥85% 不变。
+- lint：合并文件后新增的顶层 helper 触发 17 处 `funcorder`（导出函数须在非导出函数前）。修复方式：`uno/url.go` 把导出 `FileURL` 上移到导出函数区；测试文件按既有约定加带理由的 `//nolint:funcorder`（与同文件 M6 helper 一致），不改动任何行为。
+
+**同批次文档同步清单**：
+- 已更新为当前事实：`docs/protocol.md`（§6 `uno/fileurl.go`→`uno/url.go`；§7 探测归属 `interaction.ProbeEncrypted`→`container.ProbeEncrypted`）；本文件 D21。
+- 保留为决策时基线（不改写历史，差异在此登记）：`docs/spec/spec-005`（`interaction/probe.go`、`worker/health.go` 旧路径）、`docs/prd/prd-002`（R7 `worker/health.go`）、`docs/reports/m6-interaction-report.md`（`interaction.ProbeEncrypted`、`interaction_spike_test.go` 旧称）、`docs/reports/architecture-review-2026-11-21.md`（`health.go:140-160` 旧路径，本身已有补记）、`docs/spec/spec-001`（`uno/fileurl.go`）、§6.25 C7 条目（引用当时的 `interaction/probe.go`）。这些均为定稿时表述，路径迁移不改变其语义与验收结论，逐条改写会制造大量无意义 diff，故集中在此登记。
+
+**验证**：`CGO_ENABLED=0 go build ./...`、`go vet ./...`、`go test ./...` 全绿；`make lint` 0 issues。
+
+### D22 [已定] 文档分类下沉 `container`，与加密探针共用解析骨架（2026-11-24）
+
+**问题**：架构复核发现 `internal/engine/sourceclass.go` 与 `internal/container/probe.go` 重复了同一套容器解析骨架（8 字节 magic 分发、CFB 目录链遍历、ZIP 边界检查 + entry 读取），且边界常量已经分叉（CFB 目录扇区上限 4096 vs `8<<20/128/4=16384`、sectorSize 显式上限有无、ZIP entry 显式 break 有无、marker 读取上限各自硬编码）。这正是 D21 担心的"两处边界逻辑各自维护产生分叉"，只是发生在 classifier 与 probe 之间。
+
+**调研结论**：
+- `sourceclass.go` 的两半职责不同：`Classify`（ODF mimetype / OOXML Content_Types / CFB 流名 → 文档类）是纯容器格式嗅探，输入 path、输出格式字符串，不依赖 UNO/engine 语义；`hintFamily`/`serviceFamily` 与 UNO 服务名常量是 C7 服务名缓存一致性校验（`task.go` miss 分支），属于引擎编排。
+- 官方 LibreOffice 把内容类型探测放在 `filter/source/config/cache/typedetection.cxx`（deep detection 读流内容），把"服务名/类型 → Filter"放在 `filterfactory.cxx`，两者分属不同模块；本项目把两件事塞进一个 `sourceclass.go` 与官方职责划分不一致。
+- `container/cfb.go` 的包注释早已声称 classifier 与 probe 共享相同的 limits/parsing semantics，但实际只共享了低层 helper（`OleMagic`/`DecodeCFBName`/`NextCFBSector`/`ZipWithinLimit`），高层骨架复制了两遍——注释对高层失实。
+
+**决策**：
+1. **`container` 新增 `Classify(path) Class` 与 `Class` 词汇**（`ClassODFText`/`ClassOOXMLWord`/`ClassOLEWord` 等，值即引擎的缓存 key），格式分类实现整体迁入 `internal/container/classify.go`。
+2. **共用解析骨架**：`container/cfb.go` 抽出 `walkCFBDirectory(f, visit)`（统一 header/sectorShift/sectorSize/目录链/FAT 边界），`container/zip.go` 抽出 `openBoundedZip` + `readBoundedEntry`（统一边界检查与受限读取）。`cfbHasEncryption`/`cfbClass` 与 `zipManifestEncrypted`/`zipClass` 均改为调用骨架；边界常量只留一份（`maxCFBSectorSize=4096`、`maxCFBDirSectors=8<<20/CFBDirEntrySize/4`、`maxManifestBytes=1<<20`、`maxMIMETypeBytes=256`、`maxContentTypesSize=64<<10`），消除四处分叉。
+3. **`engine/sourceclass.go` 瘦身为纯映射层**：只保留 `hintFamily`/`serviceFamily` 与 family/service 常量；`task.go` 直接用 `string(container.Classify(srcPath))`，删除引擎侧的 `classifySource` 薄包装（AGENTS 开发原则 3.1）。
+4. **测试随实现迁移**：`TestClassifySource` 及其 zip/CFB fixture 迁为 `container/classify_test.go` 的 `TestClassify`；`TestServiceFamilyConsistency` 留在 `engine/sourceclass_test.go`。行为零变化，测试数量不降。
+
+**边界取舍**：统一后的 CFB 目录扇区上限采用 probe 的 8 MiB 口径（`maxCFBDirSectors=16384`，classifier 原为 4096）。更宽松的一侧对 classifier 安全：hint 只是 C7 缓存 key，未知类走权威查询、错类在 miss 时失效，不会因为多识别一类而误选 Filter；若取更严格的一侧则会让 probe 对超大目录的加密文档漏报，退化成 IO 分类。
+
+**对约束/测试/覆盖率的影响**：
+- 约束：依赖链 `engine → container`（单向）不变，container 仍无内部依赖；引擎不再做容器字节解析。
+- 覆盖率：`container` 91.1% → **95.4%**，`engine` 90.3% 不变，总覆盖率 87.3% → **87.4%**（≥85%），无回退。
+- lint：合并后 `walkCFBDirectory` 的 bool 返回值无人消费触发 `unparam`，改为无返回值（caller 用闭包捕获匹配状态），`make lint` 0 issues。
+
+**同批次文档同步清单**：
+- 已更新为当前事实：`docs/architecture.md` 包职责表（新增 `internal/container` 行、`engine` 职责补族映射并明确不做容器解析）；本文件 D22。
+- 保留为决策时基线（不改写历史，差异在此登记）：D21 第 2 条"迁入 container 后与 sourceclass.go 共用同一套解析"及 §6.25 C7 条目中的 `sourceclass.go`/`classifySource` 文件名（当时分类仍在 engine）；`docs/architecture.md` §7 的 class hint 描述（语义未变）。这些表述在各自成文时正确，路径变更不改变验收结论，故集中登记。
+
+**验证**：`make check`（含 race + lint 0 issues）全绿；`make cover` 87.4%（≥85%）；`CGO_ENABLED=0 go build ./...` 与 `go vet ./...` 通过。
+
+**审查后修复（同日）**：并行代码审查发现两处与"逐字节等价"相悖的行为变化，已修复并补回归测试：
+- `readBoundedEntry` 的 `UncompressedSize64 > limit` 拒绝被探针误用——原探针用 `io.LimitReader` 扫描前 1 MiB、不检查声明大小。表现为 >1 MiB 且标记位于前 1 MiB 的 ODF 清单由「已加密」退化为「IO 假阴性」。修复：新增 `readEntryPrefix`（只按实际读取字节限界、不按声明大小拒绝）供探针使用，`readBoundedEntry` 保留严格检查供分类器使用；`TestProbeEncryptedLargeManifest` 的首个用例改为真正 >1 MiB 且标记在前 1 MiB（原夹具 `<!-- comment -->\n` 是转义、仅约 170 KiB，从未触发该分支）。已用临时回退验证该用例在旧实现下失败、修复后通过。
+- CFB 目录链上限的 off-by-one：原探针是 `seen > maxDirSectors`（最多访问 16385 扇区），合并后写成 `seen >= maxCFBDirSectors`（16384）。修复：恢复 `>`，与探针原行为一致；分类器与探针共用该骨架。
 
 ---
 
@@ -517,6 +614,8 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
    - **为什么不能直接补全字段**: `urp.Type` / `urp.Method` 是协议描述类型，按 `Class` 只填相关字段（interface 只有 Name，struct 才有 Fields，enum 才有 Values）。强制补 `Elem: nil, Base: nil, Fields: nil, Values: nil` 只会增加噪音并掩盖「这个 Class 不该有这些字段」的语义。
    - **结论**: 用户选择维持现状（见本节开头「定稿」），不改为按名单启用。复议触发点同上。
 
+**状态注记（2026-11-23）**: 本节引用的 `urp.Type` / `urp.Method` 已随类型系统抽离移居 `internal/unotype`（D20）；lint 配置决策本身不受影响，原文保留。
+
 ### Q12 [已解决·已核验] 稀疏检出补齐 `cppuhelper` / `remotebridges` / `ridljar` / `sal`
 
 **用户答复（2026-11-15 & 2026-11-17）**: 2026-11-15 授权「q12 允许」检出三模块；2026-11-17 授权「彻底闭环」追加检出 `sal` 模块。
@@ -635,6 +734,9 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
 | 2026-11-22 | **CLI 默认 standalone**：`cliConfig` 默认 `ModeStandalone`（CLI 自行发现/启动/管理本地 LO），新增全局 `--remote` 开关切回 `ModeRemote`；`-e/--endpoint` 与 `LO_ENDPOINT` 仅在 `--remote` 下生效。同步 usage/子命令说明、测试与部署契约；FR-11「CLI 从不启动 LO」的原始约束收窄为 `--remote` 路径，详见 §6.21。 |
 | 2026-11-22 | **取消薄包装（C2 调整）**：保持根包 `errors.go` 直接 `errors.Is(err, platform.ErrNotFound)`，不恢复 `internal/runtime/errors.go`；根包允许直接依赖 `internal/platform` 哨兵，不再为隐藏 internal 依赖添加单表达式包装函数。规则写入 `AGENTS.md` 开发原则 12，同步 `architecture.md` C2 与 §6.14 验收口径，详见 §6.22。 |
 | 2026-11-22 | **审查 LOW 项修复**：usage 示例补 `--remote`（避免照抄示例时 `-e` 被静默忽略）；`version` 单测不再拉起真实 LO（只验证 `--remote` 不可达端点）；恢复错误码 M6c / `ErrInternal` 意图注释；`interaction` 重命名残留的 Handler 文案与测试名同步为 Interaction（基准报告引用一并更新）。详见 §6.23。 |
+| 2026-11-23 | **D20**：UNO 类型系统抽离为 `internal/unotype`（方案 B，取代 D2 归属结论，闭环 D15 对 design.md §16 的未登记偏离）；D2 标记 [已修订]。Registry 链 unotype→urp→uno，`NewConn`/`Dial`/`DialConn` 接受 `*unotype.Registry`；XCurrentContext/RemoteError 留 urp，Lookup 错误前缀不变，官方向量与安全测试断言零改动。`make check` / `make cover`（87.1%，unotype 100%）/ `make purego` / `make cross` 全绿。AGENTS/design §16/architecture/protocol/prd-002 同步，design-landing 追加状态注记；prd-001/spec/reports 保留为决策时基线（差异见 D20 同步清单）。 |
+| 2026-11-24 | **D21**：`interaction` 保持独立包（Q3 闭环，对照官方 binaryurp 通用分发 / comphelper·uui 职责划分）；加密兜底探测 `ProbeEncrypted` 迁入 `internal/container`、`setPassword` 方法描述归 `uno.SetPassword`（兑现 AC-034 单一真值源）；按所有权合并文件（fileurl→url、load→session、health→pool/option、spike 测试并入 integration 等，行为零变化）。修复合并引入的 17 处 `funcorder`。build/vet/test 全绿、`make lint` 0 issues；protocol.md 更新当前事实，spec/prd/reports 旧路径保留为决策时基线（详见 D21 同步清单）。 |
+| 2026-11-24 | **D22**：文档分类下沉 `internal/container`（`Classify`/`Class` 词汇），与 `ProbeEncrypted` 共用 `walkCFBDirectory`/`openBoundedZip`/`readBoundedEntry` 骨架，消除 4 处边界常量分叉（统一取 probe 的 8 MiB 目录上限，对 classifier 安全）；`engine/sourceclass.go` 瘦身为纯族映射层，删除 `classifySource` 薄包装。测试随实现迁移（`TestClassify` 入 container、`TestServiceFamilyConsistency` 留 engine）。`make check` 全绿、`make lint` 0 issues、覆盖率 87.3%→87.4%（container 91.1%→95.4%）；architecture.md 更新包职责表，历史文档旧路径登记为决策时基线（详见 D22 同步清单）。 |
 
 ---
 

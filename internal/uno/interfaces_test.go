@@ -6,6 +6,7 @@ package uno
 import (
 	"testing"
 
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 )
 
@@ -15,11 +16,11 @@ import (
 // (binaryurp/source/specialfunctionids.hxx), so it cross-checks the rule.
 func TestFunctionIDs(t *testing.T) {
 	cases := []struct {
-		m    *urp.Method
+		m    *unotype.Method
 		want uint16
 	}{
-		{urp.MethodQueryInterface, 0},
-		{urp.MethodRelease, 2},
+		{unotype.MethodQueryInterface, 0},
+		{unotype.MethodRelease, 2},
 		{urp.MethodGetProperties, 3},
 		{urp.MethodRequestChange, 4},
 		{urp.MethodCommitChange, 5},
@@ -74,7 +75,7 @@ func TestInteractionRequestTypesRegistered(t *testing.T) {
 		}
 	}
 
-	for _, typ := range []*urp.Type{XStorage, XCertificate, XGraphic, DocumentSignatureInformation, IOErrorCode} {
+	for _, typ := range []*unotype.Type{XStorage, XCertificate, XGraphic, DocumentSignatureInformation, IOErrorCode} {
 		if _, err := reg.Lookup(typ.Name); err != nil {
 			t.Errorf("dependency %s not registered: %v", typ.Name, err)
 		}
@@ -83,7 +84,7 @@ func TestInteractionRequestTypesRegistered(t *testing.T) {
 
 func TestRegistryResolvesEveryMethodType(t *testing.T) {
 	reg := NewRegistry()
-	methods := []*urp.Method{
+	methods := []*unotype.Method{
 		GetValueByName,
 		GetServiceManager,
 		CreateInstanceWithContext,
@@ -104,9 +105,9 @@ func TestRegistryResolvesEveryMethodType(t *testing.T) {
 		NextElement,
 	}
 
-	var check func(*urp.Type)
+	var check func(*unotype.Type)
 
-	check = func(ty *urp.Type) {
+	check = func(ty *unotype.Type) {
 		if ty == nil {
 			return
 		}
@@ -144,7 +145,7 @@ func TestRegistryResolvesEveryMethodType(t *testing.T) {
 		check(m.Return)
 	}
 
-	for _, ty := range []*urp.Type{XInterface, XComponentContext, XMultiComponentFactory, XComponentLoader, XComponent, XEventListener} {
+	for _, ty := range []*unotype.Type{XInterface, XComponentContext, XMultiComponentFactory, XComponentLoader, XComponent, XEventListener} {
 		check(ty)
 	}
 }
@@ -163,7 +164,7 @@ func TestPropertyValueWireOrder(t *testing.T) {
 		}
 	}
 
-	p := PropertyValueOf("FilterName", urp.Any{Type: urp.TypeString, Value: "writer_pdf_Export"})
+	p := PropertyValueOf("FilterName", unotype.Any{Type: unotype.TypeString, Value: "writer_pdf_Export"})
 	if p.Type != PropertyValue {
 		t.Fatalf("type = %v", p.Type)
 	}
@@ -176,7 +177,7 @@ func TestPropertyValueWireOrder(t *testing.T) {
 		t.Fatalf("values = %v", p.Values)
 	}
 
-	a, ok := p.Values[2].(urp.Any)
+	a, ok := p.Values[2].(unotype.Any)
 	if !ok || a.Value != "writer_pdf_Export" {
 		t.Fatalf("value any = %v", p.Values[2])
 	}
@@ -188,7 +189,7 @@ func TestExceptionInheritance(t *testing.T) {
 		t.Fatalf("IllegalArgumentException has %d members, want 3", got)
 	}
 
-	if IllegalArgumentException.MemberTypes()[2].Class != urp.ClassShort {
+	if IllegalArgumentException.MemberTypes()[2].Class != unotype.ClassShort {
 		t.Fatal("ArgumentPosition is not a short")
 	}
 

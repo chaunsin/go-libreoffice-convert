@@ -6,6 +6,8 @@ package urp
 import (
 	"encoding/hex"
 	"testing"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 // The vectors below are reference byte streams produced by LibreOffice itself,
@@ -81,13 +83,13 @@ func TestRealRequestChange(t *testing.T) {
 
 func TestRealQueryInterfaceRepliesReuseOIDCache(t *testing.T) {
 	reg := NewRegistry()
-	reg.Register(&Type{Name: "com.sun.star.uno.XComponentContext", Class: ClassInterface})
+	reg.Register(&unotype.Type{Name: "com.sun.star.uno.XComponentContext", Class: unotype.ClassInterface})
 
 	r := newReader(reg)
 
 	pending := map[string]*Request{
-		"UOO3UBDKCJPL4CJYY3FMD32KKP": {Iface: TypeXInterface, Method: MethodQueryInterface},
-		"XIBH2OBCFTXOCACFSYOZAISB67": {Iface: TypeXInterface, Method: MethodQueryInterface},
+		"UOO3UBDKCJPL4CJYY3FMD32KKP": {Iface: unotype.TypeXInterface, Method: unotype.MethodQueryInterface},
+		"XIBH2OBCFTXOCACFSYOZAISB67": {Iface: unotype.TypeXInterface, Method: unotype.MethodQueryInterface},
 	}
 
 	first := decodeRealReply(t, r, pending, realQueryInterfaceReply)
@@ -114,17 +116,17 @@ func TestRealQueryInterfaceRepliesReuseOIDCache(t *testing.T) {
 }
 
 // queryInterface returns any, so the interface value arrives wrapped.
-func realInterface(t *testing.T, r *incomingReply) Interface {
+func realInterface(t *testing.T, r *incomingReply) unotype.Interface {
 	t.Helper()
 
-	a, ok := r.Return.(Any)
+	a, ok := r.Return.(unotype.Any)
 	if !ok {
-		t.Fatalf("return is %T, want Any", r.Return)
+		t.Fatalf("return is %T, want unotype.Any", r.Return)
 	}
 
-	iface, ok := a.Value.(Interface)
+	iface, ok := a.Value.(unotype.Interface)
 	if !ok {
-		t.Fatalf("any holds %T, want Interface", a.Value)
+		t.Fatalf("any holds %T, want unotype.Interface", a.Value)
 	}
 
 	return iface

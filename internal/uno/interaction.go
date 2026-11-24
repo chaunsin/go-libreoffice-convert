@@ -3,7 +3,7 @@
 
 package uno
 
-import "github.com/chaunsin/go-libreoffice-convert/internal/urp"
+import "github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 
 // Interaction interfaces and their methods, registered before NewConn so the
 // read loop can decode LibreOffice's reverse callbacks (SPEC M6a W3 / FR-22).
@@ -14,48 +14,59 @@ import "github.com/chaunsin/go-libreoffice-convert/internal/urp"
 // are taken from the official IDL (udkapi/com/sun/star/task/XInteraction*.idl,
 // offapi/com/sun/star/task/*.idl), not guessed (PRD H8 / R3).
 var (
-	XInteractionHandler      = &urp.Type{Class: urp.ClassInterface, Name: "com.sun.star.task.XInteractionHandler"}
-	XInteractionRequest      = &urp.Type{Class: urp.ClassInterface, Name: "com.sun.star.task.XInteractionRequest"}
-	XInteractionContinuation = &urp.Type{Class: urp.ClassInterface, Name: "com.sun.star.task.XInteractionContinuation"}
+	XInteractionHandler      = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.task.XInteractionHandler"}
+	XInteractionRequest      = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.task.XInteractionRequest"}
+	XInteractionContinuation = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.task.XInteractionContinuation"}
 
 	// XInteractionApprove, XInteractionDisapprove, XInteractionAbort,
 	// XInteractionRetry and XInteractionPassword are continuation
 	// sub-interfaces. Each derives from XInteractionContinuation (select=3)
 	// and adds no earlier members, so select stays FunctionID 3.
-	XInteractionApprove    = &urp.Type{Class: urp.ClassInterface, Name: "com.sun.star.task.XInteractionApprove"}
-	XInteractionDisapprove = &urp.Type{Class: urp.ClassInterface, Name: "com.sun.star.task.XInteractionDisapprove"}
-	XInteractionAbort      = &urp.Type{Class: urp.ClassInterface, Name: "com.sun.star.task.XInteractionAbort"}
-	XInteractionRetry      = &urp.Type{Class: urp.ClassInterface, Name: "com.sun.star.task.XInteractionRetry"}
-	XInteractionPassword   = &urp.Type{Class: urp.ClassInterface, Name: "com.sun.star.task.XInteractionPassword"}
+	XInteractionApprove    = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.task.XInteractionApprove"}
+	XInteractionDisapprove = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.task.XInteractionDisapprove"}
+	XInteractionAbort      = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.task.XInteractionAbort"}
+	XInteractionRetry      = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.task.XInteractionRetry"}
+	XInteractionPassword   = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.task.XInteractionPassword"}
 )
 
 var (
 	// Handle is XInteractionHandler.handle(XInteractionRequest): void return,
 	// FunctionID 3. This is the call LO makes into a client-exported handler.
-	Handle = &urp.Method{
+	Handle = &unotype.Method{
 		Name:       "handle",
 		FunctionID: 3,
-		In:         []*urp.Type{XInteractionRequest},
-		Return:     urp.TypeVoid,
+		In:         []*unotype.Type{XInteractionRequest},
+		Return:     unotype.TypeVoid,
 	}
 
 	// GetRequest / GetContinuations are the two XInteractionRequest methods.
-	GetRequest = &urp.Method{
+	GetRequest = &unotype.Method{
 		Name:       "getRequest",
 		FunctionID: 3,
-		Return:     urp.TypeAny,
+		Return:     unotype.TypeAny,
 	}
-	GetContinuations = &urp.Method{
+	GetContinuations = &unotype.Method{
 		Name:       "getContinuations",
 		FunctionID: 4,
-		Return:     urp.SequenceOf(XInteractionContinuation),
+		Return:     unotype.SequenceOf(XInteractionContinuation),
 	}
 
 	// Select is XInteractionContinuation.select(): void, FunctionID 3.
-	Select = &urp.Method{
+	Select = &unotype.Method{
 		Name:       "select",
 		FunctionID: 3,
-		Return:     urp.TypeVoid,
+		Return:     unotype.TypeVoid,
+	}
+
+	// SetPassword is XInteractionPassword.setPassword(string): void,
+	// FunctionID 4. XInteractionContinuation contributes select=3, so the
+	// first own member of XInteractionPassword is 4
+	// (offapi/com/sun/star/task/XInteractionPassword.idl).
+	SetPassword = &unotype.Method{
+		Name:       "setPassword",
+		FunctionID: 4,
+		In:         []*unotype.Type{unotype.TypeString},
+		Return:     unotype.TypeVoid,
 	}
 )
 
@@ -66,20 +77,20 @@ var (
 // Field order follows MemberTypes() (base members first, own members in IDL
 // declaration order), cross-checked against the local LibreOffice IDL.
 var (
-	ErrorCodeRequest = &urp.Type{
-		Class:  urp.ClassException,
+	ErrorCodeRequest = &unotype.Type{
+		Class:  unotype.ClassException,
 		Name:   "com.sun.star.task.ErrorCodeRequest",
 		Base:   Exception,
-		Fields: []urp.Field{{Name: "ErrCode", Type: urp.TypeLong}},
+		Fields: []unotype.Field{{Name: "ErrCode", Type: unotype.TypeLong}},
 	}
-	ErrorCodeRequest2 = &urp.Type{
-		Class: urp.ClassException,
+	ErrorCodeRequest2 = &unotype.Type{
+		Class: unotype.ClassException,
 		Name:  "com.sun.star.task.ErrorCodeRequest2",
 		Base:  ErrorCodeRequest,
-		Fields: []urp.Field{
-			{Name: "Arg1", Type: urp.TypeString},
-			{Name: "Arg2", Type: urp.TypeString},
-			{Name: "DialogMask", Type: urp.TypeShort},
+		Fields: []unotype.Field{
+			{Name: "Arg1", Type: unotype.TypeString},
+			{Name: "Arg2", Type: unotype.TypeString},
+			{Name: "DialogMask", Type: unotype.TypeShort},
 		},
 	}
 
@@ -87,33 +98,33 @@ var (
 	// IOErrorCode are helper types referenced by the request exceptions below.
 	// Interfaces need only their name; structs/enums need their members so the
 	// decoder can consume the value.
-	XStorage                     = &urp.Type{Class: urp.ClassInterface, Name: "com.sun.star.embed.XStorage"}
-	XCertificate                 = &urp.Type{Class: urp.ClassInterface, Name: "com.sun.star.security.XCertificate"}
-	XGraphic                     = &urp.Type{Class: urp.ClassInterface, Name: "com.sun.star.graphic.XGraphic"}
-	DocumentSignatureInformation = &urp.Type{
-		Class: urp.ClassStruct,
+	XStorage                     = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.embed.XStorage"}
+	XCertificate                 = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.security.XCertificate"}
+	XGraphic                     = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.graphic.XGraphic"}
+	DocumentSignatureInformation = &unotype.Type{
+		Class: unotype.ClassStruct,
 		Name:  "com.sun.star.security.DocumentSignatureInformation",
-		Fields: []urp.Field{
+		Fields: []unotype.Field{
 			{Name: "Signer", Type: XCertificate},
-			{Name: "SignatureDate", Type: urp.TypeLong},
-			{Name: "SignatureTime", Type: urp.TypeLong},
-			{Name: "SignatureIsValid", Type: urp.TypeBoolean},
-			{Name: "CertificateStatus", Type: urp.TypeLong},
-			{Name: "PartialDocumentSignature", Type: urp.TypeBoolean},
-			{Name: "SignatureLineId", Type: urp.TypeString},
+			{Name: "SignatureDate", Type: unotype.TypeLong},
+			{Name: "SignatureTime", Type: unotype.TypeLong},
+			{Name: "SignatureIsValid", Type: unotype.TypeBoolean},
+			{Name: "CertificateStatus", Type: unotype.TypeLong},
+			{Name: "PartialDocumentSignature", Type: unotype.TypeBoolean},
+			{Name: "SignatureLineId", Type: unotype.TypeString},
 			{Name: "ValidSignatureLineImage", Type: XGraphic},
 			{Name: "InvalidSignatureLineImage", Type: XGraphic},
 		},
 	}
-	DocumentMacroConfirmationRequest = &urp.Type{
-		Class: urp.ClassException,
+	DocumentMacroConfirmationRequest = &unotype.Type{
+		Class: unotype.ClassException,
 		Name:  "com.sun.star.task.DocumentMacroConfirmationRequest",
 		Base:  ClassifiedInteractionRequest,
-		Fields: []urp.Field{
-			{Name: "DocumentURL", Type: urp.TypeString},
+		Fields: []unotype.Field{
+			{Name: "DocumentURL", Type: unotype.TypeString},
 			{Name: "DocumentStorage", Type: XStorage},
-			{Name: "DocumentVersion", Type: urp.TypeString},
-			{Name: "DocumentSignatureInformation", Type: urp.SequenceOf(DocumentSignatureInformation)},
+			{Name: "DocumentVersion", Type: unotype.TypeString},
+			{Name: "DocumentSignatureInformation", Type: unotype.SequenceOf(DocumentSignatureInformation)},
 		},
 	}
 
@@ -123,31 +134,31 @@ var (
 	// makes a legal InteractiveIOException/InteractiveAugmentedIOException
 	// Code fail to decode and tears down the bridge instead of degrading the
 	// interaction to "unhandled" (offapi/.../ucb/IOErrorCode.idl).
-	IOErrorCode = func() *urp.Type {
+	IOErrorCode = func() *unotype.Type {
 		values := make([]int32, 36)
 		for i := range values {
 			values[i] = int32(i)
 		}
-		return &urp.Type{Class: urp.ClassEnum, Name: "com.sun.star.ucb.IOErrorCode", Values: values}
+		return &unotype.Type{Class: unotype.ClassEnum, Name: "com.sun.star.ucb.IOErrorCode", Values: values}
 	}()
-	InteractiveIOException = &urp.Type{
-		Class:  urp.ClassException,
+	InteractiveIOException = &unotype.Type{
+		Class:  unotype.ClassException,
 		Name:   "com.sun.star.ucb.InteractiveIOException",
 		Base:   ClassifiedInteractionRequest,
-		Fields: []urp.Field{{Name: "Code", Type: IOErrorCode}},
+		Fields: []unotype.Field{{Name: "Code", Type: IOErrorCode}},
 	}
-	InteractiveAugmentedIOException = &urp.Type{
-		Class:  urp.ClassException,
+	InteractiveAugmentedIOException = &unotype.Type{
+		Class:  unotype.ClassException,
 		Name:   "com.sun.star.ucb.InteractiveAugmentedIOException",
 		Base:   InteractiveIOException,
-		Fields: []urp.Field{{Name: "Arguments", Type: urp.SequenceOf(urp.TypeAny)}},
+		Fields: []unotype.Field{{Name: "Arguments", Type: unotype.SequenceOf(unotype.TypeAny)}},
 	}
 )
 
 // requestExceptionTypes are the exception types a getRequest() reply may carry
 // in its any. All must be in the Registry before NewConn so an unrecognized
 // request degrades to "unhandled" instead of killing the bridge (AC-033).
-var requestExceptionTypes = []*urp.Type{
+var requestExceptionTypes = []*unotype.Type{
 	ErrorCodeRequest,
 	ErrorCodeRequest2,
 	DocumentMacroConfirmationRequest,
@@ -157,8 +168,8 @@ var requestExceptionTypes = []*urp.Type{
 
 // registerInteractionTypes adds interaction interfaces and their method tables
 // to reg. It must run before the Registry is handed to urp.NewConn.
-func registerInteractionTypes(reg *urp.Registry) {
-	for _, t := range []*urp.Type{
+func registerInteractionTypes(reg *unotype.Registry) {
+	for _, t := range []*unotype.Type{
 		XInteractionHandler,
 		XInteractionRequest,
 		XInteractionContinuation,
@@ -187,7 +198,7 @@ func registerInteractionTypes(reg *urp.Registry) {
 	reg.RegisterMethod(XInteractionRequest, GetRequest)
 	reg.RegisterMethod(XInteractionRequest, GetContinuations)
 	// All continuation sub-interfaces share select() at FunctionID 3.
-	for _, t := range []*urp.Type{
+	for _, t := range []*unotype.Type{
 		XInteractionContinuation,
 		XInteractionApprove,
 		XInteractionDisapprove,
@@ -197,4 +208,6 @@ func registerInteractionTypes(reg *urp.Registry) {
 	} {
 		reg.RegisterMethod(t, Select)
 	}
+
+	reg.RegisterMethod(XInteractionPassword, SetPassword)
 }

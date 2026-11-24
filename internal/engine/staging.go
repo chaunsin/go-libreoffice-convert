@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
-	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 // tempSpace tracks the private staging directory: the live file count and the
@@ -214,32 +214,33 @@ func (c *Converter) stageCopy(ctx context.Context, r io.Reader) (*stagedFile, er
 		return nil, fmt.Errorf("converter: create staging file: %w", err)
 	}
 
-	registered := false
-	path := f.Name()
+	var (
+		registered = false
+		path       = f.Name()
+		reserved   int64
+		fail       = func(err error) (*stagedFile, error) {
+			_ = f.Close()
 
-	var reserved int64
+			if registered {
+				c.temp.deregister()
+			}
+			// Bytes already reserved by earlier chunks must return to the quota,
+			// otherwise a mid-stream failure leaks staging space permanently (M2).
+			c.temp.release(reserved)
 
-	fail := func(err error) (*stagedFile, error) {
-		_ = f.Close()
-
-		if registered {
-			c.temp.deregister()
+			_ = os.Remove(path)
+			return nil, err
 		}
-		// Bytes already reserved by earlier chunks must return to the quota,
-		// otherwise a mid-stream failure leaks staging space permanently (M2).
-		c.temp.release(reserved)
-
-		_ = os.Remove(path)
-		return nil, err
-	}
+	)
 
 	c.temp.register()
 
 	registered = true
 
-	buf := make([]byte, c.opts.StreamBufferSize)
-
-	var total int64
+	var (
+		buf   = make([]byte, c.opts.StreamBufferSize)
+		total int64
+	)
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -411,14 +412,14 @@ func (c *Converter) exportTemp(req Request) (string, error) {
 // itself.
 func loadProps(req Request) ([]any, error) {
 	props := []any{
-		uno.PropertyValueOf("Hidden", urpBool(true)),
-		uno.PropertyValueOf("ReadOnly", urpBool(req.ReadOnly)),
-		uno.PropertyValueOf("MacroExecutionMode", urpShort(0)),
-		uno.PropertyValueOf("UpdateDocMode", urpShort(0)),
+		uno.PropertyValueOf("Hidden", unoBool(true)),
+		uno.PropertyValueOf("ReadOnly", unoBool(req.ReadOnly)),
+		uno.PropertyValueOf("MacroExecutionMode", unoShort(0)),
+		uno.PropertyValueOf("UpdateDocMode", unoShort(0)),
 	}
 
 	if req.Password != "" {
-		props = append(props, uno.PropertyValueOf("Password", urpString(req.Password)))
+		props = append(props, uno.PropertyValueOf("Password", unoString(req.Password)))
 	}
 
 	extra, err := propertyValues(req.LoadOptions)
@@ -438,9 +439,9 @@ func withInteractionHandler(props []any, oid string) []any {
 		return props
 	}
 
-	ref := urp.Interface{OID: oid, Type: uno.XInteractionHandler}
+	ref := unotype.Interface{OID: oid, Type: uno.XInteractionHandler}
 	return append(props, uno.PropertyValueOf("InteractionHandler",
-		urp.Any{Type: uno.XInteractionHandler, Value: ref}))
+		unotype.Any{Type: uno.XInteractionHandler, Value: ref}))
 }
 
 // storeProps builds the export properties for the converter-owned temporary
@@ -450,8 +451,8 @@ func withInteractionHandler(props []any, oid string) []any {
 // the final destination is replaced atomically afterwards.
 func storeProps(filterName string, filterData map[string]any) ([]any, error) {
 	props := []any{
-		uno.PropertyValueOf("FilterName", urpString(filterName)),
-		uno.PropertyValueOf("Overwrite", urpBool(true)),
+		uno.PropertyValueOf("FilterName", unoString(filterName)),
+		uno.PropertyValueOf("Overwrite", unoBool(true)),
 	}
 
 	if len(filterData) > 0 {

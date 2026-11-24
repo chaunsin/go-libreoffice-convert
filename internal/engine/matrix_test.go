@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
-	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 // pdfCountRe matches the page-tree /Count entries; the largest one is the
@@ -156,10 +156,10 @@ func matrixInterfaceProbe(t *testing.T, endpoint string) error {
 	}
 
 	doc, err := session.LoadComponent(ctx, url, []any{
-		uno.PropertyValueOf("Hidden", urp.Any{Type: urp.TypeBoolean, Value: true}),
-		uno.PropertyValueOf("ReadOnly", urp.Any{Type: urp.TypeBoolean, Value: true}),
-		uno.PropertyValueOf("MacroExecutionMode", urp.Any{Type: urp.TypeShort, Value: int16(0)}),
-		uno.PropertyValueOf("UpdateDocMode", urp.Any{Type: urp.TypeShort, Value: int16(0)}),
+		uno.PropertyValueOf("Hidden", unotype.Any{Type: unotype.TypeBoolean, Value: true}),
+		uno.PropertyValueOf("ReadOnly", unotype.Any{Type: unotype.TypeBoolean, Value: true}),
+		uno.PropertyValueOf("MacroExecutionMode", unotype.Any{Type: unotype.TypeShort, Value: int16(0)}),
+		uno.PropertyValueOf("UpdateDocMode", unotype.Any{Type: unotype.TypeShort, Value: int16(0)}),
 	})
 	if err != nil {
 		return fmt.Errorf("load: %w", err)

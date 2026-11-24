@@ -2,7 +2,7 @@
 
 - 所属主文档: [`prd-001-go-libreoffice-uno-urp-converter.md`](prd-001-go-libreoffice-uno-urp-converter.md)
 - 版本: v1.0（新建独立 PRD，编号续接 PRD-001）
-- 最后更新: 2026-11-19
+- 最后更新: 2026-11-24
 - 承载: FR-21~FR-26 功能需求、AC-031~AC-040 验收指标、三阶段交付顺序
 - 编号约定: FR-01~FR-20 / AC-001~AC-030 / US-001~007 / D1~D5 / H1~H8 / A1~A22 / 里程碑 M0~M5 定义见 PRD-001；本 PRD 自 FR-21、AC-031、US-008、M6 起续接，不复用既有编号
 - 关联: [设计说明](decisions-and-open-questions.md) §6.10（加密支持调研与偏差登记）、[SDK 指南](../sdk-guide.md) §5/§9（错误码与已知限制）；文档同步清单见 §7.1
@@ -120,7 +120,7 @@ loadProps 注入 handler 的 Interface{OID, Type} → LO 在加载中对该 OID 
 
 **规则边界**:
 - 每个类型须登记 canonical UNO 名、字段顺序、FunctionID；通过 `Registry.Register` 注册，支持递归成员类型。
-- **类型注册时机（既有代码约束）**：`internal/uno/interfaces.go` 要求所有类型在 `NewConn` 之前注册完毕；`Registry.Register/Lookup`（`internal/urp/type.go`）无锁且 `Lookup` 存在懒写入，连接建立后并发追加会产生 data race。因此首期所有交互类型须在连接建立前**一次性注册**。"扩展性"指**在 `interfaces.go` 的类型清单中增补描述即可、无需改动 `urp` 解码逻辑**，而非运行时动态注册；若将来需要运行时追加，须先给 `Registry` 加锁并纳入 AC-032 的 race 验证范围。
+- **类型注册时机（既有代码约束）**：`internal/uno/interfaces.go` 要求所有类型在 `NewConn` 之前注册完毕；`Registry.Register/Lookup`（`internal/unotype/registry.go`，D20 前位于 `internal/urp/type.go`）无锁且 `Lookup` 存在懒写入，连接建立后并发追加会产生 data race。因此首期所有交互类型须在连接建立前**一次性注册**。"扩展性"指**在 `interfaces.go` 的类型清单中增补描述即可、无需改动 `urp` 解码逻辑**，而非运行时动态注册；若将来需要运行时追加，须先给 `Registry` 加锁并纳入 AC-032 的 race 验证范围。
 - `getRequest()` 返回的 `any` 需能解出具体异常类型；`getContinuations()` 返回的 continuation 序列需可枚举类型。
 - 未知请求类型不得 panic：降级为"未处理"，由调用方按无 handler 处理（延续官方 UCB 错误处理语义）。
 
@@ -170,7 +170,7 @@ type InteractionHandler interface {
 - 不注入时使用与 v1.0 行为一致的内置默认策略。
 
 **规则边界**:
-- 接口设计遵循"小接口"原则，避免暴露 `urp` / `uno` 内部类型（延续 FR-01）。
+- 接口设计遵循"小接口"原则，避免暴露 `unotype` / `urp` / `uno` 内部类型（延续 FR-01）。
 - 策略回调执行时间计入任务 deadline；超时按 FR-12 三层超时语义处理。
 - 不得在回调参数中出现密码明文日志；`InteractionEvent` 不含密码字段。
 
@@ -239,7 +239,7 @@ type InteractionHandler interface {
 - **线程模型**：回调异步派发，避免 readLoop 持锁重入（§FR-21）。这是最大的技术风险点，须在 SPEC 中给出明确的并发时序设计。
 - **入参解码先行**：`reader.readRequestArgs` 的硬编码特判改为按 Method 表解码（§FR-21 S2 项），是分派与回调成立的可行性前置。
 - **实例隔离**：每任务独立 handler，杜绝跨任务共享状态（§FR-23）。
-- **类型真相归属**：`Type`/`Method`/`Registry` 仍由 `urp`/`uno` 持有，`interaction` 只做语义翻译与策略（§FR-23 / I6），不重复定义。
+- **类型真相归属**：`Type`/`Method`/`Registry` 由 `unotype` 持有（协议私有类型在 `urp`，业务类型注册清单在 `uno`；2026-11-23 前在 `urp`/`uno`，见 D20），`interaction` 只做语义翻译与策略（§FR-23 / I6），不重复定义。
 - **向后兼容**：不注入策略时行为与 v1.0 完全一致；既有 21 个公共码值不变，**唯一扩展是新增 `WRONG_PASSWORD`**（§1.4 已决策并登记偏离）。
 - **保真优先**：协议细节以官方源码 + wire capture 为准，不虚构（§FR-21 / H8）。
 
@@ -277,7 +277,7 @@ type InteractionHandler interface {
 | AC-031 | URP 导出对象往返 | 真实 LO 实例，已握手；选定基准客户端（JODConverter，密码场景） | 客户端导出测试 UNO 对象，LO 反向调用其方法；对比基准 | 客户端收到调用、返回正确回复；continuation 选择与加载结果与基准客户端一致；wire capture 留档 |
 | AC-032 | 回调线程安全与队列边界 | 并发 N 个任务同时触发回调 + 人为制造队列溢出/高并发 | 运行 `make race` + 并发压测 + 单回调看门狗超时 + goroutine profile | 0 data race；无死锁（看门狗与 profile 佐证，race detector 不检死锁）；回调不占 readLoop 的锁、readLoop 不阻塞；队列满时不 panic 不挂起；回调级超时/取消按 §8 R5 策略处理 |
 | AC-033 | 交互类型正确解码 | 准备加密文档、含宏文档、触发 `ErrorCodeRequest` 的损坏文档各一 | 分别加载并在 ObserveHandler 中采集解码结果 | 类型名、字段、continuation 序列与官方 IDL 一致；未知类型降级不 panic；所有类型在 `NewConn` 前注册完毕 |
-| AC-034 | 模块分层与隔离 | 代码审查 + 并发转换 | 检查依赖方向、handler 生命周期 | `urp`/`interaction`/`engine` 单向依赖，`interaction` 不重复定义 `Type`/`Method`（仅依赖 `urp`/`uno` 类型描述）；每任务实例独立；任务结束全部 Unexport 无残留；Unexport 时机满足 §8 P4 顺序 |
+| AC-034 | 模块分层与隔离 | 代码审查 + 并发转换 | 检查依赖方向、handler 生命周期 | `urp`/`interaction`/`engine` 单向依赖，`interaction` 不重复定义 `Type`/`Method`（仅依赖 `unotype`/`urp`/`uno` 类型描述）；每任务实例独立；任务结束全部 Unexport 无残留；Unexport 时机满足 §8 P4 顺序 |
 | AC-035 | 质量门通过 | 全仓库 | 运行 `make check` + `make cover` + `make cross` | lint/build/vet/test/race 0 issues；覆盖率 ≥85%（除 `examples/`）；`CGO_ENABLED=0` 纯 Go、零新增第三方依赖；六平台交叉编译通过 |
 | AC-036 | SDK 可编程策略 | 注入自定义 `InteractionHandler` | 转换含密码/宏的文档；另对既有无密码转换用例集回归 | 回调收到结构化事件；应答被正确执行；对既有用例集，`Result.Code`/输出字节/错误文本与 v1.0 基线一致；策略内调用 `Conn.Call` 被禁止且不死锁 |
 | AC-037 | CLI 差异化输出 | CLI 连接真实 LO | 分别转换「加密无密码」「密码错误」「损坏文件」 | 密码错误输出 `WRONG_PASSWORD`，另两类输出 `DOCUMENT_LOAD_FAILED`（辅以退出码/文本细分）；`--interaction-policy` / `--interaction-log` 生效；密码脱敏 |
@@ -324,8 +324,10 @@ type InteractionHandler interface {
 | R8 | 公共错误码契约扩展 | 中——对外 API 变更 | 新增 `WRONG_PASSWORD`（21→22），显式偏离 A13 1:1 契约与 §6.10；按 §7.1 同步全部文档与测试 |
 | Q1 | 交互策略注入点放 `Request.Options` 还是 `Config` 级、二者优先级 | 影响 FR-24 API | 待 SPEC 定稿；候选方案：二者皆支持且**请求级覆盖配置级**（此为候选，非已定结论） |
 | Q2 | CLI 三类失败的具体退出码数值 | 影响 FR-25 输出契约 | 待 SPEC 阶段定稿并写入帮助文本 |
-| Q3 | `interaction` 模块的包路径（`internal/interaction` 抑或并入 `internal/uno`） | 影响 FR-23 分层与命名 | 待 SPEC 定稿；原则：不重复定义 `urp`/`uno` 的 `Type`/`Method` |
+| Q3 | `interaction` 模块的包路径（`internal/interaction` 抑或并入 `internal/uno`） | 影响 FR-23 分层与命名 | 待 SPEC 定稿；原则：不重复定义 `unotype`/`urp`/`uno` 的 `Type`/`Method` |
 | Q4 | `errEncryptedEvidence` sentinel 去留、zip manifest 分支归属 | 影响 FR-26 实现范围 | 待 SPEC 定稿；FR-26 已明确 OLE2 分支必删、zip 分支保留，剩此项为细节归属决策 |
+
+> **实现状态补记（2026-11-24）**：Q3 已定——`internal/interaction` 保持独立包，不并入 `uno`/`urp`；`Type`/`Method` 真值源在 `unotype`/`uno`，`interaction` 不重复定义（本轮把最后的 `setPasswordMethod` 上收为 `uno.SetPassword`，AC-034 就此完全兑现）。加密兜底探测迁至 `internal/container`（不再是 `interaction/probe.go`）。依据见 `docs/decisions-and-open-questions.md` D21。
 
 ---
 
@@ -357,4 +359,4 @@ type InteractionHandler interface {
 
 **本项目**
 - `docs/decisions-and-open-questions.md` §6.5 / §6.10、`docs/prd/prd-001-fr-ac.md`（FR-03/FR-07/FR-08、A13 错误码）、`docs/sdk-guide.md` §5/§9
-- `internal/engine/{sniff,task,errors}.go`、`errors.go`（公共码）、`internal/urp/{conn,reader,type}.go`、`internal/uno/interfaces.go`
+- `internal/engine/{sniff,task,errors}.go`、`errors.go`（公共码）、`internal/urp/{conn,reader,type}.go`、`internal/unotype/{typeclass,type,registry}.go`、`internal/uno/interfaces.go`

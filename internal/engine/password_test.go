@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
-	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 // TestLoadPropsPassword verifies that the password is a per-request load
@@ -46,17 +46,17 @@ func TestLoadPropsPassword(t *testing.T) {
 		t.Fatalf("last property = %q, want Password", propName(t, last))
 	}
 
-	st, ok := last.(*urp.Struct)
+	st, ok := last.(*unotype.Struct)
 	if !ok {
-		t.Fatalf("last property is %T, want *urp.Struct", last)
+		t.Fatalf("last property is %T, want *unotype.Struct", last)
 	}
 
-	value, ok := st.Values[2].(urp.Any)
+	value, ok := st.Values[2].(unotype.Any)
 	if !ok || value.Value != "secret" {
-		t.Fatalf("Password value = %#v, want urp.Any{string, secret}", st.Values[2])
+		t.Fatalf("Password value = %#v, want unotype.Any{string, secret}", st.Values[2])
 	}
 
-	if value.Type != urp.TypeString {
+	if value.Type != unotype.TypeString {
 		t.Fatalf("Password type = %v, want string", value.Type)
 	}
 }
@@ -262,9 +262,9 @@ func encryptedRequest(src, dst, password string) Request {
 func propName(t *testing.T, p any) string {
 	t.Helper()
 
-	st, ok := p.(*urp.Struct)
+	st, ok := p.(*unotype.Struct)
 	if !ok {
-		t.Fatalf("property is %T, want *urp.Struct", p)
+		t.Fatalf("property is %T, want *unotype.Struct", p)
 	}
 
 	name, ok := st.Values[0].(string)

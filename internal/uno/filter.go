@@ -117,21 +117,6 @@ func (c *Capabilities) resolveExplicitFilter(documentServices []string, name str
 	return Filter{}, fmt.Errorf("%w: %q", ErrFilterNotFound, name)
 }
 
-func matchesDocumentService(f *Filter, services map[string]struct{}) bool {
-	_, ok := services[f.DocumentService]
-	return ok
-}
-
-func matchesFormat(f *Filter, format string) bool {
-	if NormalizeFormat(f.Type) == format {
-		return true
-	}
-
-	return slices.ContainsFunc(f.Extensions, func(ext string) bool {
-		return NormalizeFormat(ext) == format
-	})
-}
-
 func (c *Capabilities) availableFormats(services map[string]struct{}) []string {
 	seen := make(map[string]struct{})
 	formats := make([]string, 0)
@@ -163,6 +148,21 @@ func (c *Capabilities) availableFormats(services map[string]struct{}) []string {
 
 	slices.Sort(formats)
 	return formats
+}
+
+func matchesDocumentService(f *Filter, services map[string]struct{}) bool {
+	_, ok := services[f.DocumentService]
+	return ok
+}
+
+func matchesFormat(f *Filter, format string) bool {
+	if NormalizeFormat(f.Type) == format {
+		return true
+	}
+
+	return slices.ContainsFunc(f.Extensions, func(ext string) bool {
+		return NormalizeFormat(ext) == format
+	})
 }
 
 func serviceSet(services []string) map[string]struct{} {

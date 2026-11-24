@@ -17,7 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chaunsin/go-libreoffice-convert/internal/container"
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 	"github.com/chaunsin/go-libreoffice-convert/internal/worker"
 )
@@ -40,16 +42,16 @@ type scriptedTransport struct {
 	closed      bool
 }
 
-func (s *scriptedTransport) Call(_ context.Context, oid string, _ *urp.Type, m *urp.Method, args []any) (any, []any, error) {
+func (s *scriptedTransport) Call(_ context.Context, oid string, _ *unotype.Type, m *unotype.Method, args []any) (any, []any, error) {
 	s.mu.Lock()
 	s.calls = append(s.calls, m.Name)
 	s.mu.Unlock()
 
 	switch m {
-	case urp.MethodQueryInterface:
-		want, ok := args[0].(*urp.Type)
+	case unotype.MethodQueryInterface:
+		want, ok := args[0].(*unotype.Type)
 		if !ok {
-			return nil, nil, fmt.Errorf("scripted: queryInterface argument is %T, want *urp.Type", args[0])
+			return nil, nil, fmt.Errorf("scripted: queryInterface argument is %T, want *unotype.Type", args[0])
 		}
 
 		if oid == uno.ComponentContextName && want == uno.XInterface {
@@ -62,18 +64,18 @@ func (s *scriptedTransport) Call(_ context.Context, oid string, _ *urp.Type, m *
 
 		return anyOf(want, oid), nil, nil
 	case uno.GetServiceManager:
-		return urp.Interface{OID: "sm-1", Type: uno.XMultiComponentFactory}, nil, nil
+		return unotype.Interface{OID: "sm-1", Type: uno.XMultiComponentFactory}, nil, nil
 	case uno.CreateInstanceWithContext:
 		name, _ := args[0].(string)
 		if name != uno.DesktopService {
 			return nil, nil, fmt.Errorf("scripted: unexpected service %q", name)
 		}
-		return urp.Interface{OID: "desktop-1", Type: uno.XInterface}, nil, nil
+		return unotype.Interface{OID: "desktop-1", Type: uno.XInterface}, nil, nil
 	case uno.LoadComponentFromURL:
 		if s.loadErr != nil {
 			return nil, nil, s.loadErr
 		}
-		return urp.Interface{OID: "doc-1", Type: uno.XComponent}, nil, nil
+		return unotype.Interface{OID: "doc-1", Type: uno.XComponent}, nil, nil
 	case uno.GetSupportedServiceNames:
 		return s.services, nil, nil
 	case uno.StoreToURL:
@@ -103,9 +105,9 @@ func (s *scriptedTransport) Call(_ context.Context, oid string, _ *urp.Type, m *
 		}
 		return nil, nil, nil
 	case uno.GetComponents:
-		return urp.Interface{OID: "access-1", Type: uno.XEnumerationAccess}, nil, nil
+		return unotype.Interface{OID: "access-1", Type: uno.XEnumerationAccess}, nil, nil
 	case uno.CreateEnumeration:
-		return urp.Interface{OID: "enum-1", Type: uno.XEnumeration}, nil, nil
+		return unotype.Interface{OID: "enum-1", Type: uno.XEnumeration}, nil, nil
 	case uno.HasMoreElements:
 		return false, nil, nil
 	case uno.NextElement:
@@ -115,7 +117,7 @@ func (s *scriptedTransport) Call(_ context.Context, oid string, _ *urp.Type, m *
 	}
 }
 
-func (s *scriptedTransport) Release(string, *urp.Type) error { return nil }
+func (s *scriptedTransport) Release(string, *unotype.Type) error { return nil }
 
 func (s *scriptedTransport) Close() error {
 	s.mu.Lock()
@@ -618,8 +620,8 @@ func newScriptedTransport() *scriptedTransport {
 	}
 }
 
-func anyOf(t *urp.Type, oid string) urp.Any {
-	return urp.Any{Type: t, Value: urp.Interface{OID: oid, Type: t}}
+func anyOf(t *unotype.Type, oid string) unotype.Any {
+	return unotype.Any{Type: t, Value: unotype.Interface{OID: oid, Type: t}}
 }
 
 func scriptedCapabilities() *uno.Capabilities {
@@ -673,14 +675,14 @@ func cacheTestFixture(t *testing.T, name string) string {
 }
 
 // cacheTestClass asserts the fixture produces a usable class hint (the cache
-// is keyed by hint; classUnknown always goes straight to the authoritative
+// is keyed by hint; ClassUnknown always goes straight to the authoritative
 // query and cannot exercise caching).
 func cacheTestClass(t *testing.T, path string) string {
 	t.Helper()
 
-	hint := string(classifySource(path))
+	hint := string(container.Classify(path))
 	if hint == "" {
-		t.Fatalf("classifySource(%q) = classUnknown; need a classified source for the C7 cache", path)
+		t.Fatalf("container.Classify(%q) = ClassUnknown; need a classified source for the C7 cache", path)
 	}
 	return hint
 }

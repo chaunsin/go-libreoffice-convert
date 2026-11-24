@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 func TestDecodePropertyValues(t *testing.T) {
 	value := propertySequenceValue(
-		PropertyValueOf("Name", urp.Any{Type: urp.TypeString, Value: writerPDFExport}),
-		PropertyValueOf("Flags", urp.Any{Type: urp.TypeLong, Value: FilterExport}),
+		PropertyValueOf("Name", unotype.Any{Type: unotype.TypeString, Value: writerPDFExport}),
+		PropertyValueOf("Flags", unotype.Any{Type: unotype.TypeLong, Value: FilterExport}),
 	)
 
 	properties, err := decodePropertyValues(value)
@@ -33,10 +33,10 @@ func TestDecodePropertyValues(t *testing.T) {
 
 func TestDecodePropertyValuesRejectsMalformedData(t *testing.T) {
 	duplicate := propertySequenceValue(
-		PropertyValueOf("Name", urp.Any{Type: urp.TypeString, Value: "first"}),
-		PropertyValueOf("Name", urp.Any{Type: urp.TypeString, Value: "second"}),
+		PropertyValueOf("Name", unotype.Any{Type: unotype.TypeString, Value: "first"}),
+		PropertyValueOf("Name", unotype.Any{Type: unotype.TypeString, Value: "second"}),
 	)
-	missingAny := propertySequenceValue(&urp.Struct{
+	missingAny := propertySequenceValue(&unotype.Struct{
 		Type:   PropertyValue,
 		Values: []any{"Name", int32(0), writerPDFExport, int32(0)},
 	})
@@ -46,8 +46,8 @@ func TestDecodePropertyValuesRejectsMalformedData(t *testing.T) {
 		value any
 	}{
 		{name: "outer value is not any", value: []any{}},
-		{name: "any does not contain sequence", value: urp.Any{Type: urp.TypeString, Value: "value"}},
-		{name: "sequence does not contain structs", value: urp.Any{Type: urp.SequenceOf(urp.TypeString), Value: []any{"value"}}},
+		{name: "any does not contain sequence", value: unotype.Any{Type: unotype.TypeString, Value: "value"}},
+		{name: "sequence does not contain structs", value: unotype.Any{Type: unotype.SequenceOf(unotype.TypeString), Value: []any{"value"}}},
 		{name: "duplicate property", value: duplicate},
 		{name: "property value is not any", value: missingAny},
 	}
@@ -250,8 +250,8 @@ func TestConfigNodeErrorPathsRelease(t *testing.T) {
 		{
 			name: "node does not support XNameAccess",
 			handle: func(c fakeCall) (any, []any, error) {
-				if c.method == urp.MethodQueryInterface && c.oid == "node-1" {
-					return urp.Any{Type: urp.TypeVoid}, nil, nil
+				if c.method == unotype.MethodQueryInterface && c.oid == "node-1" {
+					return unotype.Any{Type: unotype.TypeVoid}, nil, nil
 				}
 
 				return discoverHandle(c)
@@ -318,14 +318,14 @@ func discoverHandle(c fakeCall) (any, []any, error) {
 	case CreateInstanceWithContext:
 		switch c.args[0] {
 		case filterFactoryService:
-			return urp.Interface{OID: "factory-1", Type: XInterface}, nil, nil
+			return unotype.Interface{OID: "factory-1", Type: XInterface}, nil, nil
 		case typeDetectionService:
-			return urp.Interface{OID: "detection-1", Type: XInterface}, nil, nil
+			return unotype.Interface{OID: "detection-1", Type: XInterface}, nil, nil
 		case configProviderService:
-			return urp.Interface{OID: "provider-1", Type: XInterface}, nil, nil
+			return unotype.Interface{OID: "provider-1", Type: XInterface}, nil, nil
 		}
 	case CreateInstanceWithArguments:
-		return urp.Interface{OID: "node-1", Type: XInterface}, nil, nil
+		return unotype.Interface{OID: "node-1", Type: XInterface}, nil, nil
 	case GetElementNames:
 		switch c.oid {
 		case "factory-1":
@@ -337,22 +337,22 @@ func discoverHandle(c fakeCall) (any, []any, error) {
 		switch c.oid {
 		case "factory-1":
 			return propertySequenceValue(
-				PropertyValueOf("Name", urp.Any{Type: urp.TypeString, Value: writerPDFExport}),
-				PropertyValueOf("UIName", urp.Any{Type: urp.TypeString, Value: "PDF"}),
-				PropertyValueOf("DocumentService", urp.Any{Type: urp.TypeString, Value: textDocumentService}),
-				PropertyValueOf("Type", urp.Any{Type: urp.TypeString, Value: pdfType}),
-				PropertyValueOf("Flags", urp.Any{Type: urp.TypeLong, Value: FilterExport}),
+				PropertyValueOf("Name", unotype.Any{Type: unotype.TypeString, Value: writerPDFExport}),
+				PropertyValueOf("UIName", unotype.Any{Type: unotype.TypeString, Value: "PDF"}),
+				PropertyValueOf("DocumentService", unotype.Any{Type: unotype.TypeString, Value: textDocumentService}),
+				PropertyValueOf("Type", unotype.Any{Type: unotype.TypeString, Value: pdfType}),
+				PropertyValueOf("Flags", unotype.Any{Type: unotype.TypeLong, Value: FilterExport}),
 			), nil, nil
 		case "detection-1":
 			return propertySequenceValue(
-				PropertyValueOf("Extensions", urp.Any{Type: urp.SequenceOf(urp.TypeString), Value: []any{"pdf"}}),
+				PropertyValueOf("Extensions", unotype.Any{Type: unotype.SequenceOf(unotype.TypeString), Value: []any{"pdf"}}),
 			), nil, nil
 		case "node-1":
 			switch c.args[0] {
 			case "ooName":
-				return urp.Any{Type: urp.TypeString, Value: "LibreOffice"}, nil, nil
+				return unotype.Any{Type: unotype.TypeString, Value: "LibreOffice"}, nil, nil
 			case "ooSetupVersionAboutBox":
-				return urp.Any{Type: urp.TypeString, Value: "26.8.3.1"}, nil, nil
+				return unotype.Any{Type: unotype.TypeString, Value: "26.8.3.1"}, nil, nil
 			}
 		}
 	}
@@ -360,10 +360,10 @@ func discoverHandle(c fakeCall) (any, []any, error) {
 	return bootstrapHandle(c)
 }
 
-func propertySequenceValue(properties ...*urp.Struct) urp.Any {
+func propertySequenceValue(properties ...*unotype.Struct) unotype.Any {
 	values := make([]any, 0, len(properties))
 	for _, property := range properties {
 		values = append(values, property)
 	}
-	return urp.Any{Type: urp.SequenceOf(PropertyValue), Value: values}
+	return unotype.Any{Type: unotype.SequenceOf(PropertyValue), Value: values}
 }

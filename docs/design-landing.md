@@ -27,6 +27,8 @@
 
 **目录结构（§16）**：按决策 3 完全迁入 `internal/`，引擎四层不再公开；根包 `loconvert` 与 `transport/` 是仅有的公共表面。分层依赖方向与设计一致：`loconvert → internal/runtime → transport`，引擎侧 `loconvert → internal/engine → internal/worker → internal/uno → internal/urp`，UNO Bridge 不反向依赖 Transport（见 §5）。
 
+> **状态注记（2026-11-23）**：UNO 类型系统已从 `internal/urp` 抽离为独立底层包 `internal/unotype`（D20），引擎侧依赖链现为 `loconvert → internal/engine → internal/worker → internal/uno → internal/urp → internal/unotype`。上文为 D15 落地时记录，保留原文。
+
 ## 3. 逐节落地映射
 
 | 设计节 | 主题 | 实现证据 | 状态 |

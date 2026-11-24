@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"testing"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 func TestRequestHeaderLongThenShort(t *testing.T) {
@@ -19,7 +21,7 @@ func TestRequestHeaderLongThenShort(t *testing.T) {
 
 	second := writeRequestBytes(t, w, queryRequest("tid-1"))
 	// Header byte 0 plus the cached interface type argument.
-	want := []byte{0, byte(ClassInterface), 0, 0}
+	want := []byte{0, byte(unotype.ClassInterface), 0, 0}
 	if !bytes.Equal(second, want) {
 		t.Fatalf("repeated request = %v, want %v", second, want)
 	}
@@ -39,9 +41,9 @@ func TestRequestHeader14BitFunctionID(t *testing.T) {
 	w := newWriter()
 	writeRequestBytes(t, w, queryRequest("tid-1"))
 
-	m := &Method{Name: "m", FunctionID: 0x1234, Return: TypeVoid}
+	m := &unotype.Method{Name: "m", FunctionID: 0x1234, Return: unotype.TypeVoid}
 
-	buf := writeRequestBytes(t, w, &Request{TID: "tid-1", OID: "oid-1", Iface: TypeXInterface, Method: m})
+	buf := writeRequestBytes(t, w, &Request{TID: "tid-1", OID: "oid-1", Iface: unotype.TypeXInterface, Method: m})
 	if buf[0] != flagRequest|0x12 || buf[1] != 0x34 {
 		t.Fatalf("14-bit header = %v, want [0x52 0x34]", buf[:2])
 	}
@@ -51,9 +53,9 @@ func TestRequestHeader16BitFunctionID(t *testing.T) {
 	w := newWriter()
 	writeRequestBytes(t, w, queryRequest("tid-1"))
 
-	m := &Method{Name: "m", FunctionID: 0x4000, Return: TypeVoid}
+	m := &unotype.Method{Name: "m", FunctionID: 0x4000, Return: unotype.TypeVoid}
 
-	buf := writeRequestBytes(t, w, &Request{TID: "tid-1", OID: "oid-1", Iface: TypeXInterface, Method: m})
+	buf := writeRequestBytes(t, w, &Request{TID: "tid-1", OID: "oid-1", Iface: unotype.TypeXInterface, Method: m})
 	if buf[0] != flagLongHeader|flagRequest|flagFunctionID16 {
 		t.Fatalf("header = %#x, want FUNCTIONID16", buf[0])
 	}
@@ -67,9 +69,9 @@ func TestOneWayForcesSynchronousExceptRelease(t *testing.T) {
 	w := newWriter()
 	writeRequestBytes(t, w, queryRequest("tid-1"))
 
-	oneway := &Method{Name: "notify", FunctionID: 3, Return: TypeVoid, OneWay: true}
+	oneway := &unotype.Method{Name: "notify", FunctionID: 3, Return: unotype.TypeVoid, OneWay: true}
 
-	buf := writeRequestBytes(t, w, &Request{TID: "tid-1", OID: "oid-1", Iface: TypeXInterface, Method: oneway})
+	buf := writeRequestBytes(t, w, &Request{TID: "tid-1", OID: "oid-1", Iface: unotype.TypeXInterface, Method: oneway})
 	if buf[0]&flagMoreFlags == 0 {
 		t.Fatalf("oneway header = %#x, want MOREFLAGSS", buf[0])
 	}
@@ -78,7 +80,7 @@ func TestOneWayForcesSynchronousExceptRelease(t *testing.T) {
 		t.Fatalf("second header byte = %#x, want MUSTREPLY|SYNCHRONOUS", buf[1])
 	}
 
-	buf = writeRequestBytes(t, w, &Request{TID: "tid-1", OID: "oid-1", Iface: TypeXInterface, Method: MethodRelease})
+	buf = writeRequestBytes(t, w, &Request{TID: "tid-1", OID: "oid-1", Iface: unotype.TypeXInterface, Method: unotype.MethodRelease})
 	if buf[0]&flagMoreFlags != 0 {
 		t.Fatalf("release header = %#x, want no MOREFLAGSS", buf[0])
 	}
@@ -137,7 +139,7 @@ func TestReplyHeader(t *testing.T) {
 
 	w.enc.buf = w.enc.buf[:0]
 
-	exc := Any{Type: TypeRuntimeException, Value: &Struct{Type: TypeRuntimeException, Values: []any{"boom", Interface{}}}}
+	exc := unotype.Any{Type: unotype.TypeRuntimeException, Value: &unotype.Struct{Type: unotype.TypeRuntimeException, Values: []any{"boom", unotype.Interface{}}}}
 	if err := w.writeReply(&Reply{TID: "tid-2", Exception: true, Return: exc}); err != nil {
 		t.Fatal(err)
 	}
@@ -186,15 +188,15 @@ func TestRequestRoundTrip(t *testing.T) {
 		t.Fatalf("message = %T, want *incomingRequest", msg)
 	}
 
-	if req.TID != "tid-1" || req.OID != "oid-1" || req.FunctionID != FuncQueryInterface {
+	if req.TID != "tid-1" || req.OID != "oid-1" || req.FunctionID != unotype.FuncQueryInterface {
 		t.Fatalf("request = %+v", req)
 	}
 
-	if req.Iface != TypeXInterface {
+	if req.Iface != unotype.TypeXInterface {
 		t.Fatalf("interface = %v, want XInterface", req.Iface)
 	}
 
-	if len(req.Args) != 1 || req.Args[0] != TypeXInterface {
+	if len(req.Args) != 1 || req.Args[0] != unotype.TypeXInterface {
 		t.Fatalf("args = %#v", req.Args)
 	}
 }
@@ -235,8 +237,8 @@ func TestReplyRoundTrip(t *testing.T) {
 
 func TestMustReplyMustEqualSynchronous(t *testing.T) {
 	w := newWriter()
-	oneway := &Method{Name: "notify", FunctionID: 3, Return: TypeVoid, OneWay: true}
-	buf := writeRequestBytes(t, w, &Request{TID: "t", OID: "o", Iface: TypeXInterface, Method: oneway})
+	oneway := &unotype.Method{Name: "notify", FunctionID: 3, Return: unotype.TypeVoid, OneWay: true}
+	buf := writeRequestBytes(t, w, &Request{TID: "t", OID: "o", Iface: unotype.TypeXInterface, Method: oneway})
 	buf[1] = flagMustReply // SYNCHRONOUS cleared
 	r := newReader(testRegistry())
 	r.startBlock(buf)
@@ -266,9 +268,9 @@ func queryRequest(tid string) *Request {
 	return &Request{
 		TID:    tid,
 		OID:    "oid-1",
-		Iface:  TypeXInterface,
-		Method: MethodQueryInterface,
-		Args:   []any{TypeXInterface},
+		Iface:  unotype.TypeXInterface,
+		Method: unotype.MethodQueryInterface,
+		Args:   []any{unotype.TypeXInterface},
 	}
 }
 

@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 // Official service names and the product configuration node used for runtime
@@ -40,13 +40,13 @@ func ConfigNode(ctx context.Context, s *Session, path string) (*Object, error) {
 		ctx,
 		CreateInstanceWithArguments,
 		configurationAccessService,
-		[]any{NamedValueOf("nodepath", urp.Any{Type: urp.TypeString, Value: path})},
+		[]any{NamedValueOf("nodepath", unotype.Any{Type: unotype.TypeString, Value: path})},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("uno: open configuration node %q: %w", path, err)
 	}
 
-	ref, ok := ret.(urp.Interface)
+	ref, ok := ret.(unotype.Interface)
 	if !ok || ref.OID == "" {
 		return nil, fmt.Errorf("uno: configuration node %q returned %T, want an interface", path, ret)
 	}
@@ -100,7 +100,7 @@ func readConfigString(ctx context.Context, node *Object, name string) (string, e
 		return "", fmt.Errorf("uno: read configuration property %q: %w", name, err)
 	}
 
-	value, ok := ret.(urp.Any)
+	value, ok := ret.(unotype.Any)
 	if !ok {
 		return "", fmt.Errorf("uno: configuration property %q is %T, want any", name, ret)
 	}

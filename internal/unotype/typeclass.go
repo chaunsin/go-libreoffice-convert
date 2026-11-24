@@ -1,22 +1,21 @@
 // Copyright (c) 2026 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
-// Package urp implements the UNO Remote Protocol (URP) wire format and session
-// used to talk to a running LibreOffice instance.
+// Package unotype defines the protocol-independent UNO type system vocabulary:
+// type classes, type descriptions, values (any/struct/interface) and the type
+// registry. It is consumed by internal/urp (URP wire encoding) and internal/uno
+// (interface semantics) alike, and contains no wire format or document
+// conversion logic.
 //
-// Every encoding rule in this package is derived from the official LibreOffice
-// source at references/libreoffice/core, commit
+// The definitions are derived from the official LibreOffice source at
+// references/libreoffice/core, commit
 // 34554daa75201720d66f503661ab6a6ea558eb73:
 //
-//	binaryurp/source/marshal.cxx      value and type encoding
-//	binaryurp/source/unmarshal.cxx    value and type decoding
-//	binaryurp/source/writer.cxx       request/reply headers, block framing
-//	binaryurp/source/reader.cxx       header parsing, message boundaries
-//	binaryurp/source/cache.hxx        type/OID/TID cache semantics
-//	binaryurp/source/bridge.cxx       protocol property negotiation
-//
-// The package contains no document conversion logic.
-package urp
+//	include/typelib/typeclass.h           type class values
+//	cppu/source/typelib/static_types.cxx  built-in type names
+//	cppu/source/typelib/typelib.cxx       member ordering / FunctionID rule
+//	udkapi/com/sun/star/uno/XInterface.idl  queryInterface/release member slots
+package unotype
 
 // TypeClass identifies a UNO type class.
 //
@@ -100,10 +99,6 @@ func (c TypeClass) String() string {
 	}
 }
 
-// simple reports whether the type class is encoded as a bare class byte with no
-// cache index (marshal.cxx:132, unmarshal.cxx:128-148).
-func (c TypeClass) simple() bool { return c <= ClassAny }
-
 // Built-in types. Names match cppu/source/typelib/static_types.cxx:121-124.
 var (
 	TypeVoid          = &Type{Class: ClassVoid, Name: "void"}
@@ -123,24 +118,6 @@ var (
 	TypeAny           = &Type{Class: ClassAny, Name: "any"}
 )
 
-var simpleTypes = map[TypeClass]*Type{ //nolint:exhaustive // only simple classes have a built-in wire type
-	ClassVoid:          TypeVoid,
-	ClassChar:          TypeChar,
-	ClassBoolean:       TypeBoolean,
-	ClassByte:          TypeByte,
-	ClassShort:         TypeShort,
-	ClassUnsignedShort: TypeUnsignedShort,
-	ClassLong:          TypeLong,
-	ClassUnsignedLong:  TypeUnsignedLong,
-	ClassHyper:         TypeHyper,
-	ClassUnsignedHyper: TypeUnsignedHyper,
-	ClassFloat:         TypeFloat,
-	ClassDouble:        TypeDouble,
-	ClassString:        TypeString,
-	ClassType:          TypeType,
-	ClassAny:           TypeAny,
-}
-
 var simpleTypesByName = map[string]*Type{
 	"void":           TypeVoid,
 	"char":           TypeChar,
@@ -158,3 +135,26 @@ var simpleTypesByName = map[string]*Type{
 	"type":           TypeType,
 	"any":            TypeAny,
 }
+
+var simpleTypes = map[TypeClass]*Type{ //nolint:exhaustive // only simple classes have a built-in type
+	ClassVoid:          TypeVoid,
+	ClassChar:          TypeChar,
+	ClassBoolean:       TypeBoolean,
+	ClassByte:          TypeByte,
+	ClassShort:         TypeShort,
+	ClassUnsignedShort: TypeUnsignedShort,
+	ClassLong:          TypeLong,
+	ClassUnsignedLong:  TypeUnsignedLong,
+	ClassHyper:         TypeHyper,
+	ClassUnsignedHyper: TypeUnsignedHyper,
+	ClassFloat:         TypeFloat,
+	ClassDouble:        TypeDouble,
+	ClassString:        TypeString,
+	ClassType:          TypeType,
+	ClassAny:           TypeAny,
+}
+
+// SimpleType returns the built-in type for a simple type class, or nil for any
+// other class. The map stays private so callers cannot mutate the shared
+// built-in descriptions.
+func SimpleType(c TypeClass) *Type { return simpleTypes[c] }

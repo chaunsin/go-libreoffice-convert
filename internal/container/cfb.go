@@ -1,10 +1,10 @@
 // Copyright (c) 2026 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
-// Package container provides bounded, stdlib-only helpers for sniffing OLE2
-// Compound File Binary (CFB) and ZIP containers. The document classifier and
-// the encryption probe share it so both apply identical limits and parsing
-// semantics to untrusted input.
+// Package container provides bounded, stdlib-only sniffing of OLE2 Compound
+// File Binary (CFB) and ZIP containers, including the encryption probe
+// (ProbeEncrypted) and the document classifier (Classify). Both share the
+// same limits and parsing skeletons for untrusted input.
 package container
 
 import (
@@ -82,4 +82,88 @@ func NextCFBSector(f *os.File, hdr []byte, size int64, sectorSize int, sec uint3
 		return 0, false
 	}
 	return binary.LittleEndian.Uint32(link[:]), true
+}
+
+const (
+	// maxCFBSectorSize is the largest sector this bounded walk accepts. It is
+	// the CFB mini-stream cutoff (MS-CFB §2.2); sectorShift 12 yields 4096.
+	maxCFBSectorSize = 4096
+	// maxCFBDirSectors bounds the directory-chain walk so a hostile FAT loop
+	// cannot spin forever. 8 MiB of directory sectors is not a conversion
+	// artifact (8<<20 / CFBDirEntrySize / 4).
+	maxCFBDirSectors = 8 << 20 / CFBDirEntrySize / 4
+)
+
+// walkCFBDirectory walks the bounded CFB directory chain, calling visit for
+// every named entry. visit returns false to stop early (a match was found).
+// Malformed input or excessive bounds simply end the walk; callers capture
+// matches in the closure and need no status from the walk itself. Both
+// ProbeEncrypted and Classify use it so the untrusted-input limits have a
+// single source of truth (D22).
+func walkCFBDirectory(f *os.File, visit func(name string) bool) {
+	stat, err := f.Stat()
+	if err != nil {
+		return
+	}
+
+	size := stat.Size()
+	if size < CFBHeaderSize {
+		return
+	}
+
+	hdr := make([]byte, CFBHeaderSize)
+	if _, err := f.ReadAt(hdr, 0); err != nil {
+		return
+	}
+
+	sectorShift := binary.LittleEndian.Uint16(hdr[CFBSectorSizeOff:])
+
+	sectorSize := 1 << sectorShift
+	if sectorShift < 9 || sectorShift > 12 || int64(sectorSize) > maxCFBSectorSize {
+		return
+	}
+
+	dirSector := binary.LittleEndian.Uint32(hdr[CFBDirSectorOff:])
+
+	seen := 0
+	for dirSector != CFBEndOfChain && dirSector != CFBFreeSector {
+		// The original interaction probe visited up to maxCFBDirSectors+1 sectors
+		// (it checked seen > bound at the top). Keep that bound so a match in the
+		// last sector is not lost (D22 review follow-up).
+		if seen > maxCFBDirSectors {
+			return
+		}
+
+		seen++
+
+		off := int64(dirSector+1) * int64(sectorSize)
+		if off < 0 || off+int64(sectorSize) > size {
+			return
+		}
+
+		buf := make([]byte, sectorSize)
+		if _, err := f.ReadAt(buf, off); err != nil {
+			return
+		}
+
+		for i := 0; i+CFBDirEntrySize <= len(buf); i += CFBDirEntrySize {
+			entry := buf[i : i+CFBDirEntrySize]
+
+			nameLen := binary.LittleEndian.Uint16(entry[CFBNameLenOff:])
+			if nameLen == 0 || nameLen > CFBNameBufBytes {
+				continue
+			}
+
+			if !visit(DecodeCFBName(entry[:nameLen])) {
+				return
+			}
+		}
+
+		next, ok := NextCFBSector(f, hdr, size, sectorSize, dirSector)
+		if !ok {
+			return
+		}
+
+		dirSector = next
+	}
 }

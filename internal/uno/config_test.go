@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 // TestM2ConfigAccess verifies the XMultiServiceFactory.createInstanceWithArguments
@@ -67,7 +67,7 @@ func TestProbeProductConfig(t *testing.T) {
 		t.Fatalf("create ConfigurationProvider: %v", err)
 	}
 
-	ref, ok := ret.(urp.Interface)
+	ref, ok := ret.(unotype.Interface)
 	if !ok {
 		t.Fatalf("provider returned %T", ret)
 	}
@@ -81,12 +81,12 @@ func TestProbeProductConfig(t *testing.T) {
 
 	for _, path := range []string{"/org.openoffice.Setup", "/org.openoffice.Setup/Office"} {
 		args := []any{
-			NamedValueOf("nodepath", urp.Any{Type: urp.TypeString, Value: path}),
+			NamedValueOf("nodepath", unotype.Any{Type: unotype.TypeString, Value: path}),
 		}
 
 		ret2 := call(t, ctx, msf, CreateInstanceWithArguments, "com.sun.star.configuration.ConfigurationAccess", args)
 
-		ref2, ok := ret2.(urp.Interface)
+		ref2, ok := ret2.(unotype.Interface)
 		if !ok {
 			t.Fatalf("ConfigurationAccess returned %T", ret2)
 		}
@@ -103,7 +103,7 @@ func TestProbeProductConfig(t *testing.T) {
 
 		for _, n := range names {
 			v := call(t, ctx, na, GetByName, n)
-			if a, ok := v.(urp.Any); ok {
+			if a, ok := v.(unotype.Any); ok {
 				t.Logf("  %s [%s] = %#v", n, a.Type.Name, a.Value)
 			}
 		}
@@ -113,9 +113,9 @@ func TestProbeProductConfig(t *testing.T) {
 func configString(t *testing.T, v any) (string, bool) {
 	t.Helper()
 
-	a, ok := v.(urp.Any)
+	a, ok := v.(unotype.Any)
 	if !ok {
-		t.Fatalf("config value is %T, want urp.Any", v)
+		t.Fatalf("config value is %T, want unotype.Any", v)
 	}
 
 	s, ok := a.Value.(string)

@@ -19,21 +19,27 @@ cmd/lo-convert/ ──→ loconvert（根包，公共 SDK）
                             │
                             ▼
                       internal/urp
+                            │
+                            ▼
+                      internal/unotype
 ```
 
 依赖方向严格单向（C3）：
 
-- `cmd → loconvert → internal/runtime → transport`；`loconvert → internal/engine → internal/worker → internal/uno → internal/urp`。
+- `cmd → loconvert → internal/runtime → transport`；`loconvert → internal/engine → internal/worker → internal/uno → internal/urp → internal/unotype`。
+- `internal/unotype` 是协议无关的 UNO 类型系统底层包（D20），仅依赖标准库；`internal/urp` 依赖 `internal/unotype`，不反向依赖 `internal/uno`。
 - `transport` 不导入任何 `internal/` 包；`internal/engine` 不导入 `internal/runtime`；`internal/worker` 不导入 `internal/engine`。
 - 根包**不直接导入** `internal/worker`（C2）：引擎通过 `engine.WithTransportDial` 接收公共 `transport.Transport` 并在内部完成 UNO 会话构建。根包可直接依赖 `internal/platform` 导出的哨兵/纯值（如 `ErrNotFound`），在使用处用 `errors.Is` 直接分类，不再为隐藏该依赖添加单表达式包装函数（`AGENTS.md` 开发原则 12，决策记录 §6.22）；公共 API 仍不得暴露内部类型。
-- 公共 API 不暴露 UNO 类型：`Capabilities` / `FilterView` / `RuntimeInfo` 都是根包自有视图（`type alias` 指向引擎的纯值结构），`uno.Object` / `urp.Any` 只出现在内部包。
+- 公共 API 不暴露 UNO 类型：`Capabilities` / `FilterView` / `RuntimeInfo` 都是根包自有视图（`type alias` 指向引擎的纯值结构），`uno.Object` / `unotype.Any` 只出现在内部包。
 
 | 包 | 拥有的职责 | 明确不做 |
 | --- | --- | --- |
-| `internal/urp` | 连接与握手、消息帧、类型注册表、编解码、回调队列、pending TTL | 不懂业务语义、不直接打日志 |
+| `internal/unotype` | UNO 类型词汇（TypeClass/Type/Any/Struct/Interface/Method）、类型注册表与有界解析（D20） | 不含线编码与业务逻辑 |
+| `internal/container` | 有界 CFB/ZIP 容器解析、`Classify` 文档分类、`ProbeEncrypted` 加密兜底探测，共用目录链/边界骨架（D21/D22） | 不含 UNO 语义、不做 Filter 决策 |
+| `internal/urp` | 连接与握手、消息帧、协议私有类型、编解码、回调队列、pending TTL | 不懂业务语义、不直接打日志 |
 | `internal/uno` | 会话与对象引用、接口/方法表、能力快照、Filter 解析、`file://` URL、桌面探针 | 不做任务调度、不写业务输出 |
 | `internal/worker` | 每 endpoint 一个 Worker、Acquire/Release、健康探针、失效隔离、重连 | 不组装转换请求 |
-| `internal/engine` | 任务生命周期、错误分类、批量/流式、并发准入、输出校验、staging、指标 | 不直接写 URP 字节流 |
+| `internal/engine` | 任务生命周期、错误分类、批量/流式、并发准入、输出校验、staging、指标、class hint→文档族映射（C7 缓存一致性，D22） | 不直接写 URP 字节流、不做底层容器字节解析 |
 | `internal/runtime/{standalone,remote}` | 进程管理 / 隧道编排，输出 Transport 与 Endpoints | 不做转换 |
 | `internal/platform` | 可执行文件发现、进程信号（仅 Standalone 使用） | 不含业务逻辑 |
 | `transport` | `DialContext` 输出 `net.Conn` | 不懂 UNO 语义 |
@@ -143,7 +149,8 @@ Config 校验（WithConfig 保留 WithLogger 注入）
 
 | 层 | 加固点 |
 | --- | --- |
-| `internal/urp` | 类型解析有界（深度 ≤8 / 名长 ≤4096 / 注册表 ≤4096）；sequence 预分配收紧；写缓存事务化；pending TTL 30s；写队列上限 1024；TCP dial 10s；`frame` 缓冲用 `sync.Pool` 复用，写入后归还 |
+| `internal/unotype` | 类型解析有界（深度 ≤8 / 名长 ≤4096 / 注册表 ≤4096） |
+| `internal/urp` | sequence 预分配收紧；写缓存事务化；pending TTL 30s；写队列上限 1024；TCP dial 10s；`frame` 缓冲用 `sync.Pool` 复用，写入后归还 |
 | `internal/uno` | 远程引用全部 `defer Release`；`NewCapabilities` 深拷贝；协议错误类型化标记 |
 | `internal/worker` | dial 由 `DialTimeout` 兜底；并发启动拨号；`Close` 用 `errors.Join`；能力刷新并发化；`WorkerStats()` 暴露逐 Worker 状态 |
 | `internal/engine` | staging ctx 感知 + `IOLeaks` 可观测；白名单在文件操作前再解析（TOCTOU）；读侧加载前 `sourceRef` + `verifySource`（`Lstat/Stat/SameFile` + 白名单再解析）复核符号链接/inode 替换，复核点紧贴 `LoadComponent`（残余窗口见 `decisions-and-open-questions.md` §6.19）；`LoadOptions` 拒绝重复敏感键；导出看门狗增长期紧盯/稳定期退避；zip 嗅探有界；`Overwrite=false` 双重检查；fsync 持久化；Metrics 增准入/Worker/导出耗时维度；成功日志 Debug、失败 Warn |
@@ -153,4 +160,4 @@ Config 校验（WithConfig 保留 WithLogger 注入）
 
 ## 9. 决策索引
 
-实现决策与实测记录见 `docs/decisions-and-open-questions.md` §5（M0）、§6（M2~M6）、§6.14~§6.25（架构复核 Phase 0/1/2/3 与后续审查修复，含 P3 遗留项修复 §6.24 与 C7 连接级服务名缓存 §6.25；SSH 复用评估结论见 `deployment.md` §1.1）；协议层细节见 [URP 协议与 UNO 类型](protocol.md)，性能与资源数据见 [AC-030 基准报告](reports/m4-bench-report.md)。
+实现决策与实测记录见 `docs/decisions-and-open-questions.md` D20（UNO 类型系统抽离为 `internal/unotype`）、§5（M0）、§6（M2~M6）、§6.14~§6.25（架构复核 Phase 0/1/2/3 与后续审查修复，含 P3 遗留项修复 §6.24 与 C7 连接级服务名缓存 §6.25；SSH 复用评估结论见 `deployment.md` §1.1）；协议层细节见 [URP 协议与 UNO 类型](protocol.md)，性能与资源数据见 [AC-030 基准报告](reports/m4-bench-report.md)。

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 // testWaitTimeout bounds waits for asynchronous test signals. These tests use
@@ -168,9 +170,9 @@ func TestHandshakeClientCommits(t *testing.T) {
 		t.Fatalf("commitChange argument = %#v, want one property", commit.Args[0])
 	}
 
-	prop, ok := props[0].(*Struct)
+	prop, ok := props[0].(*unotype.Struct)
 	if !ok {
-		t.Fatalf("property = %T, want *Struct", props[0])
+		t.Fatalf("property = %T, want *unotype.Struct", props[0])
 	}
 
 	if prop.Values[0] != CurrentContextProperty {
@@ -242,7 +244,7 @@ func TestHandshakePeerCommits(t *testing.T) {
 	p.request(t, &Request{
 		TID: ProtocolPropertiesTID, OID: ProtocolPropertiesOID, Iface: TypeXProtocolProps,
 		Method: MethodCommitChange,
-		Args:   []any{[]any{&Struct{Type: TypeProtocolProperty, Values: []any{CurrentContextProperty, Any{Type: TypeVoid}}}}},
+		Args:   []any{[]any{&unotype.Struct{Type: TypeProtocolProperty, Values: []any{CurrentContextProperty, unotype.Any{Type: unotype.TypeVoid}}}}},
 	})
 
 	commitReply := p.next(t)
@@ -311,8 +313,8 @@ func TestHandshakeLegacyPeer(t *testing.T) {
 	req := p.nextRequest(t)
 	p.reply(t, &Reply{
 		TID: req.TID, Method: MethodRequestChange, Exception: true,
-		Return: Any{Type: TypeRuntimeException, Value: &Struct{
-			Type: TypeRuntimeException, Values: []any{"unsupported", Interface{}},
+		Return: unotype.Any{Type: unotype.TypeRuntimeException, Value: &unotype.Struct{
+			Type: unotype.TypeRuntimeException, Values: []any{"unsupported", unotype.Interface{}},
 		}},
 	})
 
@@ -325,7 +327,7 @@ func TestHandshakeLegacyPeer(t *testing.T) {
 
 func TestCallRoundTrip(t *testing.T) {
 	c, p := negotiatedPair(t)
-	want := Any{Type: TypeXInterface, Value: Interface{OID: "remote-1", Type: TypeXInterface}}
+	want := unotype.Any{Type: unotype.TypeXInterface, Value: unotype.Interface{OID: "remote-1", Type: unotype.TypeXInterface}}
 
 	type result struct {
 		ret any
@@ -335,20 +337,20 @@ func TestCallRoundTrip(t *testing.T) {
 	ch := make(chan result, 1)
 
 	go func() {
-		ret, _, err := c.Call(context.Background(), "oid-1", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+		ret, _, err := c.Call(context.Background(), "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
 		ch <- result{ret, err}
 	}()
 
 	req := p.nextRequest(t)
-	if req.OID != "oid-1" || req.FunctionID != FuncQueryInterface {
+	if req.OID != "oid-1" || req.FunctionID != unotype.FuncQueryInterface {
 		t.Fatalf("request = %+v", req)
 	}
 
-	if req.Args[0] != TypeXInterface {
+	if req.Args[0] != unotype.TypeXInterface {
 		t.Fatalf("argument = %#v, want XInterface type", req.Args[0])
 	}
 
-	p.reply(t, &Reply{TID: req.TID, Method: MethodQueryInterface, Return: want})
+	p.reply(t, &Reply{TID: req.TID, Method: unotype.MethodQueryInterface, Return: want})
 
 	got := waitValue(t, ch, "Call")
 	if got.err != nil {
@@ -365,15 +367,15 @@ func TestCallRemoteException(t *testing.T) {
 	ch := make(chan error, 1)
 
 	go func() {
-		_, _, err := c.Call(context.Background(), "oid-1", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+		_, _, err := c.Call(context.Background(), "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
 		ch <- err
 	}()
 
 	req := p.nextRequest(t)
 	p.reply(t, &Reply{
-		TID: req.TID, Method: MethodQueryInterface, Exception: true,
-		Return: Any{Type: TypeRuntimeException, Value: &Struct{
-			Type: TypeRuntimeException, Values: []any{"no such object", Interface{}},
+		TID: req.TID, Method: unotype.MethodQueryInterface, Exception: true,
+		Return: unotype.Any{Type: unotype.TypeRuntimeException, Value: &unotype.Struct{
+			Type: unotype.TypeRuntimeException, Values: []any{"no such object", unotype.Interface{}},
 		}},
 	})
 
@@ -384,7 +386,7 @@ func TestCallRemoteException(t *testing.T) {
 		t.Fatalf("error = %v, want *RemoteError", err)
 	}
 
-	if re.Type != TypeRuntimeException || re.Message != "no such object" {
+	if re.Type != unotype.TypeRuntimeException || re.Message != "no such object" {
 		t.Fatalf("RemoteError = %+v", re)
 	}
 }
@@ -395,7 +397,7 @@ func TestCallContextCancel(t *testing.T) {
 	ch := make(chan error, 1)
 
 	go func() {
-		_, _, err := c.Call(ctx, "oid-1", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+		_, _, err := c.Call(ctx, "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
 		ch <- err
 	}()
 
@@ -410,7 +412,7 @@ func TestCallContextCancel(t *testing.T) {
 
 	// A late reply must still be decodable and then dropped, not kill the
 	// connection or be mistaken for a new call's answer.
-	p.reply(t, &Reply{TID: req.TID, Method: MethodQueryInterface, Return: Any{Type: TypeVoid}})
+	p.reply(t, &Reply{TID: req.TID, Method: unotype.MethodQueryInterface, Return: unotype.Any{Type: unotype.TypeVoid}})
 
 	c.mu.Lock()
 	waiters := len(c.waiters)
@@ -429,12 +431,12 @@ func TestCallContextCancel(t *testing.T) {
 	ch2 := make(chan error, 1)
 
 	go func() {
-		_, _, err := c.Call(context.Background(), "oid-2", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+		_, _, err := c.Call(context.Background(), "oid-2", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
 		ch2 <- err
 	}()
 
 	req2 := p.nextRequest(t)
-	p.reply(t, &Reply{TID: req2.TID, Method: MethodQueryInterface, Return: Any{Type: TypeVoid}})
+	p.reply(t, &Reply{TID: req2.TID, Method: unotype.MethodQueryInterface, Return: unotype.Any{Type: unotype.TypeVoid}})
 
 	if err := <-ch2; err != nil {
 		t.Fatalf("Call after a late reply: %v", err)
@@ -443,7 +445,7 @@ func TestCallContextCancel(t *testing.T) {
 
 func TestCallBeforeHandshake(t *testing.T) {
 	c, _ := pipePair(t)
-	if _, _, err := c.Call(context.Background(), "o", TypeXInterface, MethodQueryInterface, []any{TypeXInterface}); err == nil {
+	if _, _, err := c.Call(context.Background(), "o", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface}); err == nil {
 		t.Fatal("Call before handshake accepted, want error")
 	}
 }
@@ -459,7 +461,7 @@ func TestConcurrentCalls(t *testing.T) {
 
 	for range n {
 		wg.Go(func() {
-			_, _, err := c.Call(context.Background(), "oid-1", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+			_, _, err := c.Call(context.Background(), "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
 			errs <- err
 		})
 	}
@@ -467,8 +469,8 @@ func TestConcurrentCalls(t *testing.T) {
 	for i := range n {
 		req := p.nextRequest(t)
 		p.reply(t, &Reply{
-			TID: req.TID, Method: MethodQueryInterface,
-			Return: Any{Type: TypeLong, Value: int32(i)},
+			TID: req.TID, Method: unotype.MethodQueryInterface,
+			Return: unotype.Any{Type: unotype.TypeLong, Value: int32(i)},
 		})
 	}
 
@@ -484,12 +486,12 @@ func TestConcurrentCalls(t *testing.T) {
 
 func TestReleaseIsOneWay(t *testing.T) {
 	c, p := negotiatedPair(t)
-	if err := c.Release("oid-1", TypeXInterface); err != nil {
+	if err := c.Release("oid-1", unotype.TypeXInterface); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 
 	req := p.nextRequest(t)
-	if req.FunctionID != FuncRelease || req.OID != "oid-1" {
+	if req.FunctionID != unotype.FuncRelease || req.OID != "oid-1" {
 		t.Fatalf("release request = %+v", req)
 	}
 
@@ -503,7 +505,7 @@ func TestPeerCloseFailsPendingCall(t *testing.T) {
 	ch := make(chan error, 1)
 
 	go func() {
-		_, _, err := c.Call(context.Background(), "oid-1", TypeXInterface, MethodQueryInterface, []any{TypeXInterface})
+		_, _, err := c.Call(context.Background(), "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
 		ch <- err
 	}()
 
@@ -515,7 +517,7 @@ func TestPeerCloseFailsPendingCall(t *testing.T) {
 		t.Fatal("Call survived a peer disconnect")
 	}
 
-	if _, _, err := c.Call(context.Background(), "o", TypeXInterface, MethodQueryInterface, []any{TypeXInterface}); err == nil {
+	if _, _, err := c.Call(context.Background(), "o", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface}); err == nil {
 		t.Fatal("Call on a dead connection accepted, want error")
 	}
 }
@@ -530,7 +532,7 @@ func TestCloseIsIdempotent(t *testing.T) {
 		t.Fatalf("second Close: %v", err)
 	}
 
-	if _, _, err := c.Call(context.Background(), "o", TypeXInterface, MethodQueryInterface, []any{TypeXInterface}); !errors.Is(err, ErrClosed) {
+	if _, _, err := c.Call(context.Background(), "o", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface}); !errors.Is(err, ErrClosed) {
 		t.Fatalf("error = %v, want ErrClosed", err)
 	}
 }
@@ -657,6 +659,71 @@ func TestCloseStopsBackgroundSweeper(t *testing.T) {
 			t.Fatal("sweeper still running after Close")
 		}
 	})
+}
+
+func TestRemoteErrorString(t *testing.T) {
+	typ := &unotype.Type{Class: unotype.ClassException, Name: "com.sun.star.io.IOException"}
+
+	if got := (&RemoteError{Type: typ}).Error(); got != "urp: remote com.sun.star.io.IOException" {
+		t.Fatalf("Error() = %q", got)
+	}
+
+	if got := (&RemoteError{Type: typ, Message: "disk full"}).Error(); got != "urp: remote com.sun.star.io.IOException: disk full" {
+		t.Fatalf("Error() = %q", got)
+	}
+}
+
+func TestReplyFailedCounter(t *testing.T) {
+	client, server := net.Pipe()
+	defer func() { _ = server.Close() }()
+
+	c := NewConn(client, NewRegistry())
+	defer func() { _ = c.Close() }()
+
+	if got := c.ReplyFailed(); got != 0 {
+		t.Fatalf("ReplyFailed = %d, want 0", got)
+	}
+
+	c.replyFailed.Add(2)
+
+	if got := c.ReplyFailed(); got != 2 {
+		t.Fatalf("ReplyFailed = %d, want 2", got)
+	}
+}
+
+func TestDialConnHandshake(t *testing.T) {
+	client, server := net.Pipe()
+	p := newFakePeer(server)
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		req := p.nextRequest(t)
+		p.reply(t, &Reply{TID: req.TID, Method: MethodRequestChange, Return: int32(1)})
+
+		commit := p.nextRequest(t)
+		p.reply(t, &Reply{TID: commit.TID, Method: MethodCommitChange})
+	}()
+
+	c, err := DialConn(context.Background(), client, NewRegistry())
+	if err != nil {
+		t.Fatalf("DialConn: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+
+	<-done
+	p.setCurrentContext()
+}
+
+func TestDialConnHandshakeFailure(t *testing.T) {
+	client, server := net.Pipe()
+	_ = server.Close()
+
+	if _, err := DialConn(context.Background(), client, NewRegistry()); err == nil {
+		t.Fatal("DialConn accepted a closed connection")
+	}
 }
 
 func newFakePeer(nc net.Conn) *fakePeer {

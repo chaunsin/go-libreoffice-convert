@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 // BenchmarkServiceNamesCache quantifies the C7 connection-scoped service-name
@@ -94,6 +94,6 @@ func benchServiceNames(b *testing.B, name string, rtt time.Duration, hint string
 }
 
 func isServiceQueryCall(c fakeCall) bool {
-	return (c.method == urp.MethodQueryInterface && len(c.args) == 1 && c.args[0] == XServiceInfo) ||
+	return (c.method == unotype.MethodQueryInterface && len(c.args) == 1 && c.args[0] == XServiceInfo) ||
 		c.method == GetSupportedServiceNames
 }

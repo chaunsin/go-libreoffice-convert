@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chaunsin/go-libreoffice-convert/internal/container"
 	"github.com/chaunsin/go-libreoffice-convert/internal/interaction"
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
 )
@@ -26,7 +27,7 @@ func storeRealContainer(t *testing.T, ctx context.Context, s *uno.Session, dir, 
 	t.Helper()
 
 	doc, err := s.LoadComponent(ctx, "private:factory/swriter", []any{
-		uno.PropertyValueOf("Hidden", urpBool(true)),
+		uno.PropertyValueOf("Hidden", unoBool(true)),
 	})
 	if err != nil {
 		t.Fatalf("%s: create writer document: %v", name, err)
@@ -40,11 +41,11 @@ func storeRealContainer(t *testing.T, ctx context.Context, s *uno.Session, dir, 
 	}
 
 	props := []any{
-		uno.PropertyValueOf("FilterName", urpString(filter)),
-		uno.PropertyValueOf("Overwrite", urpBool(true)),
+		uno.PropertyValueOf("FilterName", unoString(filter)),
+		uno.PropertyValueOf("Overwrite", unoBool(true)),
 	}
 	if password != "" {
-		props = append(props, uno.PropertyValueOf("Password", urpString(password)))
+		props = append(props, uno.PropertyValueOf("Password", unoString(password)))
 	}
 
 	if err := storeToURL(ctx, doc, fileURL, props); err != nil {
@@ -108,7 +109,7 @@ func TestIntegrationProbeRealLOContainers(t *testing.T) {
 			}
 
 			start := time.Now()
-			got := interaction.ProbeEncrypted(path)
+			got := container.ProbeEncrypted(path)
 			elapsed := time.Since(start)
 
 			if got != tc.want {
@@ -139,7 +140,7 @@ func TestIntegrationCorruptLegacyDocIsIO(t *testing.T) {
 		t.Fatalf("truncate: %v", err)
 	}
 
-	if interaction.ProbeEncrypted(path) {
+	if container.ProbeEncrypted(path) {
 		t.Fatal("truncated legacy .doc must not be probed as encrypted")
 	}
 
@@ -180,7 +181,7 @@ func TestIntegrationEncryptedLegacyDocViaInteraction(t *testing.T) {
 	defer done()
 
 	path := storeRealContainer(t, ctx, s, dir, "enc-legacy.doc", "MS Word 97", "secret")
-	if interaction.ProbeEncrypted(path) {
+	if container.ProbeEncrypted(path) {
 		t.Fatal("encrypted legacy .doc is not expected to carry EncryptionInfo")
 	}
 

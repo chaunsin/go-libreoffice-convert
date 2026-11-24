@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 )
 
@@ -21,8 +22,8 @@ const initialObjectName = "StarOffice.ComponentContext"
 
 type fakeCall struct {
 	oid    string
-	iface  *urp.Type
-	method *urp.Method
+	iface  *unotype.Type
+	method *unotype.Method
 	args   []any
 }
 
@@ -40,7 +41,7 @@ type fakeTransport struct {
 	releaseErr error
 }
 
-func (f *fakeTransport) Call(_ context.Context, oid string, iface *urp.Type, m *urp.Method, args []any) (any, []any, error) {
+func (f *fakeTransport) Call(_ context.Context, oid string, iface *unotype.Type, m *unotype.Method, args []any) (any, []any, error) {
 	c := fakeCall{oid: oid, iface: iface, method: m, args: args}
 
 	f.mu.Lock()
@@ -50,7 +51,7 @@ func (f *fakeTransport) Call(_ context.Context, oid string, iface *urp.Type, m *
 	return f.handle(c)
 }
 
-func (f *fakeTransport) Release(oid string, iface *urp.Type) error {
+func (f *fakeTransport) Release(oid string, iface *unotype.Type) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -91,7 +92,7 @@ func TestSessionBootstrap(t *testing.T) {
 	}
 	// Bridge::getInstance queries the instance name itself for XInterface.
 	first := calls[0]
-	if first.oid != initialObjectName || first.iface != XInterface || first.method != urp.MethodQueryInterface {
+	if first.oid != initialObjectName || first.iface != XInterface || first.method != unotype.MethodQueryInterface {
 		t.Fatalf("first call = %+v", first)
 	}
 
@@ -100,7 +101,7 @@ func TestSessionBootstrap(t *testing.T) {
 	}
 
 	second := calls[1]
-	if second.oid != "ctx-1" || second.method != urp.MethodQueryInterface || second.args[0] != XComponentContext {
+	if second.oid != "ctx-1" || second.method != unotype.MethodQueryInterface || second.args[0] != XComponentContext {
 		t.Fatalf("second call = %+v", second)
 	}
 }
@@ -139,7 +140,7 @@ func TestSessionDesktopChain(t *testing.T) {
 		t.Fatalf("create args = %v", create.args)
 	}
 	// The context must be passed as the interface it was queried for.
-	ctxArg, ok := create.args[1].(urp.Interface)
+	ctxArg, ok := create.args[1].(unotype.Interface)
 	if !ok || ctxArg.OID != "ctx-1" || ctxArg.Type != XComponentContext {
 		t.Fatalf("context argument = %v", create.args[1])
 	}
@@ -221,7 +222,7 @@ func TestSessionCloseLogsReleaseFailure(t *testing.T) {
 func TestSessionBootstrapRejectsNullInitialObject(t *testing.T) {
 	f := newFakeTransport()
 	f.handle = func(fakeCall) (any, []any, error) {
-		return urp.Any{Type: urp.TypeVoid}, nil, nil
+		return unotype.Any{Type: unotype.TypeVoid}, nil, nil
 	}
 
 	_, err := newSession(context.Background(), f, initialObjectName, discardLogger())
@@ -272,7 +273,7 @@ func TestSessionContextNotAComponentContext(t *testing.T) {
 			return anyOf(XInterface, "ctx-1"), nil, nil
 		}
 
-		return urp.Any{Type: urp.TypeVoid}, nil, nil
+		return unotype.Any{Type: unotype.TypeVoid}, nil, nil
 	}
 
 	_, err := newSession(context.Background(), f, initialObjectName, discardLogger())
@@ -292,8 +293,8 @@ func TestQueryInterfaceUnsupportedDoesNotTrack(t *testing.T) {
 	defer func() { _ = s.Close() }()
 
 	f.handle = func(c fakeCall) (any, []any, error) {
-		if c.method == urp.MethodQueryInterface && c.oid == "ctx-1" {
-			return urp.Any{Type: urp.TypeVoid}, nil, nil
+		if c.method == unotype.MethodQueryInterface && c.oid == "ctx-1" {
+			return unotype.Any{Type: unotype.TypeVoid}, nil, nil
 		}
 
 		return bootstrapHandle(c)
@@ -320,7 +321,7 @@ func TestServiceManagerRejectsNullReference(t *testing.T) {
 
 	f.handle = func(c fakeCall) (any, []any, error) {
 		if c.method == GetServiceManager {
-			return urp.Interface{Type: XMultiComponentFactory}, nil, nil
+			return unotype.Interface{Type: XMultiComponentFactory}, nil, nil
 		}
 
 		return bootstrapHandle(c)
@@ -339,7 +340,7 @@ func TestDesktopRejectsNullComponent(t *testing.T) {
 
 	f.handle = func(c fakeCall) (any, []any, error) {
 		if c.method == CreateInstanceWithContext {
-			return urp.Interface{Type: XInterface}, nil, nil
+			return unotype.Interface{Type: XInterface}, nil, nil
 		}
 
 		return bootstrapHandle(c)
@@ -389,7 +390,7 @@ func TestObjectCallForwardsArguments(t *testing.T) {
 				return nil, nil, fmt.Errorf("args = %v", c.args)
 			}
 
-			return urp.Any{Type: urp.TypeString, Value: "ok"}, []any{int32(7)}, nil
+			return unotype.Any{Type: unotype.TypeString, Value: "ok"}, []any{int32(7)}, nil
 		}
 
 		return bootstrapHandle(c)
@@ -400,7 +401,7 @@ func TestObjectCallForwardsArguments(t *testing.T) {
 		t.Fatalf("Call: %v", err)
 	}
 
-	if a, ok := ret.(urp.Any); !ok || a.Value != "ok" {
+	if a, ok := ret.(unotype.Any); !ok || a.Value != "ok" {
 		t.Fatalf("return = %v", ret)
 	}
 
@@ -523,7 +524,7 @@ func TestLoadComponentRefsBounded(t *testing.T) {
 	f := newFakeTransport()
 	f.handle = func(c fakeCall) (any, []any, error) {
 		if c.method == LoadComponentFromURL {
-			return urp.Interface{OID: "doc-1", Type: XComponent}, nil, nil
+			return unotype.Interface{OID: "doc-1", Type: XComponent}, nil, nil
 		}
 
 		return bootstrapHandle(c)
@@ -598,8 +599,8 @@ func testSession(t *testing.T, f *fakeTransport) *Session {
 	return s
 }
 
-func anyOf(t *urp.Type, oid string) urp.Any {
-	return urp.Any{Type: t, Value: urp.Interface{OID: oid, Type: t}}
+func anyOf(t *unotype.Type, oid string) unotype.Any {
+	return unotype.Any{Type: t, Value: unotype.Interface{OID: oid, Type: t}}
 }
 
 // bootstrapHandle answers the FR-01 chain: resolve the instance name, query
@@ -607,19 +608,19 @@ func anyOf(t *urp.Type, oid string) urp.Any {
 // query XComponentLoader.
 func bootstrapHandle(c fakeCall) (any, []any, error) {
 	switch {
-	case c.method == urp.MethodQueryInterface && c.oid == initialObjectName:
+	case c.method == unotype.MethodQueryInterface && c.oid == initialObjectName:
 		return anyOf(XInterface, "ctx-1"), nil, nil
-	case c.method == urp.MethodQueryInterface:
-		ty, ok := c.args[0].(*urp.Type)
+	case c.method == unotype.MethodQueryInterface:
+		ty, ok := c.args[0].(*unotype.Type)
 		if !ok {
-			return nil, nil, fmt.Errorf("queryInterface argument is %T, want *urp.Type", c.args[0])
+			return nil, nil, fmt.Errorf("queryInterface argument is %T, want *unotype.Type", c.args[0])
 		}
 
 		return anyOf(ty, c.oid), nil, nil
 	case c.method == GetServiceManager:
-		return urp.Interface{OID: "sm-1", Type: XMultiComponentFactory}, nil, nil
+		return unotype.Interface{OID: "sm-1", Type: XMultiComponentFactory}, nil, nil
 	case c.method == CreateInstanceWithContext:
-		return urp.Interface{OID: "desktop-1", Type: XInterface}, nil, nil
+		return unotype.Interface{OID: "desktop-1", Type: XInterface}, nil, nil
 	}
 
 	return nil, nil, fmt.Errorf("unexpected call on %q: %s", c.oid, c.method.Name)

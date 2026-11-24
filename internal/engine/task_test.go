@@ -19,6 +19,7 @@ import (
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/interaction"
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 	"github.com/chaunsin/go-libreoffice-convert/internal/worker"
 )
@@ -143,8 +144,8 @@ func TestClassifyLoadFailure(t *testing.T) {
 		encryptedHandler = handlerWithEvidence(t, 1) // PASSWORD_ENTER
 		wrongHandler     = handlerWithEvidence(t, 2) // PASSWORD_REENTER
 		loadAborted      = uno.ErrLoadAborted
-		passwordRemote   = &urp.RemoteError{Type: &urp.Type{
-			Class: urp.ClassException,
+		passwordRemote   = &urp.RemoteError{Type: &unotype.Type{
+			Class: unotype.ClassException,
 			Name:  "com.sun.star.task.DocumentPasswordRequest",
 		}}
 		c = &Converter{}
@@ -251,24 +252,24 @@ type classifyCaller struct {
 	replies chan struct{}
 }
 
-func (c *classifyCaller) Call(_ context.Context, _ string, _ *urp.Type, m *urp.Method, _ []any) (any, []any, error) {
+func (c *classifyCaller) Call(_ context.Context, _ string, _ *unotype.Type, m *unotype.Method, _ []any) (any, []any, error) {
 	switch m {
 	case uno.GetRequest:
-		st := &urp.Struct{
+		st := &unotype.Struct{
 			Type:   uno.DocumentPasswordRequest2,
-			Values: []any{"msg", urp.Interface{}, int32(3), c.mode, "file:///x", false},
+			Values: []any{"msg", unotype.Interface{}, int32(3), c.mode, "file:///x", false},
 		}
-		return urp.Any{Type: uno.DocumentPasswordRequest2, Value: st}, nil, nil
+		return unotype.Any{Type: uno.DocumentPasswordRequest2, Value: st}, nil, nil
 	case uno.GetContinuations:
-		return []any{urp.Interface{OID: "c1", Type: uno.XInteractionAbort}}, nil, nil
-	case urp.MethodQueryInterface:
-		return urp.Any{Type: urp.TypeVoid, Value: nil}, nil, nil
+		return []any{unotype.Interface{OID: "c1", Type: uno.XInteractionAbort}}, nil, nil
+	case unotype.MethodQueryInterface:
+		return unotype.Any{Type: unotype.TypeVoid, Value: nil}, nil, nil
 	default:
 		return nil, nil, nil
 	}
 }
 
-func (c *classifyCaller) SendReplyAsync(_ string, _ *urp.Method, _ any, _ bool) error {
+func (c *classifyCaller) SendReplyAsync(_ string, _ *unotype.Method, _ any, _ bool) error {
 	select {
 	case c.replies <- struct{}{}:
 	default:
@@ -460,7 +461,7 @@ func writeZip(t *testing.T, entries map[string]string) string {
 func sampleNetError() error { return &net.OpError{Op: "write", Err: io.ErrClosedPipe} }
 
 func samplePasswordRemote() error {
-	return &urp.RemoteError{Type: &urp.Type{Class: urp.ClassException, Name: "com.sun.star.task.PasswordRequest"}}
+	return &urp.RemoteError{Type: &unotype.Type{Class: unotype.ClassException, Name: "com.sun.star.task.PasswordRequest"}}
 }
 
 func handlerWithEvidence(t *testing.T, mode int32) *interaction.Interaction {
@@ -473,7 +474,7 @@ func handlerWithEvidence(t *testing.T, mode int32) *interaction.Interaction {
 	call := &urp.IncomingCall{
 		TID: "classify", OID: "exported", Iface: uno.XInteractionHandler,
 		Method: uno.Handle, FunctionID: 3,
-		Args: []any{urp.Interface{OID: "req", Type: uno.XInteractionRequest}},
+		Args: []any{unotype.Interface{OID: "req", Type: uno.XInteractionRequest}},
 	}
 	if _, err := h.Handle(call); err != nil {
 		t.Fatalf("Handle: %v", err)

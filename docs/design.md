@@ -1675,12 +1675,8 @@ go-libreoffice-convert/
 │   │   └── release.go
 │   │
 │   ├── unotype/
+│   │   ├── typeclass.go
 │   │   ├── type.go
-│   │   ├── any.go
-│   │   ├── sequence.go
-│   │   ├── struct.go
-│   │   ├── enum.go
-│   │   ├── interface.go
 │   │   └── registry.go
 │   │
 │   ├── filter/
@@ -1730,6 +1726,7 @@ go-libreoffice-convert/
 - `internal/urp` 不依赖 Runtime。
 - SSH 相关实现全部位于 `transport`。
 - 不允许 SSH 依赖向 UNO、URP 和转换引擎传播。
+- `unotype/` 子树按已落地文件列出（D20，2026-11-23）；其余子树保留设计示意，文件名与实现存在出入。
 
 ---
 

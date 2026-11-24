@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 )
 
@@ -19,8 +20,8 @@ import (
 // *urp.Conn satisfies it; tests substitute a scripted caller. Keeping this
 // interface local avoids interaction importing concrete connection state.
 type Caller interface {
-	Call(ctx context.Context, oid string, iface *urp.Type, m *urp.Method, args []any) (any, []any, error)
-	SendReplyAsync(tid string, m *urp.Method, ret any, exception bool) error
+	Call(ctx context.Context, oid string, iface *unotype.Type, m *unotype.Method, args []any) (any, []any, error)
+	SendReplyAsync(tid string, m *unotype.Method, ret any, exception bool) error
 }
 
 // Interaction implements urp.ExportedObject for XInteractionHandler. One Interaction
@@ -119,7 +120,7 @@ func (i *Interaction) Dropped() uint64 { return i.dropped.Load() }
 // SupportsInterface implements urp.InterfaceExporter: the interaction only exposes
 // XInterface and XInteractionHandler. Answering void for anything else stops LO
 // from invoking methods this object cannot decode (SPEC §5.2 queryInterface).
-func (i *Interaction) SupportsInterface(iface *urp.Type) bool {
+func (i *Interaction) SupportsInterface(iface *unotype.Type) bool {
 	if iface == nil {
 		return true
 	}
@@ -217,20 +218,20 @@ func (i *Interaction) process(call *urp.IncomingCall) {
 	i.replyVoid(call)
 }
 
-// argInterface extracts an urp.Interface from a decoded call argument.
-func argInterface(call *urp.IncomingCall, i int) (urp.Interface, bool) {
+// argInterface extracts an unotype.Interface from a decoded call argument.
+func argInterface(call *urp.IncomingCall, i int) (unotype.Interface, bool) {
 	if i >= len(call.Args) {
-		return urp.Interface{}, false
+		return unotype.Interface{}, false
 	}
 
-	ref, ok := call.Args[i].(urp.Interface)
+	ref, ok := call.Args[i].(unotype.Interface)
 	return ref, ok && ref.OID != ""
 }
 
 // translate turns the remote XInteractionRequest into a structured Event. Any
 // decoding failure yields an event with just the interface type (degradation,
 // never panic — AC-033).
-func (i *Interaction) translate(ctx context.Context, ref urp.Interface) Event {
+func (i *Interaction) translate(ctx context.Context, ref unotype.Interface) Event {
 	ev := Event{}
 	if ref.Type != nil {
 		ev.Type = ref.Type.Name
@@ -249,17 +250,17 @@ func (i *Interaction) translate(ctx context.Context, ref urp.Interface) Event {
 }
 
 // applyRequestAny fills Type/Mode/Document from the getRequest() any value. The
-// any's value is a *urp.Struct whose members follow Type.MemberTypes() order:
+// any's value is a *unotype.Struct whose members follow Type.MemberTypes() order:
 // base Exception(Message, Context) first, then the derived request's members.
 func applyRequestAny(ev Event, ret any) Event {
-	anyVal, ok := ret.(urp.Any)
+	anyVal, ok := ret.(unotype.Any)
 	if !ok || anyVal.Type == nil {
 		return ev
 	}
 
 	ev.Type = anyVal.Type.Name
 
-	st, ok := anyVal.Value.(*urp.Struct)
+	st, ok := anyVal.Value.(*unotype.Struct)
 	if !ok || st.Type == nil {
 		return ev
 	}
@@ -291,8 +292,8 @@ var passwordModeNames = []string{"PASSWORD_CREATE", "PASSWORD_ENTER", "PASSWORD_
 
 // flattenFields returns own fields of a struct plus its bases, base first,
 // matching Type.MemberTypes() wire order.
-func flattenFields(t *urp.Type) []urp.Field {
-	var out []urp.Field
+func flattenFields(t *unotype.Type) []unotype.Field {
+	var out []unotype.Field
 	if t == nil {
 		return out
 	}
@@ -314,7 +315,7 @@ func continuationNames(v any) []string {
 
 	names := make([]string, 0, len(seq))
 	for _, item := range seq {
-		ref, ok := item.(urp.Interface)
+		ref, ok := item.(unotype.Interface)
 		if !ok || ref.Type == nil {
 			continue
 		}
@@ -328,7 +329,7 @@ func continuationNames(v any) []string {
 // reports every continuation as XInteractionContinuation, so we identify a
 // password continuation by querying for XInteractionPassword; otherwise the
 // first continuation is used as a generic Abort/Approve on the policy's behalf.
-func (i *Interaction) selectContinuation(ctx context.Context, req urp.Interface, resp Response) {
+func (i *Interaction) selectContinuation(ctx context.Context, req unotype.Interface, resp Response) {
 	conts, _, err := i.caller.Call(ctx, req.OID, req.Type, uno.GetContinuations, nil)
 	if err != nil {
 		return
@@ -341,7 +342,7 @@ func (i *Interaction) selectContinuation(ctx context.Context, req urp.Interface,
 
 	if resp.Choice == ChoicePassword {
 		for _, item := range seq {
-			ref, ok := item.(urp.Interface)
+			ref, ok := item.(unotype.Interface)
 			if !ok {
 				continue
 			}
@@ -351,7 +352,7 @@ func (i *Interaction) selectContinuation(ctx context.Context, req urp.Interface,
 				continue
 			}
 
-			if _, _, err := i.caller.Call(ctx, ref.OID, pwIface, setPasswordMethod, []any{resp.Password}); err == nil {
+			if _, _, err := i.caller.Call(ctx, ref.OID, pwIface, uno.SetPassword, []any{resp.Password}); err == nil {
 				_, _, _ = i.caller.Call(ctx, ref.OID, pwIface, uno.Select, nil)
 				return
 			}
@@ -361,7 +362,7 @@ func (i *Interaction) selectContinuation(ctx context.Context, req urp.Interface,
 	// A caller may ask for a specific continuation sub-interface. The wire
 	// types every continuation as XInteractionContinuation, so the concrete
 	// sub-interface must be confirmed with queryInterface before select().
-	var want *urp.Type
+	var want *unotype.Type
 
 	switch resp.Choice {
 	case ChoiceApprove:
@@ -376,7 +377,7 @@ func (i *Interaction) selectContinuation(ctx context.Context, req urp.Interface,
 
 	if want != nil {
 		for _, item := range seq {
-			ref, ok := item.(urp.Interface)
+			ref, ok := item.(unotype.Interface)
 			if !ok {
 				continue
 			}
@@ -395,7 +396,7 @@ func (i *Interaction) selectContinuation(ctx context.Context, req urp.Interface,
 	// Default: abort via the first continuation's select(). This matches the
 	// built-in default and ChoiceAbort; if a specific continuation was not
 	// offered, degrade to the first one rather than leave the request open.
-	if ref, ok := seq[0].(urp.Interface); ok {
+	if ref, ok := seq[0].(unotype.Interface); ok {
 		_, _, _ = i.caller.Call(ctx, ref.OID, ref.Type, uno.Select, nil)
 	}
 }
@@ -405,30 +406,21 @@ func (i *Interaction) selectContinuation(ctx context.Context, req urp.Interface,
 // exception: the call itself succeeds. Sending setPassword to an Abort
 // continuation makes binaryurp reject the unknown method and tear down the
 // bridge (measured on 26.8.3.1), so the returned value must be a real interface.
-func (i *Interaction) queryIface(ctx context.Context, ref urp.Interface, iface *urp.Type) (*urp.Type, bool) {
-	ret, _, err := i.caller.Call(ctx, ref.OID, ref.Type, urp.MethodQueryInterface, []any{iface})
+func (i *Interaction) queryIface(ctx context.Context, ref unotype.Interface, iface *unotype.Type) (*unotype.Type, bool) {
+	ret, _, err := i.caller.Call(ctx, ref.OID, ref.Type, unotype.MethodQueryInterface, []any{iface})
 	if err != nil {
 		return nil, false
 	}
 
-	anyVal, ok := ret.(urp.Any)
+	anyVal, ok := ret.(unotype.Any)
 	if !ok || anyVal.Value == nil {
 		return nil, false
 	}
 
-	if _, ok := anyVal.Value.(urp.Interface); !ok {
+	if _, ok := anyVal.Value.(unotype.Interface); !ok {
 		return nil, false
 	}
 	return iface, true
-}
-
-// setPasswordMethod is XInteractionPassword.setPassword(string), FunctionID 4
-// (XInteractionContinuation contributes select=3, so the first own member is 4).
-var setPasswordMethod = &urp.Method{
-	Name:       "setPassword",
-	FunctionID: 4,
-	In:         []*urp.Type{urp.TypeString},
-	Return:     urp.TypeVoid,
 }
 
 // callbackTimeout bounds each callback's reverse calls so a stalled LO cannot

@@ -13,6 +13,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/chaunsin/go-libreoffice-convert/internal/container"
 	"github.com/chaunsin/go-libreoffice-convert/internal/interaction"
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
@@ -222,8 +223,8 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	// document and drops any entry whose document family disagrees with the
 	// class hint so a wrong mapping cannot poison later tasks (C7).
 	//
-	// classifySource reopens srcPath by name, so re-verify the validation pin
-	// first: a swap after LoadComponent must not feed a wrong hint into the
+	// container.Classify reopens srcPath by name, so re-verify the validation
+	// pin first: a swap after LoadComponent must not feed a wrong hint into the
 	// connection-scoped service cache (B2 read-side TOCTOU).
 	if srcRef != nil {
 		if verr := c.verifySource(srcRef); verr != nil {
@@ -231,7 +232,7 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 		}
 	}
 
-	hint := string(classifySource(srcPath))
+	hint := string(container.Classify(srcPath))
 
 	// Any custom LoadOptions can change the document type LibreOffice loads
 	// from the same bytes (e.g. LoadOptions.FilterName forces a different
@@ -370,7 +371,7 @@ func (c *Converter) classifyLoadFailure(err error, srcPath string, handler *inte
 
 	// No evidence from the channel: fall back to the bounded container probe.
 	// This is the degradation path when the runtime cannot negotiate exports.
-	if interaction.ProbeEncrypted(srcPath) {
+	if container.ProbeEncrypted(srcPath) {
 		return chainedError{sentinel: errEncryptedEvidence, cause: err}
 	}
 	return err

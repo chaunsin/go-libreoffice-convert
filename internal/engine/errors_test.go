@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 	"github.com/chaunsin/go-libreoffice-convert/internal/worker"
 )
@@ -54,7 +55,7 @@ func TestClassifyFullTable(t *testing.T) {
 		{"errno path error", &os.PathError{Op: "open", Path: "/x", Err: syscall.EACCES}, CodeIO},
 		// A bare null load carries no encryption evidence: LibreOffice aborts
 		// password prompts and unrecognizable content the same way, so only
-		// probed container evidence upgrades the mapping (interaction.ProbeEncrypted).
+		// probed container evidence upgrades the mapping (container.ProbeEncrypted).
 		{"load aborted", uno.ErrLoadAborted, CodeIO},
 		{
 			"load aborted with evidence",
@@ -178,5 +179,5 @@ func TestErrorMessageShape(t *testing.T) {
 
 // remote builds a remote exception chain the way urp.Conn.deliver does.
 func remote(typeName string) error {
-	return &urp.RemoteError{Type: &urp.Type{Class: urp.ClassException, Name: typeName}, Message: "boom"}
+	return &urp.RemoteError{Type: &unotype.Type{Class: unotype.ClassException, Name: typeName}, Message: "boom"}
 }

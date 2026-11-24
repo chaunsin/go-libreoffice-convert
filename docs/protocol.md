@@ -14,8 +14,8 @@
 | 文件 | 职责 |
 | --- | --- |
 | `message.go` / `reader.go` / `writer.go` | 消息头、请求/回复帧、块读取与写入 |
-| `encode.go` / `decode.go` | 标量、`Any`、`Struct`、`Sequence`、接口引用、异常回复的编解码 |
-| `type.go` / `typeclass.go` | 类型描述、注册表、内置类型、序列类型构造 |
+| `encode.go` / `decode.go` | 标量、`Any`、`Struct`、`Sequence`、接口引用、异常回复的编解码；`encode.go` 含 `simpleClass` 线编码谓词（D20） |
+| `type.go` | 协议私有类型（握手 / CurrentContext）；UNO 类型词汇、注册表、内置类型、序列类型构造在 `internal/unotype`（D20） |
 | `cache.go` | 类型/对象缓存，避免重复解析 |
 | `conn.go` / `handshake.go` | 连接生命周期、握手、请求分发；`conn.go` 另含导出对象表、入站回调队列与延迟回复 |
 | `export.go` | `ExportedObject` / `IncomingCall` / 客户端命名空间 OID（M6 双向能力） |
@@ -28,14 +28,16 @@
 
 | 加固点 | 边界 | 位置 |
 | --- | --- | --- |
-| 类型注册表派生 | wire 名 Lookup：序列深度 ≤ **8**（`maxSequenceDepth`）、名长 ≤ **4096**（`maxTypeNameLen`）、注册表条目 ≤ **4096**（`maxRegistryEntries`）；`Register` 只接受可信本地类型、不设上限 | `type.go` |
+| 类型注册表派生 | wire 名 Lookup：序列深度 ≤ **8**（`maxSequenceDepth`）、名长 ≤ **4096**（`maxTypeNameLen`）、注册表条目 ≤ **4096**（`maxRegistryEntries`）；`Register` 只接受可信本地类型、不设上限 | `unotype/registry.go` |
 | sequence 预分配 | 声称长度 n 不直接 `cap=n` 预分配，按 `min(n, 1024)` 起步、随已校验元素增长 | `decode.go` |
 | 写侧缓存事务化 | 一条消息编码失败时缓存不留副作用（对端按位置解析缓存索引，半更新会错位） | `writer.go` |
 | pending 表 TTL | 超时调用保留 pending 表项供迟到回复解码，**30s TTL**（`pendingReplyTTL`）清扫；空闲连接也由后台 ticker 以 `pendingReplyTTL/2`（15s）周期回收过期项，表不会无限增长（B9） | `conn.go` |
 | 写队列上限 | 出站队列 ≤ **1024**（`maxQueueLen`），对端不读时返回 `ErrQueueFull` 而非无界堆积 | `conn.go` |
 | 拨号超时 | 初始 TCP dial 默认 **10s**（`dialTimeout`） | `conn.go` |
 
-## 3. 类型系统
+## 3. 类型系统（`internal/unotype`）
+
+UNO 类型词汇（TypeClass / Type / Any / Struct / Interface / Method / Registry）位于协议无关的底层包 `internal/unotype`（D20，2026-11-23 自 `internal/urp` 抽离，知识来源为 typelib 而非 binaryurp）；`urp` 仅保留协议私有类型与线编码。
 
 ```go
 type Type struct {
@@ -53,6 +55,7 @@ type Method struct { Name; FunctionID; In; Out; Return; OneWay; Exceptions }
 ```
 
 - `MemberTypes()` 递归展开基类成员，保证异常/结构体解码顺序正确。
+- Registry 链：`unotype.NewRegistry()`（内置+核心类型）→ `urp.NewRegistry()`（+协议类型，握手自足）→ `uno.NewRegistry()`（+业务类型）；`NewConn` / `Dial` / `DialConn` 接受 `*unotype.Registry`。Lookup 错误消息保留 `"urp: "` 前缀（presentation detail，调用方用 `errors.Is` 分类）。
 - **FunctionID 编号规则**（`cppu/source/typelib/typelib.cxx:297-359`）：按 `ppAllMembers` 顺序编号，基接口方法在前、自身方法按 IDL 声明顺序，且读写属性各占额外槽位；`XInterface` 贡献 `queryInterface=0`、`acquire=1`（保留）、`release=2`。所有方法 ID 均从官方 IDL 核验并在 `uno/interfaces_test.go` 锁定，再经真实 Runtime 验证。
 
 ## 4. 接口与方法表（`uno/interfaces.go`）
@@ -85,7 +88,7 @@ TypeDetection.getByName(Type) → Extensions 关联 → 规范化后并入 Filte
 - `uno/filter.go` 的 `NormalizeFormat` / `ResolveFilter` 是纯函数：显式 `FilterName` 优先，否则按规范化后的扩展名/内部 Type 精确匹配，多个候选时 `DEFAULT` 消歧，仍歧义则报 `ErrAmbiguousFilter` 并列出候选。
 - 能力快照不可变、访问器深拷贝；`Extensions` 等字段**只来自 TypeDetection 关联**，不虚构。
 
-## 6. 文件 URL（`uno/fileurl.go`）
+## 6. 文件 URL（`uno/url.go`）
 
 本地路径转 `file://` URL 时按官方 `unourl.cxx` 口径编码；实测中文、空格、`#` 路径均可正常加载/导出（M2 验收：`样 本#1.docx` → `中文 输出#1.pdf`）。目录白名单与符号链接穿越由 `internal/engine/limits.go` 在 URP 调用前拦截，不向 LO 传递任意用户 URL。
 
@@ -93,7 +96,7 @@ TypeDetection.getByName(Type) → Extensions 关联 → 规范化后并入 Filte
 
 | 事实 | 结论 |
 | --- | --- |
-| 无 `InteractionHandler` 的 headless 加载加密文档 / 损坏文件 | `loadComponentFromURL` 都返回**空引用**，不抛密码异常族；M6 起 `internal/engine/sniff.go` 只作兼容适配，判定交给 `interaction.ProbeEncrypted`（CFB 目录流名 / ODF manifest `encryption-data`），不再用 OLE2 8 字节 magic |
+| 无 `InteractionHandler` 的 headless 加载加密文档 / 损坏文件 | `loadComponentFromURL` 都返回**空引用**，不抛密码异常族；M6 起加密判定交给 `container.ProbeEncrypted`（`internal/container/probe.go`，CFB 目录流名 / ODF manifest `encryption-data`），不再用 OLE2 8 字节 magic；`interaction` 只提供交互证据 |
 | 导出对象与反向回调（M6，26.8.3.1 实测） | Go 可导出 `XInteractionHandler` 并把 OID 放进 `MediaDescriptor`；LO 在 load 期间以**同一 TID** 回调 `handle`(FID=3)。`queryInterface` 的「不支持」用 **void any（nil 值）** 表示而非异常，误判后向 Abort continuation 发 `setPassword`(FID=4) 会让 binaryurp 断开 bridge。细节见 [M6 报告](reports/m6-interaction-report.md) |
 | 垃圾字节/空 `.docx` | LO 文本回退会**成功导入**，不能作为失败素材；确定性失败素材 = 合法 zip 含非文档条目 |
 | `BuildID` / `Platform` | 无稳定远程 UNO 来源（references 裁剪树不含 officecfg/Setup.xcs），`RuntimeInfo.BuildID` 与 `RuntimeInfo.Platform` 恒空，不用本地 `version.ini` / 客户端 OS 冒充（PRD H8） |

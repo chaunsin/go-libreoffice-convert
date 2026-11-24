@@ -10,28 +10,28 @@ import (
 	"testing"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
-	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 func TestUnoAnyMapping(t *testing.T) {
 	cases := []struct {
 		in   any
-		want *urp.Type
+		want *unotype.Type
 		val  any
 	}{
-		{true, urp.TypeBoolean, true},
-		{"1-3", urp.TypeString, "1-3"},
-		{int8(-5), urp.TypeByte, int8(-5)},
-		{int16(7), urp.TypeShort, int16(7)},
-		{uint16(7), urp.TypeUnsignedShort, uint16(7)},
-		{int32(90), urp.TypeLong, int32(90)},
-		{uint32(90), urp.TypeUnsignedLong, uint32(90)},
-		{int(90), urp.TypeLong, int32(90)},
-		{uint(90), urp.TypeUnsignedLong, uint32(90)},
-		{int64(90), urp.TypeHyper, int64(90)},
-		{uint64(90), urp.TypeUnsignedHyper, uint64(90)},
-		{float32(1.5), urp.TypeFloat, float32(1.5)},
-		{float64(1.5), urp.TypeDouble, float64(1.5)},
+		{true, unotype.TypeBoolean, true},
+		{"1-3", unotype.TypeString, "1-3"},
+		{int8(-5), unotype.TypeByte, int8(-5)},
+		{int16(7), unotype.TypeShort, int16(7)},
+		{uint16(7), unotype.TypeUnsignedShort, uint16(7)},
+		{int32(90), unotype.TypeLong, int32(90)},
+		{uint32(90), unotype.TypeUnsignedLong, uint32(90)},
+		{int(90), unotype.TypeLong, int32(90)},
+		{uint(90), unotype.TypeUnsignedLong, uint32(90)},
+		{int64(90), unotype.TypeHyper, int64(90)},
+		{uint64(90), unotype.TypeUnsignedHyper, uint64(90)},
+		{float32(1.5), unotype.TypeFloat, float32(1.5)},
+		{float64(1.5), unotype.TypeDouble, float64(1.5)},
 	}
 	for _, c := range cases {
 		got, err := unoAny(c.in)
@@ -75,7 +75,7 @@ func TestFilterDataValueSortedAndTyped(t *testing.T) {
 		t.Fatalf("filterDataValue: %v", err)
 	}
 
-	if v.Type.Class != urp.ClassSequence || v.Type.Elem != uno.PropertyValue {
+	if v.Type.Class != unotype.ClassSequence || v.Type.Elem != uno.PropertyValue {
 		t.Fatalf("FilterData type = %v, want sequence<PropertyValue>", v.Type)
 	}
 
@@ -92,13 +92,13 @@ func TestFilterDataValueSortedAndTyped(t *testing.T) {
 		}
 	}
 
-	st, ok := items[2].(*urp.Struct)
+	st, ok := items[2].(*unotype.Struct)
 	if !ok {
-		t.Fatalf("item 2 is %T, want *urp.Struct", items[2])
+		t.Fatalf("item 2 is %T, want *unotype.Struct", items[2])
 	}
 
-	q, ok := st.Values[2].(urp.Any)
-	if !ok || q.Type != urp.TypeLong || q.Value != int32(90) {
+	q, ok := st.Values[2].(unotype.Any)
+	if !ok || q.Type != unotype.TypeLong || q.Value != int32(90) {
 		t.Errorf("Quality value = %#v, want long 90", st.Values[2])
 	}
 }

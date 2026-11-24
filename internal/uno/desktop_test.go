@@ -8,7 +8,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 func TestDesktopAccessAndComponentCount(t *testing.T) {
@@ -160,9 +160,9 @@ func desktopHandle(count int) func(fakeCall) (any, []any, error) {
 	return func(c fakeCall) (any, []any, error) {
 		switch c.method {
 		case GetComponents:
-			return urp.Interface{OID: "access-1", Type: XEnumerationAccess}, nil, nil
+			return unotype.Interface{OID: "access-1", Type: XEnumerationAccess}, nil, nil
 		case CreateEnumeration:
-			return urp.Interface{OID: "enum-1", Type: XEnumeration}, nil, nil
+			return unotype.Interface{OID: "enum-1", Type: XEnumeration}, nil, nil
 		case HasMoreElements:
 			more := remaining > 0
 			if more {
@@ -170,7 +170,7 @@ func desktopHandle(count int) func(fakeCall) (any, []any, error) {
 			}
 			return more, nil, nil
 		case NextElement:
-			return urp.Interface{OID: "component-1", Type: XComponent}, nil, nil
+			return unotype.Interface{OID: "component-1", Type: XComponent}, nil, nil
 		default:
 			return bootstrapHandle(c)
 		}

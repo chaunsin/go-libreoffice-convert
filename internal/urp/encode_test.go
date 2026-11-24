@@ -7,18 +7,20 @@ import (
 	"bytes"
 	"reflect"
 	"testing"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 var (
-	testPoint = &Type{
-		Class: ClassStruct,
+	testPoint = &unotype.Type{
+		Class: unotype.ClassStruct,
 		Name:  "test.Point",
-		Fields: []Field{
-			{Name: "X", Type: TypeLong},
-			{Name: "Label", Type: TypeString},
+		Fields: []unotype.Field{
+			{Name: "X", Type: unotype.TypeLong},
+			{Name: "Label", Type: unotype.TypeString},
 		},
 	}
-	testColor = &Type{Class: ClassEnum, Name: "test.Color", Values: []int32{0, 1, 2}}
+	testColor = &unotype.Type{Class: unotype.ClassEnum, Name: "test.Color", Values: []int32{0, 1, 2}}
 )
 
 // TestOfficialTypeVectors ports the two golden vectors from
@@ -38,7 +40,7 @@ func TestOfficialTypeVectors(t *testing.T) {
 		t.Fatalf("readType: %v", err)
 	}
 
-	if got.Name != "[]boolean" || got.Class != ClassSequence || got.Elem != TypeBoolean {
+	if got.Name != "[]boolean" || got.Class != unotype.ClassSequence || got.Elem != unotype.TypeBoolean {
 		t.Fatalf("type = %+v, want []boolean", got)
 	}
 
@@ -62,39 +64,39 @@ func TestOfficialTypeVectors(t *testing.T) {
 func TestValueRoundTrip(t *testing.T) {
 	cases := []struct {
 		name string
-		ty   *Type
+		ty   *unotype.Type
 		v    any
 	}{
-		{"void", TypeVoid, nil},
-		{"boolean true", TypeBoolean, true},
-		{"boolean false", TypeBoolean, false},
-		{"byte", TypeByte, int8(-128)},
-		{"short", TypeShort, int16(-32768)},
-		{"unsigned short", TypeUnsignedShort, uint16(65535)},
-		{"char", TypeChar, uint16(0x4E2D)},
-		{"long", TypeLong, int32(-2147483648)},
-		{"unsigned long", TypeUnsignedLong, uint32(4294967295)},
-		{"hyper", TypeHyper, int64(-9223372036854775808)},
-		{"unsigned hyper", TypeUnsignedHyper, uint64(18446744073709551615)},
-		{"float", TypeFloat, float32(1.5)},
-		{"double", TypeDouble, float64(-2.25)},
-		{"string", TypeString, "文档转换 PDF"},
-		{"empty string", TypeString, ""},
-		{"type", TypeType, TypeString},
+		{"void", unotype.TypeVoid, nil},
+		{"boolean true", unotype.TypeBoolean, true},
+		{"boolean false", unotype.TypeBoolean, false},
+		{"byte", unotype.TypeByte, int8(-128)},
+		{"short", unotype.TypeShort, int16(-32768)},
+		{"unsigned short", unotype.TypeUnsignedShort, uint16(65535)},
+		{"char", unotype.TypeChar, uint16(0x4E2D)},
+		{"long", unotype.TypeLong, int32(-2147483648)},
+		{"unsigned long", unotype.TypeUnsignedLong, uint32(4294967295)},
+		{"hyper", unotype.TypeHyper, int64(-9223372036854775808)},
+		{"unsigned hyper", unotype.TypeUnsignedHyper, uint64(18446744073709551615)},
+		{"float", unotype.TypeFloat, float32(1.5)},
+		{"double", unotype.TypeDouble, float64(-2.25)},
+		{"string", unotype.TypeString, "文档转换 PDF"},
+		{"empty string", unotype.TypeString, ""},
+		{"type", unotype.TypeType, unotype.TypeString},
 		{"enum", testColor, int32(2)},
-		{"any long", TypeAny, Any{Type: TypeLong, Value: int32(7)}},
-		{"any void", TypeAny, Any{Type: TypeVoid}},
-		{"sequence long", SequenceOf(TypeLong), []any{int32(1), int32(-2)}},
-		{"sequence empty", SequenceOf(TypeLong), []any{}},
-		{"sequence byte", SequenceOf(TypeByte), []byte{0, 1, 255}},
-		{"sequence string", SequenceOf(TypeString), []any{"a", "b"}},
-		{"nested sequence", SequenceOf(SequenceOf(TypeLong)), []any{[]any{int32(1)}}},
-		{"struct", testPoint, &Struct{Type: testPoint, Values: []any{int32(3), "x"}}},
-		{"interface", TypeXInterface, Interface{OID: "abc123", Type: TypeXInterface}},
-		{"null interface", TypeXInterface, Interface{Type: TypeXInterface}},
-		{"exception", TypeRuntimeException, &Struct{
-			Type:   TypeRuntimeException,
-			Values: []any{"boom", Interface{Type: TypeXInterface}},
+		{"any long", unotype.TypeAny, unotype.Any{Type: unotype.TypeLong, Value: int32(7)}},
+		{"any void", unotype.TypeAny, unotype.Any{Type: unotype.TypeVoid}},
+		{"sequence long", unotype.SequenceOf(unotype.TypeLong), []any{int32(1), int32(-2)}},
+		{"sequence empty", unotype.SequenceOf(unotype.TypeLong), []any{}},
+		{"sequence byte", unotype.SequenceOf(unotype.TypeByte), []byte{0, 1, 255}},
+		{"sequence string", unotype.SequenceOf(unotype.TypeString), []any{"a", "b"}},
+		{"nested sequence", unotype.SequenceOf(unotype.SequenceOf(unotype.TypeLong)), []any{[]any{int32(1)}}},
+		{"struct", testPoint, &unotype.Struct{Type: testPoint, Values: []any{int32(3), "x"}}},
+		{"interface", unotype.TypeXInterface, unotype.Interface{OID: "abc123", Type: unotype.TypeXInterface}},
+		{"null interface", unotype.TypeXInterface, unotype.Interface{Type: unotype.TypeXInterface}},
+		{"exception", unotype.TypeRuntimeException, &unotype.Struct{
+			Type:   unotype.TypeRuntimeException,
+			Values: []any{"boom", unotype.Interface{Type: unotype.TypeXInterface}},
 		}},
 	}
 	for _, tc := range cases {
@@ -108,9 +110,9 @@ func TestValueRoundTrip(t *testing.T) {
 }
 
 func TestStructInheritanceRoundTrip(t *testing.T) {
-	v := &Struct{
+	v := &unotype.Struct{
 		Type:   TypeInvalidProtocolChange,
-		Values: []any{"bad", Interface{Type: TypeXInterface}, &Struct{Type: TypeProtocolProperty, Values: []any{"X", Any{Type: TypeVoid}}}, int32(1)},
+		Values: []any{"bad", unotype.Interface{Type: unotype.TypeXInterface}, &unotype.Struct{Type: TypeProtocolProperty, Values: []any{"X", unotype.Any{Type: unotype.TypeVoid}}}, int32(1)},
 	}
 
 	got := roundTrip(t, TypeInvalidProtocolChange, v)
@@ -122,7 +124,7 @@ func TestStructInheritanceRoundTrip(t *testing.T) {
 func TestCompressedLengthBoundary(t *testing.T) {
 	for _, n := range []int{0, 1, 254, 255, 256, 70000} {
 		s := string(bytes.Repeat([]byte("a"), n))
-		buf := encodeValue(t, TypeString, s)
+		buf := encodeValue(t, unotype.TypeString, s)
 
 		want := 1 + n
 		if n >= 0xFF {
@@ -133,7 +135,7 @@ func TestCompressedLengthBoundary(t *testing.T) {
 			t.Fatalf("length %d encoded in %d bytes, want %d", n, len(buf), want)
 		}
 
-		if got := roundTrip(t, TypeString, s); got != s {
+		if got := roundTrip(t, unotype.TypeString, s); got != s {
 			t.Fatalf("length %d did not round trip", n)
 		}
 	}
@@ -142,7 +144,7 @@ func TestCompressedLengthBoundary(t *testing.T) {
 func TestWriteTypeCache(t *testing.T) {
 	e := newEncoder()
 
-	seq := SequenceOf(TypeBoolean)
+	seq := unotype.SequenceOf(unotype.TypeBoolean)
 	if err := e.writeType(seq); err != nil {
 		t.Fatal(err)
 	}
@@ -170,15 +172,15 @@ func TestWriteTypeCache(t *testing.T) {
 
 func TestSimpleTypeHasNoCacheFlag(t *testing.T) {
 	e := newEncoder()
-	if err := e.writeType(TypeLong); err != nil {
+	if err := e.writeType(unotype.TypeLong); err != nil {
 		t.Fatal(err)
 	}
 
-	if !bytes.Equal(e.buf, []byte{byte(ClassLong)}) {
-		t.Fatalf("writeType(long) = %v, want [%d]", e.buf, ClassLong)
+	if !bytes.Equal(e.buf, []byte{byte(unotype.ClassLong)}) {
+		t.Fatalf("writeType(long) = %v, want [%d]", e.buf, unotype.ClassLong)
 	}
 
-	d := newDecoder([]byte{byte(ClassLong) | 0x80, 0, 0}, NewRegistry(), &readerState{})
+	d := newDecoder([]byte{byte(unotype.ClassLong) | 0x80, 0, 0}, NewRegistry(), &readerState{})
 	if _, err := d.readType(); err == nil {
 		t.Fatal("cache flag on simple type accepted, want error")
 	}
@@ -218,7 +220,7 @@ func TestReaderCachesSpanBlocks(t *testing.T) {
 		t.Fatalf("cached type = %v, want %v", got, testPoint)
 	}
 
-	if want := []byte{byte(ClassStruct), byte(idx >> 8), byte(idx)}; !bytes.Equal(e.buf, want) {
+	if want := []byte{byte(unotype.ClassStruct), byte(idx >> 8), byte(idx)}; !bytes.Equal(e.buf, want) {
 		t.Fatalf("cached encoding = %v, want %v", e.buf, want)
 	}
 }
@@ -290,7 +292,7 @@ func TestNullOIDUsesIgnoreIndex(t *testing.T) {
 		t.Fatalf("null OID = %v, want %v", e.buf, want)
 	}
 
-	if got := roundTrip(t, TypeXInterface, Interface{Type: TypeXInterface}); got != (Interface{Type: TypeXInterface}) {
+	if got := roundTrip(t, unotype.TypeXInterface, unotype.Interface{Type: unotype.TypeXInterface}); got != (unotype.Interface{Type: unotype.TypeXInterface}) {
 		t.Fatalf("null interface = %#v", got)
 	}
 }
@@ -298,17 +300,17 @@ func TestNullOIDUsesIgnoreIndex(t *testing.T) {
 func TestMalformedInput(t *testing.T) {
 	cases := []struct {
 		name string
-		ty   *Type
+		ty   *unotype.Type
 		buf  []byte
 	}{
-		{"boolean out of range", TypeBoolean, []byte{2}},
-		{"any of any", TypeAny, []byte{byte(ClassAny)}},
-		{"truncated long", TypeLong, []byte{0, 0}},
-		{"truncated string", TypeString, []byte{5, 'a'}},
-		{"invalid utf8", TypeString, []byte{1, 0xFF}},
-		{"sequence longer than block", SequenceOf(TypeLong), []byte{10, 0, 0, 0, 1}},
+		{"boolean out of range", unotype.TypeBoolean, []byte{2}},
+		{"any of any", unotype.TypeAny, []byte{byte(unotype.ClassAny)}},
+		{"truncated long", unotype.TypeLong, []byte{0, 0}},
+		{"truncated string", unotype.TypeString, []byte{5, 'a'}},
+		{"invalid utf8", unotype.TypeString, []byte{1, 0xFF}},
+		{"sequence longer than block", unotype.SequenceOf(unotype.TypeLong), []byte{10, 0, 0, 0, 1}},
 		{"unknown enum value", testColor, []byte{0, 0, 0, 9}},
-		{"excess data", TypeLong, []byte{0, 0, 0, 1, 0}},
+		{"excess data", unotype.TypeLong, []byte{0, 0, 0, 1, 0}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -325,7 +327,7 @@ func TestMalformedInput(t *testing.T) {
 }
 
 func TestCacheIndexOutOfRange(t *testing.T) {
-	buf := []byte{byte(ClassStruct) | 0x80, 0x01, 0x00, 0}
+	buf := []byte{byte(unotype.ClassStruct) | 0x80, 0x01, 0x00, 0}
 
 	d := newDecoder(buf, NewRegistry(), &readerState{})
 	if _, err := d.readType(); err == nil {
@@ -336,7 +338,7 @@ func TestCacheIndexOutOfRange(t *testing.T) {
 func TestUnknownTypeName(t *testing.T) {
 	name := "test.NotRegistered"
 	buf := make([]byte, 0, 4+len(name))
-	buf = append(buf, byte(ClassStruct)|0x80, byte(cacheIgnore>>8), byte(cacheIgnore&0xFF), byte(len(name)))
+	buf = append(buf, byte(unotype.ClassStruct)|0x80, byte(cacheIgnore>>8), byte(cacheIgnore&0xFF), byte(len(name)))
 	buf = append(buf, name...)
 
 	d := newDecoder(buf, NewRegistry(), &readerState{})
@@ -365,7 +367,21 @@ func TestOIDRejectsNonASCII(t *testing.T) {
 	}
 }
 
-func testRegistry() *Registry {
+func TestSimpleClass(t *testing.T) {
+	for class := unotype.ClassVoid; class <= unotype.ClassAny; class++ {
+		if !simpleClass(class) {
+			t.Fatalf("TypeClass(%d) should be simple", class)
+		}
+	}
+
+	for _, class := range []unotype.TypeClass{unotype.ClassEnum, unotype.ClassStruct, unotype.ClassException, unotype.ClassSequence, unotype.ClassInterface, unotype.TypeClass(99)} {
+		if simpleClass(class) {
+			t.Fatalf("TypeClass(%d) should not be simple", class)
+		}
+	}
+}
+
+func testRegistry() *unotype.Registry {
 	r := NewRegistry()
 	r.Register(testPoint)
 	r.Register(testColor)
@@ -373,7 +389,7 @@ func testRegistry() *Registry {
 	return r
 }
 
-func encodeValue(t *testing.T, ty *Type, v any) []byte {
+func encodeValue(t *testing.T, ty *unotype.Type, v any) []byte {
 	t.Helper()
 
 	e := newEncoder()
@@ -384,7 +400,7 @@ func encodeValue(t *testing.T, ty *Type, v any) []byte {
 	return e.buf
 }
 
-func decodeValue(t *testing.T, buf []byte, ty *Type) any {
+func decodeValue(t *testing.T, buf []byte, ty *unotype.Type) any {
 	t.Helper()
 
 	d := newDecoder(buf, testRegistry(), &readerState{})
@@ -401,7 +417,7 @@ func decodeValue(t *testing.T, buf []byte, ty *Type) any {
 	return v
 }
 
-func roundTrip(t *testing.T, ty *Type, v any) any {
+func roundTrip(t *testing.T, ty *unotype.Type, v any) any {
 	t.Helper()
 
 	return decodeValue(t, encodeValue(t, ty, v), ty)

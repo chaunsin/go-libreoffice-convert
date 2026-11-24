@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sync/atomic"
 
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 )
 
@@ -22,7 +23,7 @@ var ErrUnsupportedInterface = errors.New("uno: interface not supported by remote
 type Object struct {
 	session *Session
 	oid     string
-	iface   *urp.Type
+	iface   *unotype.Type
 
 	released atomic.Bool
 }
@@ -31,10 +32,10 @@ type Object struct {
 func (o *Object) OID() string { return o.oid }
 
 // Interface returns the interface this reference was queried for.
-func (o *Object) Interface() *urp.Type { return o.iface }
+func (o *Object) Interface() *unotype.Type { return o.iface }
 
 // Call invokes a method on the object.
-func (o *Object) Call(ctx context.Context, m *urp.Method, args ...any) (any, []any, error) {
+func (o *Object) Call(ctx context.Context, m *unotype.Method, args ...any) (any, []any, error) {
 	ret, out, err := o.session.conn.Call(ctx, o.oid, o.iface, m, args)
 	if err != nil {
 		return nil, nil, urp.MarkProtocol(err)
@@ -44,8 +45,8 @@ func (o *Object) Call(ctx context.Context, m *urp.Method, args ...any) (any, []a
 
 // QueryInterface asks the object for another interface. A void any means the
 // object does not support it (XInterface.idl).
-func (o *Object) QueryInterface(ctx context.Context, iface *urp.Type) (*Object, error) {
-	ret, _, err := o.Call(ctx, urp.MethodQueryInterface, iface)
+func (o *Object) QueryInterface(ctx context.Context, iface *unotype.Type) (*Object, error) {
+	ret, _, err := o.Call(ctx, unotype.MethodQueryInterface, iface)
 	if err != nil {
 		return nil, err
 	}
@@ -106,29 +107,29 @@ func (o *Object) Release() error {
 	return o.session.conn.Release(o.oid, o.iface)
 }
 
-func (o *Object) asValue() urp.Interface {
-	return urp.Interface{OID: o.oid, Type: o.iface}
+func (o *Object) asValue() unotype.Interface {
+	return unotype.Interface{OID: o.oid, Type: o.iface}
 }
 
 // interfaceResult unwraps the any returned by queryInterface. A void any is a
 // null reference; any other type than the requested one is a protocol violation.
-func interfaceResult(ret any, want *urp.Type) (urp.Interface, error) {
-	a, ok := ret.(urp.Any)
+func interfaceResult(ret any, want *unotype.Type) (unotype.Interface, error) {
+	a, ok := ret.(unotype.Any)
 	if !ok {
-		return urp.Interface{}, fmt.Errorf("uno: queryInterface returned %T, want any", ret)
+		return unotype.Interface{}, fmt.Errorf("uno: queryInterface returned %T, want any", ret)
 	}
 
-	if a.Type == nil || a.Type.Class == urp.ClassVoid {
-		return urp.Interface{}, ErrUnsupportedInterface
+	if a.Type == nil || a.Type.Class == unotype.ClassVoid {
+		return unotype.Interface{}, ErrUnsupportedInterface
 	}
 
 	if a.Type.Name != want.Name {
-		return urp.Interface{}, fmt.Errorf("uno: queryInterface returned %s, want %s", a.Type.Name, want.Name)
+		return unotype.Interface{}, fmt.Errorf("uno: queryInterface returned %s, want %s", a.Type.Name, want.Name)
 	}
 
-	ref, ok := a.Value.(urp.Interface)
+	ref, ok := a.Value.(unotype.Interface)
 	if !ok || ref.OID == "" {
-		return urp.Interface{}, ErrUnsupportedInterface
+		return unotype.Interface{}, ErrUnsupportedInterface
 	}
 	return ref, nil
 }

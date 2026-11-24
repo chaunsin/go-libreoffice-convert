@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 const (
@@ -113,16 +113,16 @@ func TestM2LoadStoreClose(t *testing.T) {
 	}
 
 	props := []any{
-		PropertyValueOf("Hidden", urp.Any{Type: urp.TypeBoolean, Value: true}),
-		PropertyValueOf("ReadOnly", urp.Any{Type: urp.TypeBoolean, Value: true}),
+		PropertyValueOf("Hidden", unotype.Any{Type: unotype.TypeBoolean, Value: true}),
+		PropertyValueOf("ReadOnly", unotype.Any{Type: unotype.TypeBoolean, Value: true}),
 		// MacroExecMode.NEVER_EXECUTE and UpdateDocMode.NO_UPDATE are UNO short.
-		PropertyValueOf("MacroExecutionMode", urp.Any{Type: urp.TypeShort, Value: int16(0)}),
-		PropertyValueOf("UpdateDocMode", urp.Any{Type: urp.TypeShort, Value: int16(0)}),
+		PropertyValueOf("MacroExecutionMode", unotype.Any{Type: unotype.TypeShort, Value: int16(0)}),
+		PropertyValueOf("UpdateDocMode", unotype.Any{Type: unotype.TypeShort, Value: int16(0)}),
 	}
 
 	ret := call(t, ctx, desktop, LoadComponentFromURL, srcURL, "_blank", int32(0), props)
 
-	ref, ok := ret.(urp.Interface)
+	ref, ok := ret.(unotype.Interface)
 	if !ok || ref.OID == "" {
 		t.Fatalf("loadComponentFromURL returned %T, want an interface", ret)
 	}
@@ -152,8 +152,8 @@ func TestM2LoadStoreClose(t *testing.T) {
 	}
 
 	storeProps := []any{
-		PropertyValueOf("FilterName", urp.Any{Type: urp.TypeString, Value: writerPDFExport}),
-		PropertyValueOf("Overwrite", urp.Any{Type: urp.TypeBoolean, Value: true}),
+		PropertyValueOf("FilterName", unotype.Any{Type: unotype.TypeString, Value: writerPDFExport}),
+		PropertyValueOf("Overwrite", unotype.Any{Type: unotype.TypeBoolean, Value: true}),
 	}
 
 	call(t, ctx, storable, StoreToURL, dstURL, storeProps)
@@ -203,10 +203,10 @@ func TestM2ConvertOfficeDocumentsToPDF(t *testing.T) {
 	}
 
 	loadProps := []any{
-		PropertyValueOf("Hidden", urp.Any{Type: urp.TypeBoolean, Value: true}),
-		PropertyValueOf("ReadOnly", urp.Any{Type: urp.TypeBoolean, Value: true}),
-		PropertyValueOf("MacroExecutionMode", urp.Any{Type: urp.TypeShort, Value: int16(0)}),
-		PropertyValueOf("UpdateDocMode", urp.Any{Type: urp.TypeShort, Value: int16(0)}),
+		PropertyValueOf("Hidden", unotype.Any{Type: unotype.TypeBoolean, Value: true}),
+		PropertyValueOf("ReadOnly", unotype.Any{Type: unotype.TypeBoolean, Value: true}),
+		PropertyValueOf("MacroExecutionMode", unotype.Any{Type: unotype.TypeShort, Value: int16(0)}),
+		PropertyValueOf("UpdateDocMode", unotype.Any{Type: unotype.TypeShort, Value: int16(0)}),
 	}
 
 	fixtures := []struct {
@@ -262,7 +262,7 @@ func TestM2ConvertOfficeDocumentsToPDF(t *testing.T) {
 
 			ret := call(t, ctx, desktop, LoadComponentFromURL, srcURL, "_blank", int32(0), loadProps)
 
-			ref, ok := ret.(urp.Interface)
+			ref, ok := ret.(unotype.Interface)
 			if !ok || ref.OID == "" {
 				t.Fatalf("loadComponentFromURL returned %T, want an interface", ret)
 			}
@@ -312,8 +312,8 @@ func TestM2ConvertOfficeDocumentsToPDF(t *testing.T) {
 			}
 
 			storeProps := []any{
-				PropertyValueOf("FilterName", urp.Any{Type: urp.TypeString, Value: filter.Name}),
-				PropertyValueOf("Overwrite", urp.Any{Type: urp.TypeBoolean, Value: true}),
+				PropertyValueOf("FilterName", unotype.Any{Type: unotype.TypeString, Value: filter.Name}),
+				PropertyValueOf("Overwrite", unotype.Any{Type: unotype.TypeBoolean, Value: true}),
 			}
 
 			call(t, ctx, storable, StoreToURL, dstURL, storeProps)
@@ -371,7 +371,7 @@ func dialForTest(t *testing.T) *Session {
 	return s
 }
 
-func call(t *testing.T, ctx context.Context, o *Object, m *urp.Method, args ...any) any {
+func call(t *testing.T, ctx context.Context, o *Object, m *unotype.Method, args ...any) any {
 	t.Helper()
 
 	ret, _, err := o.Call(ctx, m, args...)
@@ -408,9 +408,9 @@ func stringSequence(t *testing.T, v any) []string {
 func propertyMap(t *testing.T, v any) map[string]any {
 	t.Helper()
 
-	a, ok := v.(urp.Any)
+	a, ok := v.(unotype.Any)
 	if !ok {
-		t.Fatalf("getByName returned %T, want urp.Any", v)
+		t.Fatalf("getByName returned %T, want unotype.Any", v)
 	}
 
 	seq, ok := a.Value.([]any)
@@ -421,9 +421,9 @@ func propertyMap(t *testing.T, v any) map[string]any {
 	m := make(map[string]any, len(seq))
 
 	for _, e := range seq {
-		st, ok := e.(*urp.Struct)
+		st, ok := e.(*unotype.Struct)
 		if !ok {
-			t.Fatalf("sequence element is %T, want *urp.Struct", e)
+			t.Fatalf("sequence element is %T, want *unotype.Struct", e)
 		}
 
 		name, ok := st.Values[0].(string)
@@ -431,9 +431,9 @@ func propertyMap(t *testing.T, v any) map[string]any {
 			t.Fatalf("PropertyValue.Name is %T, want string", st.Values[0])
 		}
 
-		val, ok := st.Values[2].(urp.Any)
+		val, ok := st.Values[2].(unotype.Any)
 		if !ok {
-			t.Fatalf("PropertyValue.Value is %T, want urp.Any", st.Values[2])
+			t.Fatalf("PropertyValue.Value is %T, want unotype.Any", st.Values[2])
 		}
 
 		m[name] = val.Value

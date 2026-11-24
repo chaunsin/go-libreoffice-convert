@@ -1,6 +1,22 @@
 // Copyright (c) 2026 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
+// Package urp implements the UNO Remote Protocol (URP) wire format and session
+// used to talk to a running LibreOffice instance. The UNO type system
+// vocabulary (type classes, types, values, registry) lives in internal/unotype.
+//
+// Every encoding rule in this package is derived from the official LibreOffice
+// source at references/libreoffice/core, commit
+// 34554daa75201720d66f503661ab6a6ea558eb73:
+//
+//	binaryurp/source/marshal.cxx      value and type encoding
+//	binaryurp/source/unmarshal.cxx    value and type decoding
+//	binaryurp/source/writer.cxx       request/reply headers, block framing
+//	binaryurp/source/reader.cxx       header parsing, message boundaries
+//	binaryurp/source/cache.hxx        type/OID/TID cache semantics
+//	binaryurp/source/bridge.cxx       protocol property negotiation
+//
+// The package contains no document conversion logic.
 package urp
 
 import (
@@ -14,6 +30,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 // ErrClosed reports that the connection is no longer usable.
@@ -122,7 +140,7 @@ func (c *Conn) ReplyFailed() uint64 { return c.replyFailed.Load() }
 // from call.Method. Safe to call concurrently. On a closed or failed connection
 // it returns the connection error (ErrClosed after Close) and counts one failed
 // reply (SPEC §5.4).
-func (c *Conn) SendReplyAsync(tid string, m *Method, ret any, exception bool) error {
+func (c *Conn) SendReplyAsync(tid string, m *unotype.Method, ret any, exception bool) error {
 	err := c.sendReplyWithRetry(&Reply{TID: tid, Method: m, Return: ret, Exception: exception})
 	if err != nil {
 		c.replyFailed.Add(1)
@@ -166,7 +184,7 @@ type incomingCallTask struct {
 }
 
 // NewConn starts serving an established connection. Call Handshake before Call.
-func NewConn(nc net.Conn, reg *Registry) *Conn { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
+func NewConn(nc net.Conn, reg *unotype.Registry) *Conn { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
 	return newConn(nc, reg, pendingSweepInterval)
 }
 
@@ -207,7 +225,7 @@ func (c *Conn) Unexport(oid string) {
 }
 
 // Dial connects to a LibreOffice acceptor and completes protocol negotiation.
-func Dial(ctx context.Context, addr string, reg *Registry) (*Conn, error) {
+func Dial(ctx context.Context, addr string, reg *unotype.Registry) (*Conn, error) {
 	d := net.Dialer{Timeout: dialTimeout}
 
 	nc, err := d.DialContext(ctx, "tcp", addr)
@@ -227,7 +245,7 @@ func Dial(ctx context.Context, addr string, reg *Registry) (*Conn, error) {
 // connection (design.md §5.1: the bridge only consumes a net.Conn). Ownership
 // of nc transfers to the returned Conn immediately; on failure nc is already
 // closed, so the caller must not close it again.
-func DialConn(ctx context.Context, nc net.Conn, reg *Registry) (*Conn, error) {
+func DialConn(ctx context.Context, nc net.Conn, reg *unotype.Registry) (*Conn, error) {
 	c := NewConn(nc, reg)
 	if err := c.Handshake(ctx); err != nil {
 		_ = c.Close()
@@ -238,7 +256,7 @@ func DialConn(ctx context.Context, nc net.Conn, reg *Registry) (*Conn, error) {
 
 // newConn is NewConn with an injectable expiry sweep interval for tests. The
 // interval must be positive; production always passes pendingSweepInterval.
-func newConn(nc net.Conn, reg *Registry, sweepInterval time.Duration) *Conn { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
+func newConn(nc net.Conn, reg *unotype.Registry, sweepInterval time.Duration) *Conn { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
 	c := &Conn{
 		nc:            nc,
 		w:             newWriter(),
@@ -294,7 +312,7 @@ func (c *Conn) Handshake(ctx context.Context) error {
 
 // Call invokes a remote method and waits for its reply. The returned values are
 // the method return value followed by its out arguments.
-func (c *Conn) Call(ctx context.Context, oid string, iface *Type, m *Method, args []any) (any, []any, error) {
+func (c *Conn) Call(ctx context.Context, oid string, iface *unotype.Type, m *unotype.Method, args []any) (any, []any, error) {
 	tid := rand.Text()
 	req := &Request{TID: tid, OID: oid, Iface: iface, Method: m, Args: args}
 	ch := make(chan *incomingReply, 1)
@@ -344,7 +362,7 @@ func (c *Conn) Call(ctx context.Context, oid string, iface *Type, m *Method, arg
 
 // Release drops one reference to a remote object. It is asynchronous: URP
 // release is oneway and has no reply.
-func (c *Conn) Release(oid string, iface *Type) error {
+func (c *Conn) Release(oid string, iface *unotype.Type) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -359,7 +377,7 @@ func (c *Conn) Release(oid string, iface *Type) error {
 		TID:    rand.Text(),
 		OID:    oid,
 		Iface:  iface,
-		Method: MethodRelease,
+		Method: unotype.MethodRelease,
 	})
 }
 
@@ -558,7 +576,7 @@ func (c *Conn) serve(req *incomingRequest) error {
 
 	obj, ok := c.exported[req.OID]
 	if !ok {
-		if req.FunctionID == FuncRelease {
+		if req.FunctionID == unotype.FuncRelease {
 			// reader.cxx:321-322 — release of an unknown object is silently
 			// ignored, matching the pre-M6 behavior.
 			return nil
@@ -566,20 +584,20 @@ func (c *Conn) serve(req *incomingRequest) error {
 		return fmt.Errorf("urp: no exported object for OID %q", req.OID)
 	}
 
-	// FuncRelease drops a peer reference; URP release is one-way with no reply
-	// and carries no arguments. Do not enqueue it as a business call.
-	if req.FunctionID == FuncRelease {
+	// Release (unotype.FuncRelease) drops a peer reference; URP release is one-way
+	// with no reply and carries no arguments. Do not enqueue it as a business call.
+	if req.FunctionID == unotype.FuncRelease {
 		return nil
 	}
 
-	// FuncQueryInterface is XInterface plumbing, not a business call. Answer
-	// inline: UNO requires an any carrying this object's reference typed as the
-	// requested interface. It is pure encoding under c.mu, never a strategy, so
-	// it cannot deadlock (SPEC §1.3 勘误: serve must implement queryInterface).
-	if req.FunctionID == FuncQueryInterface {
-		var want *Type
+	// queryInterface (unotype.FuncQueryInterface) is XInterface plumbing, not a
+	// business call. Answer inline: UNO requires an any carrying this object's
+	// reference typed as the requested interface. It is pure encoding under c.mu,
+	// never a strategy, so it cannot deadlock (SPEC §1.3 勘误: serve must implement queryInterface).
+	if req.FunctionID == unotype.FuncQueryInterface {
+		var want *unotype.Type
 		if len(req.Args) > 0 {
-			want, _ = req.Args[0].(*Type)
+			want, _ = req.Args[0].(*unotype.Type)
 		}
 
 		if want == nil {
@@ -590,11 +608,11 @@ func (c *Conn) serve(req *incomingRequest) error {
 		// for the rest. Claiming every interface would let LO invoke a method
 		// we cannot decode, which tears down the bridge (SPEC §5.2).
 		if ie, ok := obj.(InterfaceExporter); ok && !ie.SupportsInterface(want) {
-			return c.sendReply(&Reply{TID: req.TID, Method: MethodQueryInterface, Return: Any{Type: TypeVoid}})
+			return c.sendReply(&Reply{TID: req.TID, Method: unotype.MethodQueryInterface, Return: unotype.Any{Type: unotype.TypeVoid}})
 		}
 
-		ret := Any{Type: want, Value: Interface{OID: req.OID, Type: want}}
-		return c.sendReply(&Reply{TID: req.TID, Method: MethodQueryInterface, Return: ret})
+		ret := unotype.Any{Type: want, Value: unotype.Interface{OID: req.OID, Type: want}}
+		return c.sendReply(&Reply{TID: req.TID, Method: unotype.MethodQueryInterface, Return: ret})
 	}
 
 	call := &IncomingCall{
@@ -623,7 +641,7 @@ func (c *Conn) serve(req *incomingRequest) error {
 			// the real method fails for non-void returns, so nothing is queued
 			// and a MUSTREPLY peer hangs to the connection timeout.
 			voidMethod := *req.Method
-			voidMethod.Return = TypeVoid
+			voidMethod.Return = unotype.TypeVoid
 
 			voidMethod.Out = nil
 			if err := c.sendReply(&Reply{TID: req.TID, Method: &voidMethod}); err != nil {
@@ -770,13 +788,13 @@ func replyResult(r *incomingReply) (any, []any, error) {
 }
 
 func remoteException(v any) error {
-	a, ok := v.(Any)
+	a, ok := v.(unotype.Any)
 	if !ok {
 		return fmt.Errorf("urp: exception reply carries %T, want any", v)
 	}
 
 	e := &RemoteError{Type: a.Type}
-	if s, ok := a.Value.(*Struct); ok {
+	if s, ok := a.Value.(*unotype.Struct); ok {
 		e.Value = s
 		// com.sun.star.uno.Exception.Message is the first member of every
 		// exception, including derived ones.
@@ -789,9 +807,9 @@ func remoteException(v any) error {
 
 // RemoteError is a UNO exception raised by the peer.
 type RemoteError struct {
-	Type    *Type
+	Type    *unotype.Type
 	Message string
-	Value   *Struct
+	Value   *unotype.Struct
 }
 
 func (e *RemoteError) Error() string {

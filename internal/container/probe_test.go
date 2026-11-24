@@ -1,18 +1,24 @@
 // Copyright (c) 2026 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
-package interaction
+package container
+
+// Encryption-probe tests and W8 / SPEC §8.1 benchmarks (FR-26.4 memory
+// ceiling). Run the benchmarks with:
+//
+//	go test ./internal/container -run '^$' -bench BenchmarkProbeEncrypted -benchmem -count=3
+//
+// They need no running LibreOffice.
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/chaunsin/go-libreoffice-convert/internal/container"
 )
 
 // encryptedManifest is an ODF manifest declaring an encryption-data element.
@@ -21,13 +27,65 @@ const encryptedManifest = `<manifest:manifest xmlns:manifest="urn:oasis:names:tc
 	`<manifest:encryption-data manifest:checksum-type="SHA1" manifest:checksum="x"/>` +
 	`</manifest:file-entry></manifest:manifest>`
 
+func TestProbeEncryptedCFB(t *testing.T) {
+	if !ProbeEncrypted(makeCFB(t, "EncryptionInfo")) {
+		t.Fatal("EncryptionInfo CFB not detected")
+	}
+
+	if !ProbeEncrypted(makeCFB(t, "EncryptedPackage")) {
+		t.Fatal("EncryptedPackage CFB not detected")
+	}
+
+	if ProbeEncrypted(makeCFB(t, "WordDocument")) {
+		t.Fatal("plain legacy .doc CFB falsely detected as encrypted")
+	}
+}
+
+func TestProbeEncryptedODF(t *testing.T) {
+	var buf bytes.Buffer
+
+	zw := zip.NewWriter(&buf)
+	w, _ := zw.Create("META-INF/manifest.xml")
+	_, _ = w.Write([]byte(`<manifest:file-entry encryption-data="x"/>`))
+
+	_ = zw.Close()
+
+	path := filepath.Join(t.TempDir(), "enc.odt")
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if !ProbeEncrypted(path) {
+		t.Fatal("encrypted ODF not detected")
+	}
+}
+
+func TestProbeEncryptedPlainZip(t *testing.T) {
+	var buf bytes.Buffer
+
+	zw := zip.NewWriter(&buf)
+	w, _ := zw.Create("readme.txt")
+	_, _ = w.Write([]byte("hello"))
+
+	_ = zw.Close()
+
+	path := filepath.Join(t.TempDir(), "plain.docx")
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if ProbeEncrypted(path) {
+		t.Fatal("plain zip falsely detected as encrypted")
+	}
+}
+
 func TestProbeEncryptedContainerEvidence(t *testing.T) {
 	t.Run("bare ole magic is not evidence", func(t *testing.T) {
 		// M6c: the 8-byte CFB magic alone is no longer encryption evidence —
 		// a corrupt legacy .doc shares it. The probe needs EncryptionInfo or
 		// EncryptedPackage directory entries (see TestProbeEncryptedCFB).
 		path := filepath.Join(t.TempDir(), "legacy.doc")
-		if err := os.WriteFile(path, container.OleMagic[:], 0o600); err != nil {
+		if err := os.WriteFile(path, OleMagic[:], 0o600); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
 
@@ -75,7 +133,7 @@ func TestProbeEncryptedContainerEvidence(t *testing.T) {
 // manifest, so a hostile archive cannot OOM the probe.
 func TestProbeEncryptedZipEntryCap(t *testing.T) {
 	entries := map[string]string{"META-INF/manifest.xml": encryptedManifest}
-	for i := range container.ZipMaxEntries + 1 {
+	for i := range ZipMaxEntries + 1 {
 		entries[fmt.Sprintf("f%06d", i)] = "x"
 	}
 
@@ -84,79 +142,6 @@ func TestProbeEncryptedZipEntryCap(t *testing.T) {
 	if ProbeEncrypted(path) {
 		t.Fatal("over-cap zip was parsed instead of skipped")
 	}
-}
-
-func TestZipWithinLimit(t *testing.T) {
-	// eocdFile writes a bare 22-byte EOCD record with the given entry count and
-	// central-directory size, enough to exercise the guard without a full zip.
-	eocdFile := func(t *testing.T, entries uint16, cdSize uint32) (*os.File, int64) {
-		t.Helper()
-
-		rec := make([]byte, 22)
-		copy(rec, "PK\x05\x06")
-		binary.LittleEndian.PutUint16(rec[10:], entries)
-		binary.LittleEndian.PutUint32(rec[12:], cdSize)
-
-		path := filepath.Join(t.TempDir(), "eocd.zip")
-		if err := os.WriteFile(path, rec, 0o600); err != nil {
-			t.Fatalf("seed: %v", err)
-		}
-
-		f, err := os.Open(path) //nolint:gosec // path is a t.TempDir output of this test.
-		if err != nil {
-			t.Fatalf("open: %v", err)
-		}
-
-		t.Cleanup(func() { _ = f.Close() })
-
-		return f, int64(len(rec))
-	}
-
-	t.Run("within limits", func(t *testing.T) {
-		f, size := eocdFile(t, 100, 4096)
-		if !container.ZipWithinLimit(f, size) {
-			t.Fatal("small central directory rejected")
-		}
-	})
-
-	t.Run("too many entries", func(t *testing.T) {
-		f, size := eocdFile(t, container.ZipMaxEntries+1, 4096)
-		if container.ZipWithinLimit(f, size) {
-			t.Fatal("over-cap entry count accepted")
-		}
-	})
-
-	t.Run("central directory too large", func(t *testing.T) {
-		f, size := eocdFile(t, 100, container.ZipMaxCentralDirSize+1)
-		if container.ZipWithinLimit(f, size) {
-			t.Fatal("over-cap central directory size accepted")
-		}
-	})
-
-	t.Run("zip64 marker skipped", func(t *testing.T) {
-		f, size := eocdFile(t, 0xFFFF, 4096)
-		if container.ZipWithinLimit(f, size) {
-			t.Fatal("zip64 entry marker accepted")
-		}
-	})
-
-	t.Run("too short", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "short.zip")
-		if err := os.WriteFile(path, []byte("PK\x05\x06"), 0o600); err != nil {
-			t.Fatalf("seed: %v", err)
-		}
-
-		f, err := os.Open(path) //nolint:gosec // path is a t.TempDir output of this test.
-		if err != nil {
-			t.Fatalf("open: %v", err)
-		}
-
-		defer func() { _ = f.Close() }()
-
-		if container.ZipWithinLimit(f, 4) {
-			t.Fatal("truncated EOCD accepted")
-		}
-	})
 }
 
 func TestProbeEncryptedCorruptedAndEdgeCases(t *testing.T) {
@@ -255,59 +240,22 @@ func TestProbeEncryptedCorruptedAndEdgeCases(t *testing.T) {
 	})
 }
 
-func TestZipWithinLimitCorruptEOCD(t *testing.T) {
-	t.Run("eocd magic truncated at end of file", func(t *testing.T) {
-		// File has "PK\x05\x06" at the very end, so len(buf)-idx < 22
-		path := filepath.Join(t.TempDir(), "short_eocd.zip")
-
-		data := append([]byte("some random prefix padding"), []byte("PK\x05\x06")...)
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			t.Fatalf("write: %v", err)
-		}
-
-		f, err := os.Open(path)
-		if err != nil {
-			t.Fatalf("open: %v", err)
-		}
-
-		defer func() { _ = f.Close() }()
-
-		if container.ZipWithinLimit(f, int64(len(data))) {
-			t.Fatal("trailing EOCD magic with < 22 bytes accepted")
-		}
-	})
-
-	t.Run("read error on unseekable or closed file", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "closed.zip")
-		if err := os.WriteFile(path, make([]byte, 50), 0o600); err != nil {
-			t.Fatalf("write: %v", err)
-		}
-
-		f, err := os.Open(path)
-		if err != nil {
-			t.Fatalf("open: %v", err)
-		}
-
-		_ = f.Close() // Close before calling container.ZipWithinLimit to trigger ReadAt error
-
-		if container.ZipWithinLimit(f, 50) {
-			t.Fatal("closed file accepted by container.ZipWithinLimit")
-		}
-	})
-}
-
 func TestProbeEncryptedLargeManifest(t *testing.T) {
-	// Manifest is larger than 1MB limit but contains encryption-data in the first 1MB
-	largeContent := strings.Repeat("<!-- comment -->\n", 10000) + encryptedManifest
+	// A manifest whose declared size exceeds maxManifestBytes but whose
+	// decisive marker sits inside the first maxManifestBytes must still be
+	// detected. The padding uses literal newlines (1 byte) so the total
+	// genuinely exceeds 1 MiB — a comment with the two-character "\n"
+	// escape would only reach ~170 KiB and never exercise this path.
+	markerFirst := encryptedManifest + strings.Repeat("\n", (1<<20)+100)
 
 	path := writeZip(t, map[string]string{
-		"META-INF/manifest.xml": largeContent,
+		"META-INF/manifest.xml": markerFirst,
 	})
 	if !ProbeEncrypted(path) {
-		t.Fatal("large encrypted manifest not detected")
+		t.Fatal("large encrypted manifest with early marker not detected")
 	}
 
-	// Manifest has encryption-data pushed beyond the 1MB limit
+	// Manifest has encryption-data pushed beyond the 1MB limit.
 	tooFarPadding := strings.Repeat("A", (1<<20)+100)
 	tooFarContent := tooFarPadding + encryptedManifest
 
@@ -317,6 +265,83 @@ func TestProbeEncryptedLargeManifest(t *testing.T) {
 	if ProbeEncrypted(pathTooFar) {
 		t.Fatal("encryption data beyond 1MB was unexpectedly detected")
 	}
+}
+
+// BenchmarkProbeEncrypted reports the allocation ceiling of the degradation
+// probe. The CFB path allocates one fixed-size header buffer plus one sector
+// buffer per visited directory sector; the ODF path uses archive/zip's reader.
+func BenchmarkProbeEncrypted(b *testing.B) {
+	truncated := cfbFixture("EncryptionInfo")[:512] // header only: no directory
+	cases := []struct {
+		name string
+		data []byte
+		ext  string
+	}{
+		{"cfb_encryption_info", cfbFixture("EncryptionInfo"), ".doc"},
+		{"cfb_plain_legacy_doc", cfbFixture("WordDocument"), ".doc"},
+		{"cfb_truncated", truncated, ".doc"},
+		{"odf_encrypted", odfFixture(true), ".odt"},
+		{"odf_plain", odfFixture(false), ".odt"},
+	}
+
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			path := benchFixture(b, tc.data, tc.ext)
+			b.ReportAllocs()
+
+			for b.Loop() {
+				ProbeEncrypted(path)
+			}
+		})
+	}
+}
+
+func makeCFB(t *testing.T, dirName string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "encrypted.doc")
+	if err := os.WriteFile(path, cfbFixture(dirName), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// cfbFixture builds a minimal CFB: 512-byte header + one FAT sector + one
+// directory sector. It is shared by the unit tests and the W8 benchmarks.
+func cfbFixture(dirName string) []byte {
+	var b bytes.Buffer
+
+	hdr := make([]byte, CFBHeaderSize)
+	copy(hdr, OleMagic[:])
+	binary.LittleEndian.PutUint16(hdr[CFBSectorSizeOff:], 9) // sector shift = 512
+	binary.LittleEndian.PutUint32(hdr[CFBNumFATOff:], 1)     // one FAT sector
+	binary.LittleEndian.PutUint32(hdr[CFBDirSectorOff:], 1)  // dir starts at sector 1
+	binary.LittleEndian.PutUint32(hdr[CFBFirstFATOff:], 0)   // first FAT sector = 0
+	b.Write(hdr)
+
+	fat := make([]byte, CFBHeaderSize)
+	binary.LittleEndian.PutUint32(fat[1*4:], CFBEndOfChain) // sector 1 -> EOC
+	b.Write(fat)
+
+	dir := make([]byte, CFBHeaderSize)
+	name := utf16LE(dirName)
+	copy(dir, name)
+	binary.LittleEndian.PutUint16(dir[CFBNameLenOff:], uint16(len(name)))
+	b.Write(dir)
+	return b.Bytes()
+}
+
+func utf16LE(s string) []byte {
+	var out bytes.Buffer
+
+	for _, r := range s {
+		var b [2]byte
+		binary.LittleEndian.PutUint16(b[:], uint16(r))
+		out.Write(b[:])
+	}
+
+	out.Write([]byte{0, 0})
+	return out.Bytes()
 }
 
 // writeZip builds a zip file from name→content entries and returns its path.
@@ -351,5 +376,33 @@ func writeZip(t *testing.T, entries map[string]string) string {
 		t.Fatalf("close zip file: %v", err)
 	}
 
+	return path
+}
+
+func odfFixture(encrypted bool) []byte {
+	var buf bytes.Buffer
+
+	zw := zip.NewWriter(&buf)
+
+	w, _ := zw.Create("META-INF/manifest.xml")
+	if encrypted {
+		_, _ = w.Write([]byte(`<manifest:file-entry encryption-data="x"/>`))
+	} else {
+		_, _ = w.Write([]byte(`<manifest:file-entry manifest:full-path="/"/>`))
+	}
+
+	w2, _ := zw.Create("content.xml")
+	_, _ = w2.Write([]byte("<office:document/>"))
+	_ = zw.Close()
+	return buf.Bytes()
+}
+
+func benchFixture(b *testing.B, data []byte, ext string) string {
+	b.Helper()
+
+	path := filepath.Join(b.TempDir(), "fixture"+ext)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		b.Fatal(err)
+	}
 	return path
 }
