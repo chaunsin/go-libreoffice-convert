@@ -49,7 +49,7 @@ func cmdHealth(ctx context.Context, args []string, cfg func() []loconvert.Option
 		return failUsage("health accepts no arguments, got %q", fs.Args()[0])
 	}
 
-	c, err := loconvert.New(cfg()...)
+	c, err := newConverter(cfg()...)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: health: %v\n", err)
 		return exitUnhealth

@@ -127,23 +127,28 @@ func (i *Interaction) SupportsInterface(iface *unotype.Type) bool {
 	return iface.Name == uno.XInterface.Name || iface.Name == uno.XInteractionHandler.Name
 }
 
-// replyVoid writes a degraded (void) reply and surfaces write failures instead
-// of silently dropping a MUSTREPLY answer.
-func (i *Interaction) replyVoid(call *urp.IncomingCall) { //nolint:funcorder // grouped with the R1 reply helpers used throughout this file
-	if err := i.caller.SendReplyAsync(call.TID, call.Method, nil, false); err != nil {
-		i.logWarn(err)
-	}
+// Close stops the worker. Pending callbacks receive void replies from drain,
+// so a cancellation never leaves a peer waiting on a MUSTREPLY (SPEC §5.4).
+func (i *Interaction) Close() {
+	i.closeOnce.Do(func() { close(i.done) })
 }
 
-func (i *Interaction) logWarn(err error) { //nolint:funcorder // grouped with replyVoid; called from Handle/drain/process
-	if i.log != nil {
-		i.log.WarnContext(i.ctx, "interaction: deferred reply failed", "error", err)
+// Evidence returns the current three-state evidence and its source type.
+func (i *Interaction) Evidence() (Evidence, string) { return i.tracker.get() }
+
+// replyVoid writes a degraded (void) reply and surfaces write failures instead
+// of silently dropping a MUSTREPLY answer.
+func (i *Interaction) replyVoid(call *urp.IncomingCall) {
+	if err := i.caller.SendReplyAsync(call.TID, call.Method, nil, false); err != nil {
+		if i.log != nil {
+			i.log.WarnContext(i.ctx, "interaction: deferred reply failed", "error", err)
+		}
 	}
 }
 
 // drain processes queued callbacks one at a time. It is the only place that
 // issues reverse Call, keeping the urp dispatcher free (R1).
-func (i *Interaction) drain() { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
+func (i *Interaction) drain() {
 	for {
 		i.mu.Lock()
 		if len(i.queue) == 0 {
@@ -184,15 +189,6 @@ func (i *Interaction) drain() { //nolint:funcorder // M6 helpers are grouped by 
 		i.process(call)
 	}
 }
-
-// Close stops the worker. Pending callbacks receive void replies from drain,
-// so a cancellation never leaves a peer waiting on a MUSTREPLY (SPEC §5.4).
-func (i *Interaction) Close() {
-	i.closeOnce.Do(func() { close(i.done) })
-}
-
-// Evidence returns the current three-state evidence and its source type.
-func (i *Interaction) Evidence() (Evidence, string) { return i.tracker.get() }
 
 // process translates one handle() call, runs the policy and selects a
 // continuation. Every failure degrades to a void reply so LO never hangs.

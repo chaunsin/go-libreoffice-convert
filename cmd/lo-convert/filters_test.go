@@ -4,8 +4,10 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	loconvert "github.com/chaunsin/go-libreoffice-convert"
 )
@@ -52,5 +54,57 @@ func TestFilterFlags(t *testing.T) {
 				t.Errorf("filterFlags(%+v) = %q, want %q", c.view, got, c.want)
 			}
 		})
+	}
+}
+
+func TestCmdFiltersHelp(t *testing.T) {
+	if code := cmdFilters(t.Context(), []string{"--help"}, invalidConfig); code != exitOK {
+		t.Errorf("cmdFilters(--help) = %d, want %d", code, exitOK)
+	}
+}
+
+func TestCmdFiltersInvalidFlags(t *testing.T) {
+	if code := cmdFilters(t.Context(), []string{"--invalid-flag"}, invalidConfig); code != exitUsage {
+		t.Errorf("cmdFilters(--invalid-flag) = %d, want %d", code, exitUsage)
+	}
+}
+
+func TestCmdFiltersConfigFailure(t *testing.T) {
+	if code := cmdFilters(t.Context(), nil, invalidConfig); code != exitUsage {
+		t.Errorf("cmdFilters(invalidConfig) = %d, want %d", code, exitUsage)
+	}
+}
+
+func TestCmdFiltersSuccess(t *testing.T) {
+	caps := &loconvert.Capabilities{
+		ProductName: "LibreOffice",
+		Version:     "26.8.0.0",
+		Endpoint:    "127.0.0.1:2002",
+		ConnectedAt: time.Now(),
+		Filters: []loconvert.FilterView{
+			{
+				Name:            "writer_pdf_Export",
+				UIName:          "PDF",
+				DocumentService: "com.sun.star.text.TextDocument",
+				Type:            "writer_pdf_Export",
+				Export:          true,
+				Extensions:      []string{"pdf"},
+			},
+		},
+	}
+	withMockConverter(t, &fakeConverterClient{caps: caps})
+
+	code := cmdFilters(t.Context(), nil, invalidConfig)
+	if code != exitOK {
+		t.Errorf("cmdFilters success = %d, want %d", code, exitOK)
+	}
+}
+
+func TestCmdFiltersCapabilitiesError(t *testing.T) {
+	withMockConverter(t, &fakeConverterClient{capsErr: errors.New("cannot probe")})
+
+	code := cmdFilters(t.Context(), nil, invalidConfig)
+	if code != exitFailed {
+		t.Errorf("cmdFilters capsErr = %d, want %d", code, exitFailed)
 	}
 }

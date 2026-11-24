@@ -87,8 +87,8 @@ func newError(code ErrorCode, op, workerID string, cause error) *Error {
 // error system, preserving the cause chain and the failing Worker. Errors
 // that are not engine errors fall back to INTERNAL_ERROR under the caller's op.
 func mapConverterError(err error, op, workerID string) *Error {
-	var cerr *engine.Error
-	if !errors.As(err, &cerr) {
+	cerr, ok := errors.AsType[*engine.Error](err)
+	if !ok {
 		return newError(ErrInternal, op, workerID, err)
 	}
 

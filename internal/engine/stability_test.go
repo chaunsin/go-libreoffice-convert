@@ -93,12 +93,22 @@ func TestStabilityConversions(t *testing.T) {
 	// Goroutine baseline: the pool keeps 1 worker + health machinery; a
 	// growing count would mean connection or task leakage.
 	runtime.GC()
-	time.Sleep(200 * time.Millisecond)
 
-	after := runtime.NumGoroutine()
+	deadline := time.Now().Add(2 * time.Second)
 
-	if after > base+5 {
-		t.Fatalf("goroutines grew from %d to %d (leak suspected)", base, after)
+	var after int
+	for {
+		after = runtime.NumGoroutine()
+		if after <= base+5 {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("goroutines grew from %d to %d (leak suspected)", base, after)
+		}
+
+		time.Sleep(10 * time.Millisecond)
+		runtime.GC()
 	}
 
 	t.Logf("STABILITY goroutines base=%d after=%d", base, after)

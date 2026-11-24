@@ -393,12 +393,12 @@ func TestFileURLRoundTrips(t *testing.T) {
 }
 
 func TestFileURLResolvesRelative(t *testing.T) {
-	got, err := FileURL("testdata/../fileurl.go")
+	got, err := FileURL("testdata/../url.go")
 	if err != nil {
 		t.Fatalf("FileURL: %v", err)
 	}
 
-	want, err := filepath.Abs("fileurl.go")
+	want, err := filepath.Abs("url.go")
 	if err != nil {
 		t.Fatalf("filepath.Abs: %v", err)
 	}

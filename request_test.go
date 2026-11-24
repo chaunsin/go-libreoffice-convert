@@ -30,7 +30,7 @@ func TestToConverterRequest(t *testing.T) {
 		},
 	}
 
-	creq, err := toConverterRequest(req)
+	creq, err := req.toConverterRequest()
 	if err != nil {
 		t.Fatalf("toConverterRequest: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestToConverterRequest(t *testing.T) {
 
 func TestToConverterRequestFilterOnly(t *testing.T) {
 	req := &Request{InputPath: "in", OutputPath: "out", Options: map[string]any{"filter": "writer_pdf_Export"}}
-	if _, err := toConverterRequest(req); err != nil {
+	if _, err := req.toConverterRequest(); err != nil {
 		t.Fatalf("filter-only request rejected: %v", err)
 	}
 }
@@ -64,7 +64,7 @@ func TestToConverterRequestFilterOnly(t *testing.T) {
 // an explicit false through to the engine request.
 func TestToConverterRequestOverwriteDefault(t *testing.T) {
 	base := func(opts map[string]any) engine.Request {
-		creq, err := toConverterRequest(&Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf", Options: opts})
+		creq, err := (&Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf", Options: opts}).toConverterRequest()
 		if err != nil {
 			t.Fatalf("toConverterRequest: %v", err)
 		}
@@ -102,7 +102,7 @@ func TestToConverterRequestValidation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := toConverterRequest(tc.req)
+			_, err := tc.req.toConverterRequest()
 
 			var e *Error
 			if !errors.As(err, &e) || e.Code != ErrInvalidConfig {
@@ -125,7 +125,7 @@ func TestToConverterRequestStream(t *testing.T) {
 		Options:           map[string]any{"readOnly": true},
 	}
 
-	creq, err := toConverterRequest(req)
+	creq, err := req.toConverterRequest()
 	if err != nil {
 		t.Fatalf("toConverterRequest: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestToConverterRequestStream(t *testing.T) {
 func TestToConverterRequestMixed(t *testing.T) {
 	req := &Request{InputPath: "in.docx", DestinationWriter: io.Discard, OutputFormat: "pdf"}
 
-	creq, err := toConverterRequest(req)
+	creq, err := req.toConverterRequest()
 	if err != nil {
 		t.Fatalf("toConverterRequest: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestToConverterRequestTypedFields(t *testing.T) {
 			OutputFormat:       "pdf",
 		}
 
-		creq, err := toConverterRequest(req)
+		creq, err := req.toConverterRequest()
 		if err != nil {
 			t.Fatalf("toConverterRequest: %v", err)
 		}
@@ -205,7 +205,7 @@ func TestToConverterRequestTypedFields(t *testing.T) {
 			Overwrite:  &overwrite,
 		}
 
-		creq, err := toConverterRequest(req)
+		creq, err := req.toConverterRequest()
 		if err != nil {
 			t.Fatalf("toConverterRequest: %v", err)
 		}
@@ -226,7 +226,7 @@ func TestToConverterRequestTypedFields(t *testing.T) {
 			OutputFormat: "pdf",
 			Options:      map[string]any{"bogus": 1},
 		}
-		if _, err := toConverterRequest(req); err == nil {
+		if _, err := req.toConverterRequest(); err == nil {
 			t.Fatal("unknown option was accepted")
 		}
 	})
@@ -240,7 +240,7 @@ func TestToConverterRequestCarriesOptions(t *testing.T) {
 		Options:     map[string]any{"password": "secret"},
 	}
 
-	creq, err := toConverterRequest(req)
+	creq, err := req.toConverterRequest()
 	if err != nil {
 		t.Fatalf("toConverterRequest: %v", err)
 	}

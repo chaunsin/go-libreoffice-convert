@@ -302,10 +302,67 @@ func TestCliConfigAndDefaultCtx(t *testing.T) {
 	}
 }
 
+func TestRunCommandDispatch(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want int
+	}{
+		{"empty args shows usage", []string{}, exitUsage},
+		{"unknown command shows usage", []string{"unknown-command"}, exitUsage},
+		{"help command", []string{"help"}, exitOK},
+		{"help convert", []string{"help", "convert"}, exitOK},
+		{"filters help", []string{"filters", "--help"}, exitOK},
+		{"health help", []string{"health", "--help"}, exitOK},
+		{"version help", []string{"version", "--help"}, exitOK},
+		{"convert help", []string{"convert", "--help"}, exitOK},
+		{"batch help", []string{"batch", "--help"}, exitOK},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := run(tc.args); got != tc.want {
+				t.Fatalf("run(%v) = %d, want %d", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
 // invalidConfig is a config function that fails in loconvert.New before any
 // runtime is started, letting the command error paths run without LibreOffice.
 func invalidConfig() []loconvert.Option {
 	return []loconvert.Option{loconvert.WithConfig(loconvert.Config{Mode: loconvert.Mode(99)})}
+}
+
+type fakeConverterClient struct {
+	caps       *loconvert.Capabilities
+	capsErr    error
+	runtime    *loconvert.RuntimeInfo
+	runtimeErr error
+	closeErr   error
+}
+
+func (f *fakeConverterClient) Capabilities(context.Context) (*loconvert.Capabilities, error) {
+	return f.caps, f.capsErr
+}
+
+func (f *fakeConverterClient) Runtime(context.Context) (*loconvert.RuntimeInfo, error) {
+	return f.runtime, f.runtimeErr
+}
+
+func (f *fakeConverterClient) Close() error {
+	return f.closeErr
+}
+
+func withMockConverter(t *testing.T, client cmdConverter) {
+	t.Helper()
+
+	orig := newConverter
+	newConverter = func(opts ...loconvert.Option) (cmdConverter, error) {
+		return client, nil
+	}
+
+	t.Cleanup(func() { newConverter = orig })
 }
 
 func captureStderr(t *testing.T, fn func()) string {

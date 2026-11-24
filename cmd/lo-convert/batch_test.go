@@ -559,3 +559,38 @@ func TestBatchHomePathSupported(t *testing.T) {
 		t.Fatalf("resolvePasswords() = %v, want [pw1 pw2]", pws)
 	}
 }
+
+func TestCmdBatchValidations(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+
+	src := filepath.Join(dir, "input.docx")
+	if err := os.WriteFile(src, []byte("data"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		args []string
+		want int
+	}{
+		{"help flag", []string{"--help"}, exitOK},
+		{"invalid flag", []string{"--invalid-flag"}, exitUsage},
+		{"no files", []string{"--format", "pdf"}, exitUsage},
+		{"missing format and filter", []string{src}, exitUsage},
+		{"batch-size <= 0", []string{"--format", "pdf", "--batch-size", "0", src}, exitUsage},
+		{"timeout <= 0", []string{"--format", "pdf", "--timeout", "-1s", src}, exitUsage},
+		{"poll-interval <= 0", []string{"--format", "pdf", "--poll-interval", "-1s", src}, exitUsage},
+		{"missing password file", []string{"--format", "pdf", "--password-file", filepath.Join(dir, "no-pw"), src}, exitUsage},
+		{"bad passwords flag", []string{"--format", "pdf", "--passwords", "bad-format", src}, exitUsage},
+		{"invalid interaction policy", []string{"--format", "pdf", "--interaction-policy", "invalid", src}, exitUsage},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := cmdBatch(ctx, tc.args, invalidConfig); got != tc.want {
+				t.Fatalf("cmdBatch(%v) = %d, want %d", tc.args, got, tc.want)
+			}
+		})
+	}
+}

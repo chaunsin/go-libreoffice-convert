@@ -431,6 +431,42 @@ func TestConvertRejectsInvalidPolicyBeforeStartup(t *testing.T) {
 	}
 }
 
+func TestCmdConvertValidations(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+
+	src := filepath.Join(dir, "input.docx")
+	if err := os.WriteFile(src, []byte("data"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	dst := filepath.Join(dir, "output.pdf")
+
+	cases := []struct {
+		name string
+		args []string
+		want int
+	}{
+		{"help flag", []string{"--help"}, exitOK},
+		{"invalid flag", []string{"--invalid-flag"}, exitUsage},
+		{"missing args", []string{"--format", "pdf", src}, exitUsage},
+		{"too many args", []string{"--format", "pdf", src, dst, "extra"}, exitUsage},
+		{"same source and dest", []string{"--format", "pdf", src, src}, exitUsage},
+		{"missing format and filter", []string{src, dst}, exitUsage},
+		{"negative timeout", []string{"--format", "pdf", "--timeout", "-1s", src, dst}, exitUsage},
+		{"missing input file", []string{"--format", "pdf", filepath.Join(dir, "nonexistent.docx"), dst}, exitUsage},
+		{"missing password file", []string{"--format", "pdf", "--password-file", filepath.Join(dir, "no-pw"), src, dst}, exitUsage},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := cmdConvert(ctx, tc.args, invalidConfig); got != tc.want {
+				t.Fatalf("cmdConvert(%v) = %d, want %d", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
 // writePasswordFile creates a password file with exactly the requested mode;
 // umask can otherwise narrow the bits passed to os.WriteFile. Shared by the
 // convert-side and batch-side permission tests in this package.

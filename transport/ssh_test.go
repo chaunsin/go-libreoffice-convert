@@ -437,6 +437,9 @@ func TestSSHHandshakeContextCancel(t *testing.T) {
 	}
 	defer func() { _ = ln.Close() }()
 
+	done := make(chan struct{})
+	defer close(done)
+
 	go func() {
 		conn, acceptErr := ln.Accept()
 		if acceptErr != nil {
@@ -444,8 +447,11 @@ func TestSSHHandshakeContextCancel(t *testing.T) {
 		}
 		defer func() { _ = conn.Close() }()
 
-		// Hold connection open without sending SSH protocol greeting
-		time.Sleep(500 * time.Millisecond)
+		// Hold connection open without sending SSH protocol greeting until test finishes
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+		}
 	}()
 
 	keyPath, _ := genKeyFile(t)

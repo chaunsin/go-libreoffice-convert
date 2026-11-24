@@ -153,7 +153,7 @@ type Result struct {
 
 // toConverterRequest validates the public request and maps it onto the engine
 // request. Validation failures are INVALID_CONFIG (design.md §13).
-func toConverterRequest(req *Request) (engine.Request, error) {
+func (req *Request) toConverterRequest() (engine.Request, error) {
 	if req == nil {
 		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("nil request"))
 	}

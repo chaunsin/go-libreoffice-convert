@@ -51,7 +51,7 @@ func cmdFilters(ctx context.Context, args []string, cfg func() []loconvert.Optio
 		return failUsage("filters accepts no arguments, got %q", fs.Args()[0])
 	}
 
-	c, err := loconvert.New(cfg()...)
+	c, err := newConverter(cfg()...)
 	if err != nil {
 		return failUsage("configuration error: %v", err)
 	}

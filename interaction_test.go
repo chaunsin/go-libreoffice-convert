@@ -22,7 +22,7 @@ func TestInteractionHandlerOption(t *testing.T) {
 		Options:      map[string]any{"interactionHandler": h},
 	}
 
-	er, err := toConverterRequest(req)
+	er, err := req.toConverterRequest()
 	if err != nil {
 		t.Fatalf("toConverterRequest: %v", err)
 	}
@@ -33,7 +33,7 @@ func TestInteractionHandlerOption(t *testing.T) {
 
 	// Wrong type is rejected.
 	req.Options["interactionHandler"] = "not a handler"
-	if _, err := toConverterRequest(req); err == nil {
+	if _, err := req.toConverterRequest(); err == nil {
 		t.Fatal("non-InteractionHandler option value accepted")
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -50,6 +51,14 @@ type Runtime struct {
 	mu      sync.Mutex    // guards closing and each worker's proc/restarts
 	closing bool
 	wg      sync.WaitGroup // tracks supervision goroutines
+}
+
+// workerDirs holds the per-worker private directories (design.md §6.3): an
+// independent profile, temp space and log directory.
+type workerDirs struct {
+	profile string
+	tmp     string
+	logs    string
 }
 
 type worker struct {
@@ -231,4 +240,54 @@ func secureBaseDir(base string) error {
 	}
 
 	return os.Chmod(base, 0o700) //nolint:gosec // G302: directories need the execute bit; 0700 is the private-dir contract (design.md §6.3).
+}
+
+func makeWorkerDirs(sessionDir, id string) (workerDirs, error) {
+	base := filepath.Join(sessionDir, id)
+
+	d := workerDirs{
+		profile: filepath.Join(base, "profile"),
+		tmp:     filepath.Join(base, "tmp"),
+		logs:    filepath.Join(base, "logs"),
+	}
+	for _, p := range []string{d.profile, d.tmp, d.logs} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			return workerDirs{}, fmt.Errorf("standalone: create %s: %w", p, err)
+		}
+	}
+	return d, nil
+}
+
+// allocPort reserves a free loopback port by briefly listening on 127.0.0.1:0
+// and reading the kernel-assigned port. The listener must be closed before
+// soffice can bind, leaving a TOCTOU window between that close and soffice's
+// bind in which a local process able to bind loopback can seize the port and
+// answer in LibreOffice's place.
+//
+// This is an accepted residual risk on shared hosts. LibreOffice opens its own
+// acceptor, so the live listener cannot be handed over (no fd passing, and
+// SO_REUSEPORT load-balances rather than transfers ownership), and TCP loopback
+// exposes no peer credentials that would prove which PID is listening.
+// Detection comes later from the engine's UNO handshake: waitReady only proves
+// something is listening, whereas URP negotiation and resolution of the
+// StarOffice.ComponentContext fail against a squatter that does not speak URP.
+// A local attacker that implements URP can still impersonate LibreOffice
+// (design.md §6.6).
+func allocPort() (int, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, fmt.Errorf("standalone: allocate port: %w", err)
+	}
+	defer func() { _ = l.Close() }()
+
+	addr, ok := l.Addr().(*net.TCPAddr)
+	if !ok {
+		return 0, fmt.Errorf("standalone: allocate port: unexpected address type %T", l.Addr())
+	}
+
+	return addr.Port, nil
+}
+
+func endpoint(port int) string {
+	return fmt.Sprintf("127.0.0.1:%d", port)
 }

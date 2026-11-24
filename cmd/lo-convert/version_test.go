@@ -6,6 +6,9 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
+
+	loconvert "github.com/chaunsin/go-libreoffice-convert"
 )
 
 // TestBuildInfo checks the three-part build identity used by both --version
@@ -74,5 +77,36 @@ func TestVersionRejectsPositionalArguments(t *testing.T) {
 	code := run([]string{"version", "extra"})
 	if code != exitUsage {
 		t.Errorf("run(version extra) = %d, want %d", code, exitUsage)
+	}
+}
+
+func TestCmdVersionHelp(t *testing.T) {
+	dummyCfgFor := func(d time.Duration) []loconvert.Option { return invalidConfig() }
+	if code := cmdVersion(t.Context(), []string{"--help"}, dummyCfgFor, 0); code != exitOK {
+		t.Errorf("cmdVersion(--help) = %d, want %d", code, exitOK)
+	}
+}
+
+func TestCmdVersionInvalidFlags(t *testing.T) {
+	dummyCfgFor := func(d time.Duration) []loconvert.Option { return invalidConfig() }
+	if code := cmdVersion(t.Context(), []string{"--invalid-flag"}, dummyCfgFor, 0); code != exitUsage {
+		t.Errorf("cmdVersion(--invalid-flag) = %d, want %d", code, exitUsage)
+	}
+}
+
+func TestCmdVersionSuccess(t *testing.T) {
+	info := &loconvert.RuntimeInfo{
+		ProductName: "LibreOffice",
+		Version:     "26.8.0.0",
+		BuildID:     "build-123",
+		Platform:    "darwin_arm64",
+	}
+	withMockConverter(t, &fakeConverterClient{runtime: info})
+
+	dummyCfgFor := func(d time.Duration) []loconvert.Option { return invalidConfig() }
+
+	code := cmdVersion(t.Context(), nil, dummyCfgFor, 0)
+	if code != exitOK {
+		t.Errorf("cmdVersion success = %d, want %d", code, exitOK)
 	}
 }

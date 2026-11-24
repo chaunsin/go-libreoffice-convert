@@ -46,6 +46,16 @@ const (
 	exitUnhealth = 4
 )
 
+type cmdConverter interface {
+	Capabilities(ctx context.Context) (*loconvert.Capabilities, error)
+	Runtime(ctx context.Context) (*loconvert.RuntimeInfo, error)
+	Close() error
+}
+
+var newConverter = func(opts ...loconvert.Option) (cmdConverter, error) {
+	return loconvert.New(opts...)
+}
+
 type globalFlags struct {
 	endpoint    string
 	timeout     time.Duration

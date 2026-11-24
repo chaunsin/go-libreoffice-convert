@@ -128,7 +128,7 @@ func (c *Converter) Convert(ctx context.Context, req *Request) (*Result, error) 
 		return nil, newError(ErrClosed, "convert", "", engine.ErrClosed)
 	}
 
-	creq, err := toConverterRequest(req)
+	creq, err := req.toConverterRequest()
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +162,7 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []*Request) ([]*R
 	)
 
 	for i, req := range requests {
-		creq, err := toConverterRequest(req)
+		creq, err := req.toConverterRequest()
 		if err != nil {
 			results[i] = &Result{InputPath: req.inputPathOf(), Err: err, Status: TaskFailed}
 
@@ -226,7 +226,7 @@ func (c *Converter) ConvertStream(ctx context.Context, in <-chan *Request) <-cha
 					return
 				}
 
-				creq, err := toConverterRequest(req)
+				creq, err := req.toConverterRequest()
 				// Every input slot occupies one engine result so output order
 				// matches input order. Invalid requests still go through the
 				// engine (which rejects the empty format/filter); the slot

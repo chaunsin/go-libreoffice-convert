@@ -76,7 +76,7 @@ func cmdVersion(ctx context.Context, args []string, cfgFor func(time.Duration) [
 		probeTimeout = timeout
 	}
 
-	c, err := loconvert.New(cfgFor(probeTimeout)...)
+	c, err := newConverter(cfgFor(probeTimeout)...)
 	if err != nil {
 		return exitOK // Runtime probe is optional here
 	}

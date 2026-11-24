@@ -123,6 +123,69 @@ type Conn struct {
 	replyFailed atomic.Uint64
 }
 
+// NewConn starts serving an established connection. Call Handshake before Call.
+func NewConn(nc net.Conn, reg *unotype.Registry) *Conn {
+	return newConn(nc, reg, pendingSweepInterval)
+}
+
+// Dial connects to a LibreOffice acceptor and completes protocol negotiation.
+func Dial(ctx context.Context, addr string, reg *unotype.Registry) (*Conn, error) {
+	d := net.Dialer{Timeout: dialTimeout}
+
+	nc, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("urp: dial %s: %w", addr, err)
+	}
+
+	c := NewConn(nc, reg)
+	if err := c.Handshake(ctx); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// DialConn completes protocol negotiation over an already-established
+// connection (design.md §5.1: the bridge only consumes a net.Conn). Ownership
+// of nc transfers to the returned Conn immediately; on failure nc is already
+// closed, so the caller must not close it again.
+func DialConn(ctx context.Context, nc net.Conn, reg *unotype.Registry) (*Conn, error) {
+	c := NewConn(nc, reg)
+	if err := c.Handshake(ctx); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// newConn is NewConn with an injectable expiry sweep interval for tests. The
+// interval must be positive; production always passes pendingSweepInterval.
+func newConn(nc net.Conn, reg *unotype.Registry, sweepInterval time.Duration) *Conn {
+	c := &Conn{
+		nc:            nc,
+		w:             newWriter(),
+		pending:       make(map[string]*Request),
+		waiters:       make(map[string]chan *incomingReply),
+		expired:       make(map[string]time.Time),
+		rd:            newReader(reg),
+		done:          make(chan struct{}),
+		sweepStop:     make(chan struct{}),
+		sweepInterval: sweepInterval,
+		exported:      make(map[string]ExportedObject),
+		inbound:       make(chan *incomingCallTask, maxInboundQueueLen),
+	}
+
+	c.outCond = sync.NewCond(&c.mu)
+	// Add before launching any loop: readLoop may fail immediately and call
+	// Close, which waits on this WaitGroup.
+	c.sweepWG.Add(1)
+	go c.readLoop()
+	go c.writeLoop()
+	go c.dispatchLoop()
+	go c.sweepLoop()
+	return c
+}
+
 // InboundDropped reports how many callbacks were dropped because the inbound
 // queue was full. It is monotonic and safe to call concurrently.
 func (c *Conn) InboundDropped() uint64 { return c.inboundDropped.Load() }
@@ -146,46 +209,6 @@ func (c *Conn) SendReplyAsync(tid string, m *unotype.Method, ret any, exception 
 		c.replyFailed.Add(1)
 	}
 	return err
-}
-
-// sendReplyWithRetry writes a reply, retrying a transiently full outbound queue
-// with a short backoff. It releases c.mu between attempts so writeLoop can
-// drain; a closed connection fails fast. The final error is returned rather
-// than silently dropped, so the capability layer can log/degrade (SPEC §5.4).
-func (c *Conn) sendReplyWithRetry(r *Reply) error { //nolint:funcorder // grouped with the SendReplyAsync fast path above
-	var err error
-
-	for attempt := range replyRetryLimit {
-		if attempt > 0 {
-			time.Sleep(replyRetryInterval)
-		}
-
-		c.mu.Lock()
-		if c.err != nil {
-			err = c.err
-			c.mu.Unlock()
-			return err
-		}
-
-		err = c.sendReply(r)
-		c.mu.Unlock()
-
-		if !errors.Is(err, ErrQueueFull) {
-			return err
-		}
-	}
-	return err
-}
-
-// incomingCallTask is one decoded callback handed to the dispatcher.
-type incomingCallTask struct {
-	obj  ExportedObject
-	call *IncomingCall
-}
-
-// NewConn starts serving an established connection. Call Handshake before Call.
-func NewConn(nc net.Conn, reg *unotype.Registry) *Conn { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
-	return newConn(nc, reg, pendingSweepInterval)
 }
 
 // Export registers obj for peer callbacks and returns its OID. The object is
@@ -222,64 +245,6 @@ func (c *Conn) Unexport(oid string) {
 	c.mu.Lock()
 	delete(c.exported, oid)
 	c.mu.Unlock()
-}
-
-// Dial connects to a LibreOffice acceptor and completes protocol negotiation.
-func Dial(ctx context.Context, addr string, reg *unotype.Registry) (*Conn, error) {
-	d := net.Dialer{Timeout: dialTimeout}
-
-	nc, err := d.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return nil, fmt.Errorf("urp: dial %s: %w", addr, err)
-	}
-
-	c := NewConn(nc, reg)
-	if err := c.Handshake(ctx); err != nil {
-		_ = c.Close()
-		return nil, err
-	}
-	return c, nil
-}
-
-// DialConn completes protocol negotiation over an already-established
-// connection (design.md §5.1: the bridge only consumes a net.Conn). Ownership
-// of nc transfers to the returned Conn immediately; on failure nc is already
-// closed, so the caller must not close it again.
-func DialConn(ctx context.Context, nc net.Conn, reg *unotype.Registry) (*Conn, error) {
-	c := NewConn(nc, reg)
-	if err := c.Handshake(ctx); err != nil {
-		_ = c.Close()
-		return nil, err
-	}
-	return c, nil
-}
-
-// newConn is NewConn with an injectable expiry sweep interval for tests. The
-// interval must be positive; production always passes pendingSweepInterval.
-func newConn(nc net.Conn, reg *unotype.Registry, sweepInterval time.Duration) *Conn { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
-	c := &Conn{
-		nc:            nc,
-		w:             newWriter(),
-		pending:       make(map[string]*Request),
-		waiters:       make(map[string]chan *incomingReply),
-		expired:       make(map[string]time.Time),
-		rd:            newReader(reg),
-		done:          make(chan struct{}),
-		sweepStop:     make(chan struct{}),
-		sweepInterval: sweepInterval,
-		exported:      make(map[string]ExportedObject),
-		inbound:       make(chan *incomingCallTask, maxInboundQueueLen),
-	}
-
-	c.outCond = sync.NewCond(&c.mu)
-	// Add before launching any loop: readLoop may fail immediately and call
-	// Close, which waits on this WaitGroup.
-	c.sweepWG.Add(1)
-	go c.readLoop()
-	go c.writeLoop()
-	go c.dispatchLoop()
-	go c.sweepLoop()
-	return c
 }
 
 // Handshake negotiates protocol properties (bridge.cxx:619-809). It must be
@@ -652,6 +617,12 @@ func (c *Conn) serve(req *incomingRequest) error {
 	}
 }
 
+// incomingCallTask is one decoded callback handed to the dispatcher.
+type incomingCallTask struct {
+	obj  ExportedObject
+	call *IncomingCall
+}
+
 // dispatchLoop executes exported-object strategies off the read loop. Handle
 // runs without c.mu so a slow or blocking strategy cannot stall message
 // decoding; the reply is written back under c.mu, which sendReply requires.
@@ -709,6 +680,35 @@ func (c *Conn) sendReply(r *Reply) error {
 		return err
 	}
 	return c.queueBody()
+}
+
+// sendReplyWithRetry writes a reply, retrying a transiently full outbound queue
+// with a short backoff. It releases c.mu between attempts so writeLoop can
+// drain; a closed connection fails fast. The final error is returned rather
+// than silently dropped, so the capability layer can log/degrade (SPEC §5.4).
+func (c *Conn) sendReplyWithRetry(r *Reply) error {
+	var err error
+
+	for attempt := range replyRetryLimit {
+		if attempt > 0 {
+			time.Sleep(replyRetryInterval)
+		}
+
+		c.mu.Lock()
+		if c.err != nil {
+			err = c.err
+			c.mu.Unlock()
+			return err
+		}
+
+		err = c.sendReply(r)
+		c.mu.Unlock()
+
+		if !errors.Is(err, ErrQueueFull) {
+			return err
+		}
+	}
+	return err
 }
 
 // queueSpaceLocked reports whether queueBody would accept a message. Called
