@@ -6,6 +6,7 @@
 package platform
 
 import (
+	"os"
 	"os/exec"
 	"testing"
 )
@@ -40,5 +41,18 @@ func TestGracefulSignalAndKillGroupWindows(t *testing.T) {
 	}
 	if err := KillGroup(nil); err != nil {
 		t.Errorf("KillGroup(nil) = %v, want nil", err)
+	}
+}
+
+func TestSignalNonPositivePIDWindows(t *testing.T) {
+	for _, pid := range []int{0, -1} {
+		proc := &os.Process{Pid: pid}
+		if err := GracefulSignal(proc); err == nil {
+			t.Errorf("GracefulSignal(pid=%d) = nil, want error", pid)
+		}
+
+		if err := KillGroup(proc); err == nil {
+			t.Errorf("KillGroup(pid=%d) = nil, want error", pid)
+		}
 	}
 }

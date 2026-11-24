@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
@@ -1131,4 +1132,277 @@ func TestReconnectAfterCloseDoesNotLeakOrResurrect(t *testing.T) {
 	if stats := p.Stats(); stats.Idle != 0 {
 		t.Fatalf("idle = %d, want 0 (worker resurrected after Close)", stats.Idle)
 	}
+}
+
+func TestReleaseRecycleConcurrentCloseDoesNotZombie(t *testing.T) {
+	for range 20 {
+		d := &countingDial{}
+
+		p, err := New(context.Background(), []string{"127.0.0.1:1"}, recycleOptions(d, 1, 0)...)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		w, err := p.Acquire(context.Background())
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+
+		var wg sync.WaitGroup
+		wg.Go(func() { p.Release(w) })
+		wg.Go(func() { _ = p.Close() })
+		wg.Wait()
+
+		if w.State() != StateRemoved {
+			t.Fatalf("worker state after concurrent Release/Close = %v, want removed", w.State())
+		}
+	}
+}
+
+func TestStartReconnectSingleflightAndAfterClose(t *testing.T) {
+	var (
+		dials      atomic.Int32
+		dialStart  = make(chan struct{})
+		dialGate   = make(chan struct{})
+		startOnce  sync.Once
+		initialSes = &fakeSession{}
+	)
+
+	dial := func(_ context.Context, _ string, _ *slog.Logger) (Session, error) {
+		if dials.Add(1) == 2 {
+			startOnce.Do(func() { close(dialStart) })
+			<-dialGate
+		}
+		return initialSes, nil
+	}
+
+	p, err := New(context.Background(), []string{"127.0.0.1:1"},
+		WithDial(dial),
+		WithHealthCheck(time.Hour, 50*time.Millisecond, 3),
+		WithReconnectPolicy(ReconnectPolicy{
+			MaxAttempts: 1, InitialInterval: 5 * time.Millisecond,
+			BackoffFactor: 1, MaxInterval: 5 * time.Millisecond, TotalWindow: time.Second,
+		}),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	w := p.workers[0]
+	p.startReconnect(w)
+
+	<-dialStart
+	// Repeated calls while StateReconnecting must not spawn another dial.
+	p.startReconnect(w)
+	p.startReconnect(w)
+
+	if got := dials.Load(); got != 2 {
+		t.Fatalf("dials = %d, want 2 (1 initial + 1 singleflight reconnect)", got)
+	}
+
+	close(dialGate)
+	waitFor(t, func() bool { return w.State() == StateIdle })
+
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Calls after Close must keep StateRemoved and never dial again.
+	p.startReconnect(w)
+
+	if w.State() != StateRemoved {
+		t.Fatalf("state after Close = %v, want removed", w.State())
+	}
+
+	if got := dials.Load(); got != 2 {
+		t.Fatalf("dials after Close = %d, want 2", got)
+	}
+}
+
+func TestProbeAndReconnectCancelOnPoolClose(t *testing.T) {
+	probeStarted := make(chan struct{})
+	probeCanceled := make(chan struct{})
+	dialStarted := make(chan struct{})
+	dialCanceled := make(chan struct{})
+
+	var probeOnce, dialOnce sync.Once
+
+	p := &Pool{
+		cfg: Config{
+			HealthCheckTimeout:  time.Minute,
+			HealthCheckFailures: 1,
+			DialTimeout:         time.Minute,
+			ReconnectPolicy: ReconnectPolicy{
+				MaxAttempts: 1, InitialInterval: time.Millisecond,
+				BackoffFactor: 1, MaxInterval: time.Millisecond, TotalWindow: time.Minute,
+			},
+			Logger: discardLogger(),
+			Dial: func(ctx context.Context, _ string, _ *slog.Logger) (Session, error) {
+				dialOnce.Do(func() { close(dialStarted) })
+				<-ctx.Done()
+				close(dialCanceled)
+				return nil, ctx.Err()
+			},
+		},
+		change:      make(chan struct{}),
+		drainNotify: make(chan struct{}, 1),
+		healthStop:  make(chan struct{}),
+		healthDone:  make(chan struct{}),
+	}
+
+	sess := &cancelWatchSession{
+		onProbe: func(ctx context.Context) error {
+			probeOnce.Do(func() { close(probeStarted) })
+			<-ctx.Done()
+			close(probeCanceled)
+			return ctx.Err()
+		},
+	}
+
+	w := &Worker{endpoint: "127.0.0.1:1", pool: p}
+	w.conn.Store(sess)
+	w.state.Store(int32(StateIdle))
+	p.workers = []*Worker{w}
+	p.idle = []*Worker{w}
+
+	probeDone := make(chan struct{})
+
+	go func() {
+		p.probe(w)
+		close(probeDone)
+	}()
+
+	<-probeStarted
+
+	reconW := &Worker{endpoint: "127.0.0.1:2", pool: p}
+	reconW.conn.Store(&fakeSession{})
+	reconW.state.Store(int32(StateReconnecting))
+
+	reconDone := make(chan struct{})
+
+	go func() {
+		p.reconnect(reconW)
+		close(reconDone)
+	}()
+
+	<-dialStarted
+
+	// Closing healthStop must immediately cancel both in-flight probe and dial.
+	close(p.healthStop)
+
+	for _, ch := range []chan struct{}{probeCanceled, probeDone, dialCanceled, reconDone} {
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			t.Fatal("probe or reconnect did not cancel promptly on healthStop close")
+		}
+	}
+}
+
+type cancelWatchSession struct {
+	fakeSession
+
+	onProbe func(context.Context) error
+}
+
+func (c *cancelWatchSession) Probe(ctx context.Context) error {
+	return c.onProbe(ctx)
+}
+
+func TestNextIntervalOverflow(t *testing.T) {
+	policy := ReconnectPolicy{
+		BackoffFactor: 1e15,
+		MaxInterval:   5 * time.Second,
+	}
+
+	if got := nextInterval(time.Hour, policy); got != policy.MaxInterval {
+		t.Fatalf("nextInterval overflow = %v, want %v", got, policy.MaxInterval)
+	}
+}
+
+func TestReconnectTotalWindowClampsSleep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var dials atomic.Int32
+
+		dial := func(context.Context, string, *slog.Logger) (Session, error) {
+			if dials.Add(1) == 1 {
+				return &fakeSession{probeErr: errors.New("broken")}, nil
+			}
+			return nil, errors.New("dial failed")
+		}
+
+		p, err := New(context.Background(), []string{"127.0.0.1:1"},
+			WithDial(dial),
+			WithHealthCheck(time.Hour, 50*time.Millisecond, 3),
+			WithReconnectPolicy(ReconnectPolicy{
+				MaxAttempts:     5,
+				InitialInterval: 10 * time.Second,
+				BackoffFactor:   1,
+				MaxInterval:     10 * time.Second,
+				TotalWindow:     150 * time.Millisecond,
+			}),
+			WithLogger(discardLogger()),
+		)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer func() { _ = p.Close() }()
+
+		w, err := p.Acquire(context.Background())
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+
+		p.Drain(w)
+		synctest.Wait()
+
+		// Advance past TotalWindow (150ms): backoff sleep must clamp to 150ms
+		// rather than sleeping the full 10s InitialInterval.
+		time.Sleep(150 * time.Millisecond)
+		synctest.Wait()
+
+		if w.State() != StateRemoved {
+			t.Fatalf("state after TotalWindow = %v, want removed", w.State())
+		}
+
+		if got := dials.Load(); got != 2 {
+			t.Fatalf("dials = %d, want 2 (1 initial + 1 immediate retry before window expired)", got)
+		}
+	})
+}
+
+func TestDrainWakesHealthLoopImmediately(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		broken := &fakeSession{probeErr: errors.New("broken")}
+		fresh := &fakeSession{}
+
+		p, err := New(context.Background(), []string{"127.0.0.1:1"},
+			WithDial(dialer(broken, fresh)),
+			WithHealthCheck(time.Hour, 50*time.Millisecond, 3),
+			WithReconnectPolicy(ReconnectPolicy{
+				MaxAttempts:     1,
+				InitialInterval: 5 * time.Millisecond,
+				BackoffFactor:   1,
+				MaxInterval:     5 * time.Millisecond,
+				TotalWindow:     time.Second,
+			}),
+			WithLogger(discardLogger()),
+		)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer func() { _ = p.Close() }()
+
+		w, err := p.Acquire(context.Background())
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+
+		p.Drain(w)
+		synctest.Wait()
+
+		if stats := p.Stats(); stats.Idle != 1 || stats.Reconnects != 1 {
+			t.Fatalf("stats after Drain = %+v, want Idle=1 Reconnects=1 without waiting HealthCheckInterval", stats)
+		}
+	})
 }

@@ -47,10 +47,13 @@ type Runtime struct {
 	workers    []*worker
 	tr         transport.Transport
 
-	stopCh  chan struct{} // closed by Close to stop supervision
-	mu      sync.Mutex    // guards closing and each worker's proc/restarts
-	closing bool
-	wg      sync.WaitGroup // tracks supervision goroutines
+	stopCh    chan struct{} // closed by Close to stop supervision
+	mu        sync.Mutex    // guards started, closing, workers, sessionDir and each worker's proc/restarts
+	started   bool
+	closing   bool
+	closeOnce sync.Once
+	closeErr  error
+	wg        sync.WaitGroup // tracks supervision goroutines
 }
 
 // workerDirs holds the per-worker private directories (design.md §6.3): an
@@ -136,10 +139,25 @@ func New(cfg Config) (*Runtime, error) {
 // a supervision goroutine per worker to restart unexpected exits. A failure
 // stops the workers already started so no process is leaked.
 func (r *Runtime) Start(ctx context.Context) error {
+	r.mu.Lock()
+	if r.closing {
+		r.mu.Unlock()
+		return errors.New("standalone: runtime closed")
+	}
+
+	if r.started {
+		r.mu.Unlock()
+		return errors.New("standalone: runtime already started")
+	}
+
+	r.started = true
+	sessionDir := r.sessionDir
+	r.mu.Unlock()
+
 	for i := range r.cfg.WorkerCount {
 		id := fmt.Sprintf("worker-%03d", i+1)
 
-		dirs, err := makeWorkerDirs(r.sessionDir, id)
+		dirs, err := makeWorkerDirs(sessionDir, id)
 		if err != nil {
 			_ = r.Close()
 			return err
@@ -158,15 +176,33 @@ func (r *Runtime) Start(ctx context.Context) error {
 		}
 
 		w := &worker{id: id, port: port, dirs: dirs, proc: proc}
+
+		r.mu.Lock()
+		if r.closing {
+			r.mu.Unlock()
+			_ = proc.stop(r.cfg.ShutdownTimeout)
+			return errors.New("standalone: runtime closed")
+		}
+
 		r.workers = append(r.workers, w)
+		r.mu.Unlock()
 
 		if err := waitReady(ctx, proc, port, r.cfg.StartupTimeout); err != nil {
 			_ = r.Close()
 			return err
 		}
 
-		r.wg.Add(1)
-		go r.supervise(w) //nolint:gosec // G118: supervision is runtime-scoped (stopCh), deliberately outliving the startup context.
+		r.mu.Lock()
+		if r.closing {
+			r.mu.Unlock()
+			_ = r.Close()
+			return errors.New("standalone: runtime closed")
+		}
+
+		r.wg.Go(func() {
+			r.supervise(w) //nolint:gosec // G118: supervision is runtime-scoped (stopCh), deliberately outliving the startup context.
+		})
+		r.mu.Unlock()
 	}
 
 	return nil
@@ -174,6 +210,9 @@ func (r *Runtime) Start(ctx context.Context) error {
 
 // Endpoints returns one loopback endpoint per worker.
 func (r *Runtime) Endpoints() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	out := make([]string, 0, len(r.workers))
 	for _, w := range r.workers {
 		out = append(out, endpoint(w.port))
@@ -190,42 +229,42 @@ func (r *Runtime) Transport() transport.Transport { return r.tr }
 // is restarted during shutdown, then waits for the goroutines to exit. It is
 // idempotent.
 func (r *Runtime) Close() error {
-	r.mu.Lock()
-	if r.closing {
+	r.closeOnce.Do(func() {
+		r.mu.Lock()
+		r.closing = true
 		r.mu.Unlock()
-		return nil
-	}
 
-	r.closing = true
-	r.mu.Unlock()
+		if r.stopCh != nil {
+			close(r.stopCh)
+		}
 
-	if r.stopCh != nil {
-		close(r.stopCh)
-	}
+		r.wg.Wait()
 
-	r.wg.Wait()
+		r.mu.Lock()
+		workers := r.workers
+		r.workers = nil
+		sessionDir := r.sessionDir
+		r.sessionDir = ""
+		r.mu.Unlock()
 
-	r.mu.Lock()
-	workers := r.workers
-	r.workers = nil
-	r.mu.Unlock()
+		var errs []error
 
-	var errs []error
-
-	for _, w := range workers {
-		if w.proc != nil {
-			if err := w.proc.stop(r.cfg.ShutdownTimeout); err != nil {
-				errs = append(errs, err)
+		for _, w := range workers {
+			if w.proc != nil {
+				if err := w.proc.stop(r.cfg.ShutdownTimeout); err != nil {
+					errs = append(errs, err)
+				}
 			}
 		}
-	}
 
-	if r.sessionDir != "" {
-		_ = os.RemoveAll(r.sessionDir)
-		r.sessionDir = ""
-	}
+		if sessionDir != "" {
+			_ = os.RemoveAll(sessionDir)
+		}
 
-	return errors.Join(errs...)
+		r.closeErr = errors.Join(errs...)
+	})
+
+	return r.closeErr
 }
 
 // secureBaseDir forces 0700 on the base dir. MkdirAll leaves pre-existing

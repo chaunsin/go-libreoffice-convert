@@ -5,10 +5,13 @@ package standalone
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -262,6 +265,50 @@ func TestNewMkdirAllFailure(t *testing.T) {
 func TestSecureBaseDirNotExist(t *testing.T) {
 	if err := secureBaseDir("/nonexistent/base/dir"); err == nil {
 		t.Fatal("expected error for nonexistent base dir, got nil")
+	}
+}
+
+func TestRuntimeStartRejectsRepeatAndClosed(t *testing.T) {
+	r, err := New(Config{Executable: fakeExecutable(t), RuntimeDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	r.mu.Lock()
+	r.started = true
+	r.mu.Unlock()
+
+	if err := r.Start(context.Background()); err == nil {
+		t.Fatal("expected repeat Start to fail")
+	}
+
+	var wg sync.WaitGroup
+	wg.Go(func() { _ = r.Endpoints() })
+	wg.Go(func() { _ = r.Close() })
+	wg.Wait()
+
+	if err := r.Start(context.Background()); err == nil {
+		t.Fatal("expected Start after Close to fail")
+	}
+}
+
+func TestWaitReadyWrapsErrProcessExited(t *testing.T) {
+	p := &process{done: make(chan struct{})}
+	close(p.done)
+
+	err := waitReady(context.Background(), p, 12345, 100*time.Millisecond)
+	if !errors.Is(err, ErrProcessExited) {
+		t.Fatalf("waitReady error = %v, want errors.Is(_, ErrProcessExited)", err)
+	}
+}
+
+func TestWithTempEnv(t *testing.T) {
+	base := []string{"PATH=/usr/bin", "TMPDIR=/old1", "Temp=/old2", "TMP=/old3", "KEEP=1"}
+	got := withTempEnv(base, "/worker/tmp")
+
+	want := []string{"PATH=/usr/bin", "KEEP=1", "TMPDIR=/worker/tmp", "TEMP=/worker/tmp", "TMP=/worker/tmp"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("withTempEnv = %v, want %v", got, want)
 	}
 }
 

@@ -6,6 +6,7 @@
 package platform
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 )
@@ -23,15 +24,15 @@ func GracefulSignal(p *os.Process) error {
 		return nil
 	}
 
+	if p.Pid <= 0 {
+		return fmt.Errorf("platform: invalid process pid %d", p.Pid)
+	}
+
 	return p.Kill()
 }
 
 // KillGroup mirrors GracefulSignal on Windows: without process groups only the
 // direct child can be signaled, so grandchildren (if any) are not reaped.
 func KillGroup(p *os.Process) error {
-	if p == nil {
-		return nil
-	}
-
-	return p.Kill()
+	return GracefulSignal(p)
 }

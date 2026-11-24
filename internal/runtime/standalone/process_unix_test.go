@@ -183,6 +183,30 @@ func TestProcessStopKillGroupError(t *testing.T) {
 	}
 }
 
+func TestProcessStopAlreadyDoneAndNil(t *testing.T) {
+	done := make(chan struct{})
+	close(done)
+
+	// Already-exited process must return nil without signaling invalid/reused PID.
+	pDone := &process{
+		cmd:  &exec.Cmd{Process: &os.Process{Pid: -1}},
+		done: done,
+	}
+	if err := pDone.stop(10 * time.Millisecond); err != nil {
+		t.Fatalf("stop on exited process = %v, want nil", err)
+	}
+
+	pNilCmd := &process{done: make(chan struct{})}
+	if err := pNilCmd.stop(10 * time.Millisecond); err != nil {
+		t.Fatalf("stop with nil cmd = %v, want nil", err)
+	}
+
+	pNilProc := &process{cmd: &exec.Cmd{}, done: make(chan struct{})}
+	if err := pNilProc.stop(10 * time.Millisecond); err != nil {
+		t.Fatalf("stop with nil cmd.Process = %v, want nil", err)
+	}
+}
+
 func waitGrandchildPid(t *testing.T, logPath string) int {
 	t.Helper()
 

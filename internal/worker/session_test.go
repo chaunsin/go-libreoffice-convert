@@ -140,6 +140,26 @@ func TestNewUnoSessionWithCapabilitiesNilSession(t *testing.T) {
 	}
 }
 
+func TestUnoURLServicePort(t *testing.T) {
+	cases := []struct {
+		name string
+		ep   string
+		want string
+	}{
+		{"numeric", "127.0.0.1:2002", "uno:socket,host=127.0.0.1,port=2002;urp;StarOffice.ComponentContext"},
+		{"http service", "127.0.0.1:http", "uno:socket,host=127.0.0.1,port=80;urp;StarOffice.ComponentContext"},
+		{"ipv6 https service", "[::1]:https", "uno:socket,host=::1,port=443;urp;StarOffice.ComponentContext"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := unoURL(tc.ep); got != tc.want {
+				t.Fatalf("unoURL(%q) = %q, want %q", tc.ep, got, tc.want)
+			}
+		})
+	}
+}
+
 func fakeAny(t *unotype.Type, oid string) unotype.Any {
 	return unotype.Any{Type: t, Value: unotype.Interface{OID: oid, Type: t}}
 }

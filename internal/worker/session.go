@@ -1,10 +1,6 @@
 // Copyright (c) 2026 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
-// Package worker schedules conversion work across one Worker per LibreOffice
-// endpoint: acquisition, periodic health arbitration, failure isolation and
-// configurable reconnection (FR-08 / FR-09). It contains no protocol codecs
-// and no conversion business logic.
 package worker
 
 import (
@@ -12,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"strconv"
 	"sync"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
@@ -138,5 +135,10 @@ func unoURL(endpoint string) string {
 		// ValidateEndpoints rejects this shape before dial; keep a sane fallback.
 		return "uno:socket,host=" + endpoint + ",port=0;urp;StarOffice.ComponentContext"
 	}
+
+	if portNum, err := net.LookupPort("tcp", port); err == nil {
+		port = strconv.Itoa(portNum)
+	}
+
 	return "uno:socket,host=" + host + ",port=" + port + ";urp;StarOffice.ComponentContext"
 }

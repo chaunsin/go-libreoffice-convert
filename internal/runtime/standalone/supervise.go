@@ -14,8 +14,6 @@ import (
 // Restarts are bounded by RestartLimit and spaced by RestartBackoff. It never
 // restarts a process during Close, and never touches a process it did not start.
 func (r *Runtime) supervise(w *worker) {
-	defer r.wg.Done()
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

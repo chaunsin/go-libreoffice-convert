@@ -1,6 +1,10 @@
 // Copyright (c) 2026 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
+// Package worker schedules conversion work across one Worker per LibreOffice
+// endpoint: acquisition, periodic health arbitration, failure isolation and
+// configurable reconnection (FR-08 / FR-09). It contains no protocol codecs
+// and no conversion business logic.
 package worker
 
 import (
@@ -15,7 +19,7 @@ import (
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
 )
 
-// Sentinel errors reported by Pool operations. The converter package maps them
+// Sentinel errors reported by Pool operations. The engine package maps them
 // onto its public error contract; callers should use errors.Is.
 var (
 	// ErrClosed reports that the pool is closed and accepts no new work.
@@ -59,15 +63,14 @@ type Pool struct {
 	closed  bool
 	// change is closed and replaced on every state transition, waking waiters.
 	change chan struct{}
-	// reconnecting guards the per-worker singleflight.
-	reconnecting map[*Worker]bool
 
-	reconnects atomic.Int64
-	lastErr    atomic.Value // lastErrBox wrapping the last background error
-	closeOnce  sync.Once
-	closeErr   error // set inside closeOnce, safe to read after Do returns
-	healthStop chan struct{}
-	healthDone chan struct{}
+	reconnects  atomic.Int64
+	lastErr     atomic.Value // lastErrBox wrapping the last background error
+	closeOnce   sync.Once
+	closeErr    error // set inside closeOnce, safe to read after Do returns
+	drainNotify chan struct{}
+	healthStop  chan struct{}
+	healthDone  chan struct{}
 }
 
 // New dials every endpoint concurrently, builds the initial capability
@@ -100,11 +103,11 @@ func New(ctx context.Context, endpoints []string, opts ...Option) (*Pool, error)
 		wg      sync.WaitGroup
 		results = make([]dialResult, len(endpoints))
 		p       = &Pool{
-			cfg:          cfg,
-			change:       make(chan struct{}),
-			reconnecting: make(map[*Worker]bool),
-			healthStop:   make(chan struct{}),
-			healthDone:   make(chan struct{}),
+			cfg:         cfg,
+			change:      make(chan struct{}),
+			drainNotify: make(chan struct{}, 1),
+			healthStop:  make(chan struct{}),
+			healthDone:  make(chan struct{}),
 		}
 	)
 
@@ -184,14 +187,9 @@ func (p *Pool) Acquire(ctx context.Context) (*Worker, error) {
 			continue
 		}
 
-		prospects := false
-
-		for _, w := range p.workers {
-			if s := w.State(); s != StateRemoved {
-				prospects = true
-				break
-			}
-		}
+		prospects := slices.ContainsFunc(p.workers, func(w *Worker) bool {
+			return w.State() != StateRemoved
+		})
 
 		if !prospects {
 			p.mu.Unlock()
@@ -215,21 +213,16 @@ func (p *Pool) Acquire(ctx context.Context) (*Worker, error) {
 // of returning to idle (design.md §19).
 func (p *Pool) Release(w *Worker) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 
 	if w.State() != StateBusy {
-		p.mu.Unlock()
 		return
 	}
 
 	w.tasks.Add(1)
 
 	if p.shouldRecycle(w) {
-		w.state.Store(int32(StateReconnecting))
-		w.failures.Store(0)
-		p.signalChange()
-		p.mu.Unlock()
-
-		p.startReconnect(w)
+		p.startReconnectLocked(w)
 		return
 	}
 
@@ -237,7 +230,6 @@ func (p *Pool) Release(w *Worker) {
 	w.failures.Store(0)
 	p.idle = append(p.idle, w)
 	p.signalChange()
-	p.mu.Unlock()
 }
 
 // Drain removes a busy worker from service and lets the health checker
@@ -254,6 +246,11 @@ func (p *Pool) Drain(w *Worker) {
 	w.failures.Store(0)
 	p.removeIdle(w)
 	p.signalChange()
+
+	select {
+	case p.drainNotify <- struct{}{}:
+	default:
+	}
 }
 
 // Capabilities returns a healthy worker together with its cached capability
@@ -442,17 +439,23 @@ func (p *Pool) healthLoop() {
 	ticker := time.NewTicker(p.cfg.HealthCheckInterval)
 	defer ticker.Stop()
 
-	// Run one arbitration promptly so freshly drained workers do not wait a
-	// full period before their first probe.
-	p.arbitrate()
-
 	for {
 		select {
 		case <-p.healthStop:
 			return
+		case <-p.drainNotify:
 		case <-ticker.C:
-			p.arbitrate()
 		}
+
+		// Re-check healthStop before arbitrating in case select picked a
+		// concurrent tick or drain signal alongside shutdown.
+		select {
+		case <-p.healthStop:
+			return
+		default:
+		}
+
+		p.arbitrate()
 	}
 }
 
@@ -470,9 +473,7 @@ func (p *Pool) arbitrate() {
 		}
 
 		switch w.State() {
-		case StateIdle:
-			p.probe(w)
-		case StateUnhealthy:
+		case StateIdle, StateUnhealthy:
 			// A drained worker gets one immediate chance to come back alive;
 			// only a failing probe escalates to reconnection.
 			p.probe(w)
@@ -485,7 +486,7 @@ func (p *Pool) arbitrate() {
 
 // probe runs one cleanliness check and routes the worker accordingly.
 func (p *Pool) probe(w *Worker) {
-	ctx, cancel := context.WithTimeout(context.Background(), p.cfg.HealthCheckTimeout)
+	ctx, cancel := context.WithTimeout(p.stopContext(), p.cfg.HealthCheckTimeout)
 	defer cancel()
 
 	err := w.Conn().Probe(ctx)
@@ -520,26 +521,31 @@ func (p *Pool) probe(w *Worker) {
 	// An in-service idle worker only escalates after three consecutive
 	// failures (A9).
 	p.mu.Lock()
-	if w.State() == StateIdle {
-		w.state.Store(int32(StateUnhealthy))
-		p.removeIdle(w)
-		p.signalChange()
+	if s := w.State(); s == StateIdle || s == StateUnhealthy {
+		p.startReconnectLocked(w)
 	}
 	p.mu.Unlock()
-
-	p.startReconnect(w)
 }
 
 // startReconnect launches the reconnect singleflight for w when none is running.
 func (p *Pool) startReconnect(w *Worker) {
 	p.mu.Lock()
-	if w.State() == StateRemoved || p.reconnecting[w] {
-		p.mu.Unlock()
+	p.startReconnectLocked(w)
+	p.mu.Unlock()
+}
+
+// startReconnectLocked transitions w into StateReconnecting and spawns the
+// singleflight reconnect goroutine. It must be called with p.mu held.
+func (p *Pool) startReconnectLocked(w *Worker) {
+	s := w.State()
+	if p.closed || s == StateRemoved || s == StateReconnecting {
 		return
 	}
 
-	p.reconnecting[w] = true
-	p.mu.Unlock()
+	w.state.Store(int32(StateReconnecting))
+	w.failures.Store(0)
+	p.removeIdle(w)
+	p.signalChange()
 
 	go p.reconnect(w)
 }
@@ -547,16 +553,7 @@ func (p *Pool) startReconnect(w *Worker) {
 // reconnect rebuilds a drained worker's connection under the configured
 // policy (A7). It runs at most once per worker at a time (singleflight).
 func (p *Pool) reconnect(w *Worker) {
-	defer func() {
-		p.mu.Lock()
-		delete(p.reconnecting, w)
-		p.signalChange()
-		p.mu.Unlock()
-	}()
-
 	policy := p.cfg.ReconnectPolicy
-
-	p.setWorkerState(w, StateReconnecting)
 
 	var lastErr error
 
@@ -579,14 +576,29 @@ func (p *Pool) reconnect(w *Worker) {
 		}
 
 		if attempt > 0 {
+			remaining := policy.TotalWindow - time.Since(start)
+			if remaining <= 0 {
+				lastErr = fmt.Errorf("pool: reconnect window %s exceeded", policy.TotalWindow)
+				break
+			}
+
+			wait := min(interval, remaining)
+
+			timer := time.NewTimer(wait)
 			select {
 			case <-p.healthStop:
+				timer.Stop()
 				return
-			case <-time.After(interval):
+			case <-timer.C:
+			}
+
+			if time.Since(start) >= policy.TotalWindow {
+				lastErr = fmt.Errorf("pool: reconnect window %s exceeded", policy.TotalWindow)
+				break
 			}
 		}
 
-		conn, err := p.dialOnce(context.Background(), w.endpoint)
+		conn, err := p.dialOnce(p.stopContext(), w.endpoint)
 		if err != nil {
 			lastErr = err
 			p.recordErr(err)
@@ -597,7 +609,7 @@ func (p *Pool) reconnect(w *Worker) {
 
 		// Object chain and capability table are rebuilt inside dialOnce;
 		// only a clean Runtime (no resident components) may re-enter the worker.
-		probeCtx, cancel := context.WithTimeout(context.Background(), p.cfg.HealthCheckTimeout)
+		probeCtx, cancel := context.WithTimeout(p.stopContext(), p.cfg.HealthCheckTimeout)
 		err = conn.Probe(probeCtx)
 
 		cancel()
@@ -616,7 +628,7 @@ func (p *Pool) reconnect(w *Worker) {
 		// while we were dialing/probing. If so, drop the fresh connection
 		// instead of leaking it or resurrecting a removed worker (m10).
 		p.mu.Lock()
-		if p.closed {
+		if p.closed || w.State() != StateReconnecting {
 			p.mu.Unlock()
 
 			_ = conn.Close()
@@ -643,17 +655,20 @@ func (p *Pool) reconnect(w *Worker) {
 	}
 
 	p.recordErr(lastErr)
-	p.setWorkerState(w, StateRemoved)
+
+	p.mu.Lock()
+	if !p.closed && w.State() == StateReconnecting {
+		w.state.Store(int32(StateRemoved))
+		p.signalChange()
+	}
+	p.mu.Unlock()
 
 	p.cfg.Logger.ErrorContext(context.Background(), "pool: reconnect exhausted, worker removed",
 		"endpoint", w.endpoint, "error", lastErr)
 }
 
-func (p *Pool) setWorkerState(w *Worker, s State) {
-	p.mu.Lock()
-	w.state.Store(int32(s))
-	p.signalChange()
-	p.mu.Unlock()
+func (p *Pool) stopContext() context.Context {
+	return stopContext{done: p.healthStop}
 }
 
 // dialOnce bounds one dial+handshake+discovery with DialTimeout. The caller's
@@ -670,9 +685,29 @@ func (p *Pool) dialOnce(ctx context.Context, endpoint string) (Session, error) {
 	return conn, nil
 }
 
+// stopContext adapts a stop channel into a read-only context.Context so Close
+// cancels in-flight probes and dials without storing a Context in Pool.
+type stopContext struct {
+	done <-chan struct{}
+}
+
+func (c stopContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (c stopContext) Done() <-chan struct{}       { return c.done }
+
+func (c stopContext) Err() error {
+	select {
+	case <-c.done:
+		return context.Canceled
+	default:
+		return nil
+	}
+}
+
+func (c stopContext) Value(any) any { return nil }
+
 func nextInterval(current time.Duration, policy ReconnectPolicy) time.Duration {
 	next := time.Duration(float64(current) * policy.BackoffFactor)
-	if next > policy.MaxInterval {
+	if next <= 0 || next > policy.MaxInterval {
 		return policy.MaxInterval
 	}
 	return next

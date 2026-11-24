@@ -5,16 +5,22 @@ package standalone
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/platform"
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
 )
+
+// ErrProcessExited reports that a launched LibreOffice process exited before
+// its UNO acceptor became ready. Callers may match it with errors.Is.
+var ErrProcessExited = errors.New("standalone: process exited")
 
 type process struct {
 	cmd  *exec.Cmd
@@ -43,6 +49,7 @@ func startProcess(exe string, port int, dirs workerDirs) (*process, error) {
 		fmt.Sprintf("--accept=socket,host=127.0.0.1,port=%d;urp;StarOffice.ComponentContext", port),
 	}
 	cmd := exec.Command(exe, args...) //nolint:gosec // G204: launching the discovered LibreOffice executable is the Standalone runtime's purpose (design.md §6.4).
+	cmd.Env = withTempEnv(os.Environ(), dirs.tmp)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	// Own process group so stop can reap the soffice→oosplash→soffice.bin chain.
@@ -81,7 +88,7 @@ func waitReady(parent context.Context, p *process, port int, timeout time.Durati
 		// An exited process never becomes ready; report that ahead of a dial.
 		select {
 		case <-p.done:
-			return fmt.Errorf("standalone: soffice exited before listening on %s", addr)
+			return fmt.Errorf("%w: soffice exited before listening on %s", ErrProcessExited, addr)
 		default:
 		}
 
@@ -98,7 +105,7 @@ func waitReady(parent context.Context, p *process, port int, timeout time.Durati
 			}
 			return fmt.Errorf("standalone: timeout waiting for %s: %w", addr, err)
 		case <-p.done:
-			return fmt.Errorf("standalone: soffice exited before listening on %s", addr)
+			return fmt.Errorf("%w: soffice exited before listening on %s", ErrProcessExited, addr)
 		case <-ticker.C:
 		}
 	}
@@ -111,6 +118,18 @@ func waitReady(parent context.Context, p *process, port int, timeout time.Durati
 // (EPERM/already reaped) or the process is uninterruptible, cmd.Wait may never
 // return, so an unbounded receive here would hang the caller forever.
 func (p *process) stop(timeout time.Duration) error {
+	// Skip signaling when the process has already exited and been reaped,
+	// preventing signals from hitting a reused PID.
+	select {
+	case <-p.done:
+		return nil
+	default:
+	}
+
+	if p.cmd == nil || p.cmd.Process == nil {
+		return nil
+	}
+
 	// A process that already exited cannot be signaled; p.done below is the
 	// authoritative outcome, so the graceful-signal error is benign.
 	_ = platform.GracefulSignal(p.cmd.Process)
@@ -119,6 +138,12 @@ func (p *process) stop(timeout time.Duration) error {
 	case <-p.done:
 		return nil
 	case <-time.After(timeout):
+	}
+
+	select {
+	case <-p.done:
+		return nil
+	default:
 	}
 
 	killErr := platform.KillGroup(p.cmd.Process)
@@ -132,4 +157,22 @@ func (p *process) stop(timeout time.Duration) error {
 		return fmt.Errorf("standalone: kill process %d: %w; process did not exit within %s", p.cmd.Process.Pid, killErr, timeout)
 	}
 	return fmt.Errorf("standalone: timeout waiting for process %d to exit within %s after kill", p.cmd.Process.Pid, timeout)
+}
+
+func withTempEnv(base []string, tmpDir string) []string {
+	env := make([]string, 0, len(base)+3)
+	for _, kv := range base {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+
+		if strings.EqualFold(k, "TMPDIR") || strings.EqualFold(k, "TEMP") || strings.EqualFold(k, "TMP") {
+			continue
+		}
+
+		env = append(env, kv)
+	}
+
+	return append(env, "TMPDIR="+tmpDir, "TEMP="+tmpDir, "TMP="+tmpDir)
 }

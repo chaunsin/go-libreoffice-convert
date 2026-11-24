@@ -240,7 +240,6 @@ func TestSuperviseNilProcess(t *testing.T) {
 	}
 	defer func() { _ = r.Close() }()
 
-	r.wg.Add(1)
 	r.supervise(&worker{id: "w1", port: 12345, proc: nil})
 }
 
@@ -259,7 +258,6 @@ func TestSuperviseClosingOrStopCh(t *testing.T) {
 	}
 
 	r.closing = true
-	r.wg.Add(1)
 	r.supervise(w)
 	_ = r.Close()
 }
@@ -284,7 +282,6 @@ func TestSuperviseRestartLimitReachedWithoutLoopback(t *testing.T) {
 		restarts: 1,
 	}
 
-	r.wg.Add(1)
 	r.supervise(w)
 }
 
@@ -311,7 +308,6 @@ func TestSuperviseRestartFailureWithoutLoopback(t *testing.T) {
 		dirs: workerDirs{profile: t.TempDir(), tmp: t.TempDir(), logs: t.TempDir()},
 	}
 
-	r.wg.Add(1)
 	r.supervise(w)
 }
 
@@ -336,7 +332,6 @@ func TestSuperviseRestartNotReadyWithoutLoopback(t *testing.T) {
 		dirs: workerDirs{profile: t.TempDir(), tmp: t.TempDir(), logs: t.TempDir()},
 	}
 
-	r.wg.Add(1)
 	r.supervise(w)
 }
 
@@ -352,8 +347,7 @@ func TestSuperviseStopChInterruptsProcWait(t *testing.T) {
 		proc: &process{done: make(chan struct{})},
 	}
 
-	r.wg.Add(1)
-	go r.supervise(w)
+	r.wg.Go(func() { r.supervise(w) })
 
 	time.Sleep(10 * time.Millisecond)
 
@@ -379,8 +373,7 @@ func TestSuperviseStopChInterruptsBackoff(t *testing.T) {
 		proc: &process{done: done},
 	}
 
-	r.wg.Add(1)
-	go r.supervise(w)
+	r.wg.Go(func() { r.supervise(w) })
 
 	time.Sleep(10 * time.Millisecond)
 

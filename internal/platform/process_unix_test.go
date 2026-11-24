@@ -193,6 +193,23 @@ func TestSignalInvalidProcess(t *testing.T) {
 	}
 }
 
+func TestSetProcessGroupNilCmd(t *testing.T) {
+	SetProcessGroup(nil)
+}
+
+func TestSignalNonPositivePID(t *testing.T) {
+	for _, pid := range []int{0, -1} {
+		proc := &os.Process{Pid: pid}
+		if err := GracefulSignal(proc); err == nil {
+			t.Errorf("GracefulSignal(pid=%d) = nil, want error", pid)
+		}
+
+		if err := KillGroup(proc); err == nil {
+			t.Errorf("KillGroup(pid=%d) = nil, want error", pid)
+		}
+	}
+}
+
 func startHelper(t *testing.T, mode string) *exec.Cmd {
 	t.Helper()
 
