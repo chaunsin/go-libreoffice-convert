@@ -243,17 +243,15 @@ func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option)
 			}
 
 			req := &loconvert.Request{
-				InputPath:    file,
-				OutputPath:   batchDestination(file, outdir, flags.format),
-				OutputFormat: flags.format,
-				Options: map[string]any{
-					"filter":             flags.filterName,
-					"readOnly":           flags.readOnly,
-					"password":           resolved[i],
-					"interactionHandler": policy,
-				},
-				FilterData:  fdata,
-				LoadOptions: lopts,
+				InputPath:          file,
+				OutputPath:         batchDestination(file, outdir, flags.format),
+				OutputFormat:       flags.format,
+				FilterName:         flags.filterName,
+				ReadOnly:           &flags.readOnly,
+				Password:           resolved[i],
+				InteractionHandler: policy,
+				FilterData:         fdata,
+				LoadOptions:        lopts,
 			}
 
 			select {

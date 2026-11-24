@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -108,7 +107,7 @@ func TestM0RealLibreOffice(t *testing.T) {
 
 	// AC-001 requires this return value to match the official SDK client on the
 	// same runtime. The digest makes the comparison exact and order-independent.
-	sort.Strings(list)
+	slices.Sort(list)
 	digest := sha256.Sum256([]byte(strings.Join(list, "\n")))
 
 	t.Logf("getAvailableServiceNames: %d services, sha256(sorted, newline-joined)=%x", len(list), digest)

@@ -4,11 +4,11 @@
 package uno
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
@@ -35,17 +35,6 @@ type RuntimeInfo struct {
 	Version     string
 	BuildID     string
 	Platform    string
-}
-
-// Filter is one FilterFactory record joined with TypeDetection extension hints.
-// Extensions never come from a hard-coded format-to-filter mapping.
-type Filter struct {
-	Name            string
-	UIName          string
-	DocumentService string
-	Type            string
-	Flags           int32
-	Extensions      []string
 }
 
 // Capabilities is an immutable snapshot built by DiscoverCapabilities. Accessors
@@ -190,7 +179,7 @@ func readFilters(ctx context.Context, factory, detection *Object, names []string
 		filters = append(filters, filter)
 	}
 
-	slices.SortFunc(filters, func(a, b Filter) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(filters, func(a, b Filter) int { return cmp.Compare(a.Name, b.Name) })
 	return filters, nil
 }
 

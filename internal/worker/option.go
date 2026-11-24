@@ -63,62 +63,6 @@ type Config struct {
 // Option mutates Config.
 type Option func(*Config)
 
-func (c *Config) validate() error {
-	if c.HealthCheckInterval <= 0 {
-		return errors.New("pool: health check interval must be positive")
-	}
-
-	if c.HealthCheckTimeout <= 0 {
-		return errors.New("pool: health check timeout must be positive")
-	}
-
-	if c.HealthCheckFailures < 1 {
-		return errors.New("pool: health check failure threshold must be >= 1")
-	}
-
-	if c.DialTimeout <= 0 {
-		return errors.New("pool: dial timeout must be positive")
-	}
-
-	if c.Logger == nil {
-		return errors.New("pool: logger must not be nil")
-	}
-
-	if c.Dial == nil {
-		return errors.New("pool: dial function must not be nil")
-	}
-
-	if c.MaxTasksPerWorker < 0 {
-		return errors.New("pool: max tasks per worker must be >= 0")
-	}
-
-	if c.MaxWorkerLifetime < 0 {
-		return errors.New("pool: max worker lifetime must be >= 0")
-	}
-
-	p := c.ReconnectPolicy
-	if p.MaxAttempts < 1 {
-		return errors.New("pool: reconnect attempts must be >= 1")
-	}
-
-	if p.InitialInterval <= 0 {
-		return errors.New("pool: reconnect initial interval must be positive")
-	}
-
-	if p.BackoffFactor < 1 {
-		return errors.New("pool: reconnect backoff factor must be >= 1")
-	}
-
-	if p.MaxInterval < p.InitialInterval {
-		return errors.New("pool: reconnect max interval must be >= initial interval")
-	}
-
-	if p.TotalWindow <= 0 {
-		return errors.New("pool: reconnect total window must be positive")
-	}
-	return nil
-}
-
 // WithHealthCheck overrides the periodic health check tuning (A9 defaults:
 // 10s period, 5s probe timeout, 3 consecutive failures).
 func WithHealthCheck(interval, timeout time.Duration, failures int) Option {
@@ -204,6 +148,62 @@ func ValidateEndpoints(endpoints []string) ([]string, error) {
 		out = append(out, ep)
 	}
 	return out, nil
+}
+
+func (c *Config) validate() error {
+	if c.HealthCheckInterval <= 0 {
+		return errors.New("pool: health check interval must be positive")
+	}
+
+	if c.HealthCheckTimeout <= 0 {
+		return errors.New("pool: health check timeout must be positive")
+	}
+
+	if c.HealthCheckFailures < 1 {
+		return errors.New("pool: health check failure threshold must be >= 1")
+	}
+
+	if c.DialTimeout <= 0 {
+		return errors.New("pool: dial timeout must be positive")
+	}
+
+	if c.Logger == nil {
+		return errors.New("pool: logger must not be nil")
+	}
+
+	if c.Dial == nil {
+		return errors.New("pool: dial function must not be nil")
+	}
+
+	if c.MaxTasksPerWorker < 0 {
+		return errors.New("pool: max tasks per worker must be >= 0")
+	}
+
+	if c.MaxWorkerLifetime < 0 {
+		return errors.New("pool: max worker lifetime must be >= 0")
+	}
+
+	p := c.ReconnectPolicy
+	if p.MaxAttempts < 1 {
+		return errors.New("pool: reconnect attempts must be >= 1")
+	}
+
+	if p.InitialInterval <= 0 {
+		return errors.New("pool: reconnect initial interval must be positive")
+	}
+
+	if p.BackoffFactor < 1 {
+		return errors.New("pool: reconnect backoff factor must be >= 1")
+	}
+
+	if p.MaxInterval < p.InitialInterval {
+		return errors.New("pool: reconnect max interval must be >= initial interval")
+	}
+
+	if p.TotalWindow <= 0 {
+		return errors.New("pool: reconnect total window must be positive")
+	}
+	return nil
 }
 
 // endpointDuplicateKey builds a stable identity for duplicate detection only.

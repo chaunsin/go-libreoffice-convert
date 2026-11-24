@@ -152,7 +152,7 @@ func (d *decoder) readType() (*unotype.Type, error) {
 		if flags&0x80 != 0 {
 			return nil, fmt.Errorf("urp: cache flag set on simple type %s", tc)
 		}
-		return unotype.SimpleType(tc), nil
+		return tc.Type(), nil
 	}
 
 	switch tc {
@@ -167,8 +167,12 @@ func (d *decoder) readType() (*unotype.Type, error) {
 	}
 
 	if flags&0x80 == 0 {
+		if idx == cacheIgnore {
+			return nil, fmt.Errorf("urp: unknown type cache index %d", idx)
+		}
+
 		t := d.state.types.get(idx)
-		if idx == cacheIgnore || t == nil {
+		if t == nil {
 			return nil, fmt.Errorf("urp: unknown type cache index %d", idx)
 		}
 		return t, nil
@@ -242,8 +246,12 @@ func (d *decoder) readTid() (string, error) {
 	}
 
 	if tid == "" {
+		if idx == cacheIgnore {
+			return "", fmt.Errorf("urp: unknown TID cache index %d", idx)
+		}
+
 		cached := d.state.tids.get(idx)
-		if idx == cacheIgnore || cached == "" {
+		if cached == "" {
 			return "", fmt.Errorf("urp: unknown TID cache index %d", idx)
 		}
 		return cached, nil

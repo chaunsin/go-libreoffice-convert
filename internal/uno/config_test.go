@@ -21,7 +21,7 @@ func TestM2ConfigAccess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	node, err := ConfigNode(ctx, s, productNode)
+	node, err := s.ConfigNode(ctx, productNode)
 	if err != nil {
 		t.Fatalf("ConfigNode(%s): %v", productNode, err)
 	}

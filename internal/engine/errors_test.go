@@ -177,6 +177,28 @@ func TestErrorMessageShape(t *testing.T) {
 	}
 }
 
+// TestEncryptedEvidenceClassification covers both observed failure shapes:
+// ODF returns a null reference, encrypted OOXML raises an URP exception.
+func TestEncryptedEvidenceClassification(t *testing.T) {
+	causes := []error{
+		uno.ErrLoadAborted,
+		errors.New("urp: remote com.sun.star.lang.IllegalArgumentException: type detection aborted"),
+	}
+
+	for _, cause := range causes {
+		marked := chainedError{sentinel: errEncryptedEvidence, cause: cause}
+
+		code, sentinel := codeOf(OpLoad, marked)
+		if code != CodeEncryptedDocument || !errors.Is(sentinel, ErrEncryptedDocument) {
+			t.Fatalf("cause %v classified as %s / %v", cause, code, sentinel)
+		}
+
+		if !errors.Is(marked, cause) {
+			t.Fatalf("cause chain lost: %v", marked)
+		}
+	}
+}
+
 // remote builds a remote exception chain the way urp.Conn.deliver does.
 func remote(typeName string) error {
 	return &urp.RemoteError{Type: &unotype.Type{Class: unotype.ClassException, Name: typeName}, Message: "boom"}

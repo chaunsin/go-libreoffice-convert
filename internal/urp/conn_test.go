@@ -726,6 +726,355 @@ func TestDialConnHandshakeFailure(t *testing.T) {
 	}
 }
 
+// L1: timed-out calls keep their pending entry for a late reply, but only for
+// a bounded grace period; Close releases everything immediately.
+
+func TestCallTimeoutPendingSweptAfterTTL(t *testing.T) {
+	c, p := negotiatedPair(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := make(chan error, 1)
+
+	go func() {
+		_, _, err := c.Call(ctx, "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
+		ch <- err
+	}()
+
+	req := p.nextRequest(t)
+
+	cancel()
+
+	if err := <-ch; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Call error = %v, want context.Canceled", err)
+	}
+
+	c.mu.Lock()
+	_, kept := c.pending[req.TID]
+	_, stamped := c.expired[req.TID]
+	c.mu.Unlock()
+
+	if !kept || !stamped {
+		t.Fatalf("pending kept = %v, expired stamped = %v, want both true", kept, stamped)
+	}
+
+	// Age the entry past the TTL without waiting for it.
+	c.mu.Lock()
+	c.expired[req.TID] = time.Now().Add(-time.Second)
+	c.mu.Unlock()
+
+	ch2 := make(chan error, 1)
+
+	go func() {
+		_, _, err := c.Call(context.Background(), "oid-2", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
+		ch2 <- err
+	}()
+
+	req2 := p.nextRequest(t)
+	p.reply(t, &Reply{TID: req2.TID, Method: unotype.MethodQueryInterface, Return: unotype.Any{Type: unotype.TypeVoid}})
+
+	if err := <-ch2; err != nil {
+		t.Fatalf("Call after sweep: %v", err)
+	}
+
+	c.mu.Lock()
+	_, still := c.pending[req.TID]
+	n := len(c.pending)
+	c.mu.Unlock()
+
+	if still || n != 0 {
+		t.Fatalf("expired pending entry survived: still = %v, pending = %d", still, n)
+	}
+}
+
+func TestRepeatedTimeoutsBounded(t *testing.T) {
+	c, p := negotiatedPair(t)
+
+	const n = 50
+
+	for range n {
+		ctx, cancel := context.WithCancel(context.Background())
+		ch := make(chan error, 1)
+
+		go func() {
+			_, _, err := c.Call(ctx, "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
+			ch <- err
+		}()
+
+		p.nextRequest(t)
+		cancel()
+
+		if err := <-ch; !errors.Is(err, context.Canceled) {
+			t.Fatalf("Call error = %v, want context.Canceled", err)
+		}
+	}
+
+	c.mu.Lock()
+	if len(c.pending) != n || len(c.expired) != n {
+		c.mu.Unlock()
+		t.Fatalf("pending = %d, expired = %d, want %d each", len(c.pending), len(c.expired), n)
+	}
+
+	for tid := range c.expired {
+		c.expired[tid] = time.Now().Add(-time.Second)
+	}
+	c.mu.Unlock()
+
+	ch := make(chan error, 1)
+
+	go func() {
+		_, _, err := c.Call(context.Background(), "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
+		ch <- err
+	}()
+
+	req := p.nextRequest(t)
+	p.reply(t, &Reply{TID: req.TID, Method: unotype.MethodQueryInterface, Return: unotype.Any{Type: unotype.TypeVoid}})
+
+	if err := <-ch; err != nil {
+		t.Fatalf("Call after sweep: %v", err)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if len(c.pending) != 0 || len(c.expired) != 0 {
+		t.Fatalf("pending = %d, expired = %d after sweep, want 0", len(c.pending), len(c.expired))
+	}
+}
+
+func TestLateReplyAfterTTLFailsConnection(t *testing.T) {
+	c, p := negotiatedPair(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := make(chan error, 1)
+
+	go func() {
+		_, _, err := c.Call(ctx, "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
+		ch <- err
+	}()
+
+	req := p.nextRequest(t)
+
+	cancel()
+
+	if err := <-ch; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Call error = %v, want context.Canceled", err)
+	}
+
+	c.mu.Lock()
+	c.expired[req.TID] = time.Now().Add(-time.Second)
+	c.mu.Unlock()
+
+	ch2 := make(chan error, 1)
+
+	go func() {
+		_, _, err := c.Call(context.Background(), "oid-2", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
+		ch2 <- err
+	}()
+
+	// The new call sweeps the aged entry; the late reply then arrives for a
+	// TID the connection no longer knows, which is a protocol error.
+	p.nextRequest(t)
+	p.reply(t, &Reply{TID: req.TID, Method: unotype.MethodQueryInterface, Return: unotype.Any{Type: unotype.TypeVoid}})
+
+	waitValue(t, c.done, "late reply after the TTL to terminate the connection")
+
+	if err := <-ch2; err == nil {
+		t.Fatal("Call survived the protocol error")
+	}
+}
+
+func TestCloseClearsPending(t *testing.T) {
+	c, p := negotiatedPair(t)
+	ch := make(chan error, 1)
+
+	go func() {
+		_, _, err := c.Call(context.Background(), "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
+		ch <- err
+	}()
+
+	p.nextRequest(t)
+
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if err := <-ch; err == nil {
+		t.Fatal("Call survived Close")
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if len(c.pending) != 0 || len(c.waiters) != 0 || len(c.expired) != 0 {
+		t.Fatalf("tables not cleared: pending=%d waiters=%d expired=%d", len(c.pending), len(c.waiters), len(c.expired))
+	}
+}
+
+// L2: a stalled peer must produce backpressure instead of unbounded queue
+// growth, and the connection must recover once the peer drains.
+
+func TestWriteQueueBackpressure(t *testing.T) {
+	c, p := negotiatedPair(t)
+
+	// The peer stops reading once its incoming buffer is full, so writeLoop
+	// blocks on the socket and the queue fills up.
+	sent := 0
+
+	var fullErr error
+
+	for range maxQueueLen + 64 {
+		err := c.Release("oid-1", unotype.TypeXInterface)
+		if err != nil {
+			fullErr = err
+			break
+		}
+
+		sent++
+	}
+
+	if !errors.Is(fullErr, ErrQueueFull) {
+		t.Fatalf("Release error = %v, want ErrQueueFull", fullErr)
+	}
+
+	c.mu.Lock()
+	connErr := c.err
+	c.mu.Unlock()
+
+	if connErr != nil {
+		t.Fatalf("backpressure failed the connection: %v", connErr)
+	}
+
+	for range sent {
+		p.nextRequest(t)
+	}
+
+	if err := c.Release("oid-1", unotype.TypeXInterface); err != nil {
+		t.Fatalf("Release after drain: %v", err)
+	}
+
+	p.nextRequest(t)
+}
+
+// M2: the initial dial must fail within a bounded time on a blackhole
+// endpoint and must respect the caller's context.
+
+func TestDialBlackholeFailsWithinTimeout(t *testing.T) {
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := dial(context.Background(), "10.255.255.1:9", NewRegistry(), 200*time.Millisecond)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("dial to a blackhole address succeeded, want error")
+		}
+	case <-time.After(6 * time.Second):
+		err := <-done
+		t.Fatalf("dial did not fail within the timeout (eventual error: %v)", err)
+	}
+}
+
+func TestDialRespectsContext(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+
+	_, err := Dial(ctx, "10.255.255.1:9", NewRegistry())
+	if err == nil {
+		t.Fatal("dial to a blackhole address succeeded, want error")
+	}
+
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("dial took %v, want it to respect the context deadline", elapsed)
+	}
+}
+
+func TestDialLocalAcceptor(t *testing.T) {
+	checkLoopbackAccess(t)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	t.Cleanup(func() { _ = ln.Close() })
+
+	type result struct {
+		c   *Conn
+		err error
+	}
+
+	ch := make(chan result, 1)
+
+	go func() {
+		conn, dialErr := Dial(context.Background(), ln.Addr().String(), testRegistry())
+		if dialErr != nil {
+			_ = ln.Close()
+		}
+
+		ch <- result{conn, dialErr}
+	}()
+
+	nc, err := ln.Accept()
+	if err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+
+	t.Cleanup(func() { _ = nc.Close() })
+
+	p := newFakePeer(nc)
+
+	req := p.nextRequest(t)
+	p.reply(t, &Reply{TID: req.TID, Method: MethodRequestChange, Return: int32(1)})
+
+	commit := p.nextRequest(t)
+	p.reply(t, &Reply{TID: commit.TID, Method: MethodCommitChange})
+
+	got := waitValue(t, ch, "Dial")
+	if got.err != nil {
+		t.Fatalf("Dial: %v", got.err)
+	}
+
+	t.Cleanup(func() { _ = got.c.Close() })
+
+	if !got.c.CurrentContextMode() {
+		t.Fatal("CurrentContext mode off after the Dial handshake")
+	}
+}
+
+func checkLoopbackAccess(t *testing.T) {
+	t.Helper()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("skipping: loopback listen unavailable in sandbox: %v", err)
+	}
+
+	defer func() { _ = ln.Close() }()
+
+	done := make(chan error, 1)
+
+	go func() {
+		conn, dialErr := net.DialTimeout("tcp", ln.Addr().String(), 100*time.Millisecond)
+		if dialErr == nil {
+			_ = conn.Close()
+		}
+
+		done <- dialErr
+	}()
+
+	select {
+	case dialErr := <-done:
+		if dialErr != nil {
+			t.Skipf("skipping: loopback dial unavailable in sandbox: %v", dialErr)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Skip("skipping: loopback dial timed out in sandbox")
+	}
+}
+
 func newFakePeer(nc net.Conn) *fakePeer {
 	p := &fakePeer{
 		nc:       nc,

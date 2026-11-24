@@ -268,7 +268,7 @@ func TestConfigNodeErrorPathsRelease(t *testing.T) {
 
 			base := trackedCount(s)
 
-			if _, err := ConfigNode(context.Background(), s, productNode); err == nil {
+			if _, err := s.ConfigNode(context.Background(), productNode); err == nil {
 				t.Fatal("ConfigNode accepted a failing node")
 			}
 
@@ -291,7 +291,7 @@ func TestConfigNodeReleasesIntermediateInterface(t *testing.T) {
 
 	base := trackedCount(s)
 
-	access, err := ConfigNode(context.Background(), s, productNode)
+	access, err := s.ConfigNode(context.Background(), productNode)
 	if err != nil {
 		t.Fatalf("ConfigNode: %v", err)
 	}
@@ -300,13 +300,25 @@ func TestConfigNodeReleasesIntermediateInterface(t *testing.T) {
 		t.Fatalf("refs = %d after ConfigNode, want %d (only the access view)", got, base+1)
 	}
 
-	if err := access.Release(); err != nil {
-		t.Fatalf("access Release: %v", err)
+	if relErr := access.Release(); relErr != nil {
+		t.Fatalf("access Release: %v", relErr)
 	}
 
 	if got := trackedCount(s); got != base {
 		t.Fatalf("refs = %d after access Release, want %d", got, base)
 	}
+
+	// Verify legacy ConfigNode function wrapper and nil session guard.
+	if _, nilErr := ConfigNode(context.Background(), nil, productNode); nilErr == nil {
+		t.Fatal("ConfigNode accepted nil session")
+	}
+
+	node2, err := ConfigNode(context.Background(), s, productNode)
+	if err != nil {
+		t.Fatalf("ConfigNode wrapper: %v", err)
+	}
+
+	_ = node2.Release()
 }
 
 // discoverHandle scripts the full DiscoverCapabilities chain: the bootstrap,

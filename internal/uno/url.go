@@ -28,6 +28,12 @@ type Descriptor struct {
 // Param returns the value for a case-insensitive key, or "" when absent.
 func (d Descriptor) Param(key string) string { return d.Params[strings.ToLower(key)] }
 
+// LookupParam returns the value for a case-insensitive key and whether it was present.
+func (d Descriptor) LookupParam(key string) (string, bool) {
+	v, ok := d.Params[strings.ToLower(key)]
+	return v, ok
+}
+
 // URL is a parsed UNO URL (include/cppuhelper/unourl.hxx ABNF and
 // cppuhelper/source/unourl.cxx, core commit 34554daa75201720d66f503661ab6a6ea558eb73):
 //
@@ -83,6 +89,35 @@ func FileURL(path string) (string, error) {
 	return fileURLFromSlashAbs(filepath.ToSlash(abs)), nil
 }
 
+// SocketAddr returns host:port for a socket connection URL. An absent host
+// defaults to localhost, as the official connector does
+// (io/source/connector/connector.cxx:100-103).
+func (u *URL) SocketAddr() (string, error) {
+	if u.Connection.Name != "socket" {
+		return "", fmt.Errorf("uno: connection %q is not socket", u.Connection.Name)
+	}
+
+	if u.Protocol.Name != "urp" {
+		return "", fmt.Errorf("uno: protocol %q is not urp", u.Protocol.Name)
+	}
+
+	host, ok := u.Connection.LookupParam("host")
+	if !ok {
+		host = "localhost"
+	}
+
+	port := u.Connection.Param("port")
+
+	// The connector truncates the port to sal_uInt16 instead of validating it
+	// (connector.cxx:104-106); rejecting out-of-range values fails faster and
+	// avoids silently connecting to a different port.
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return "", fmt.Errorf("uno: invalid port %q", port)
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
 func parseDescriptor(s string) (Descriptor, error) {
 	fields := strings.Split(s, ",")
 	if !isName(fields[0]) {
@@ -107,35 +142,6 @@ func parseDescriptor(s string) (Descriptor, error) {
 		d.Params[key] = unescape(value)
 	}
 	return d, nil
-}
-
-// SocketAddr returns host:port for a socket connection URL. An absent host
-// defaults to localhost, as the official connector does
-// (io/source/connector/connector.cxx:100-103).
-func (u *URL) SocketAddr() (string, error) {
-	if u.Connection.Name != "socket" {
-		return "", fmt.Errorf("uno: connection %q is not socket", u.Connection.Name)
-	}
-
-	if u.Protocol.Name != "urp" {
-		return "", fmt.Errorf("uno: protocol %q is not urp", u.Protocol.Name)
-	}
-
-	host, ok := u.Connection.Params["host"]
-	if !ok {
-		host = "localhost"
-	}
-
-	port := u.Connection.Param("port")
-
-	// The connector truncates the port to sal_uInt16 instead of validating it
-	// (connector.cxx:104-106); rejecting out-of-range values fails faster and
-	// avoids silently connecting to a different port.
-	n, err := strconv.Atoi(port)
-	if err != nil || n < 1 || n > 65535 {
-		return "", fmt.Errorf("uno: invalid port %q", port)
-	}
-	return net.JoinHostPort(host, port), nil
 }
 
 func isName(s string) bool {

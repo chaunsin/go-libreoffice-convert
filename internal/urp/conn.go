@@ -74,10 +74,9 @@ const pendingReplyTTL = 30 * time.Second
 // 1.5x the TTL even when the connection goes idle and no further Call happens.
 const pendingSweepInterval = pendingReplyTTL / 2
 
-// dialTimeout bounds the initial TCP connect. Loopback and LAN acceptors
+// defaultDialTimeout bounds the initial TCP connect. Loopback and LAN acceptors
 // answer in milliseconds; the worker layer may impose a shorter deadline.
-// A variable so tests can shorten it.
-var dialTimeout = 10 * time.Second
+const defaultDialTimeout = 10 * time.Second
 
 // Conn is a URP connection to a LibreOffice bridge.
 //
@@ -130,13 +129,14 @@ func NewConn(nc net.Conn, reg *unotype.Registry) *Conn {
 
 // Dial connects to a LibreOffice acceptor and completes protocol negotiation.
 func Dial(ctx context.Context, addr string, reg *unotype.Registry) (*Conn, error) {
-	d := net.Dialer{Timeout: dialTimeout}
+	return dial(ctx, addr, reg, defaultDialTimeout)
+}
 
-	nc, err := d.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return nil, fmt.Errorf("urp: dial %s: %w", addr, err)
-	}
-
+// DialConn completes protocol negotiation over an already-established
+// connection (design.md §5.1: the bridge only consumes a net.Conn). Ownership
+// of nc transfers to the returned Conn immediately; on failure nc is already
+// closed, so the caller must not close it again.
+func DialConn(ctx context.Context, nc net.Conn, reg *unotype.Registry) (*Conn, error) {
 	c := NewConn(nc, reg)
 	if err := c.Handshake(ctx); err != nil {
 		_ = c.Close()
@@ -145,11 +145,14 @@ func Dial(ctx context.Context, addr string, reg *unotype.Registry) (*Conn, error
 	return c, nil
 }
 
-// DialConn completes protocol negotiation over an already-established
-// connection (design.md §5.1: the bridge only consumes a net.Conn). Ownership
-// of nc transfers to the returned Conn immediately; on failure nc is already
-// closed, so the caller must not close it again.
-func DialConn(ctx context.Context, nc net.Conn, reg *unotype.Registry) (*Conn, error) {
+func dial(ctx context.Context, addr string, reg *unotype.Registry, timeout time.Duration) (*Conn, error) {
+	d := net.Dialer{Timeout: timeout}
+
+	nc, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("urp: dial %s: %w", addr, err)
+	}
+
 	c := NewConn(nc, reg)
 	if err := c.Handshake(ctx); err != nil {
 		_ = c.Close()

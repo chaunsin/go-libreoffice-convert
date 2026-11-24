@@ -7,7 +7,6 @@ package platform
 
 import (
 	"bufio"
-	"errors"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -208,7 +207,7 @@ func startHelper(t *testing.T, mode string) *exec.Cmd {
 	reader := bufio.NewReader(stdout)
 
 	line, err := reader.ReadString('\n')
-	if err != nil || (!errors.Is(err, nil) && line == "") {
+	if err != nil || line != "READY\n" {
 		t.Fatalf("failed waiting for helper readiness: %v", err)
 	}
 

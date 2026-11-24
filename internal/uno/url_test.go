@@ -47,6 +47,14 @@ func TestParseURLCaseInsensitiveNamesAndKeys(t *testing.T) {
 	if u.Connection.Param("host") != "localhost" || u.Connection.Param("PORT") != "2002" {
 		t.Fatalf("params = %v", u.Connection.Params)
 	}
+
+	if val, ok := u.Connection.LookupParam("host"); !ok || val != "localhost" {
+		t.Fatalf("LookupParam(host) = %q, %v", val, ok)
+	}
+
+	if _, ok := u.Connection.LookupParam("absent"); ok {
+		t.Fatal("LookupParam(absent) returned ok = true")
+	}
 	// The object name stays case sensitive.
 	if u.Object != "StarOffice.ComponentContext" {
 		t.Fatalf("object = %q", u.Object)

@@ -41,7 +41,12 @@ func NewTCP() *TCPTransport {
 // DialContext implements Transport. The returned connection is the raw
 // net.Conn; the caller (UNO client) owns it and must Close it.
 func (t *TCPTransport) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	conn, err := t.Dialer.DialContext(ctx, network, address)
+	dialer := t.Dialer
+	if dialer == nil {
+		dialer = &net.Dialer{}
+	}
+
+	conn, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
 		return nil, fmt.Errorf("transport: tcp dial %s: %w", address, err)
 	}

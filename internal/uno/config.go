@@ -24,7 +24,7 @@ const (
 // used by filter/source/pdf/pdfexport.cxx. The caller can use XNameAccess
 // methods on the returned object to inspect individual values and must
 // Release it when done.
-func ConfigNode(ctx context.Context, s *Session, path string) (*Object, error) {
+func (s *Session) ConfigNode(ctx context.Context, path string) (*Object, error) {
 	if path == "" {
 		return nil, errors.New("uno: empty configuration node path")
 	}
@@ -63,8 +63,16 @@ func ConfigNode(ctx context.Context, s *Session, path string) (*Object, error) {
 	return access, nil
 }
 
+// ConfigNode opens a read-only view of a LibreOffice configuration node.
+func ConfigNode(ctx context.Context, s *Session, path string) (*Object, error) {
+	if s == nil {
+		return nil, errors.New("uno: nil session")
+	}
+	return s.ConfigNode(ctx, path)
+}
+
 func readRuntimeInfo(ctx context.Context, s *Session) (RuntimeInfo, error) {
-	node, err := ConfigNode(ctx, s, productNode)
+	node, err := s.ConfigNode(ctx, productNode)
 	if err != nil {
 		return RuntimeInfo{}, err
 	}

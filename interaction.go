@@ -61,17 +61,6 @@ func (f InteractionHandlerFunc) Handle(ctx context.Context, ev InteractionEvent)
 	return f(ctx, ev)
 }
 
-// handlerAdapter bridges the public InteractionHandler to the internal interaction.Policy.
-type handlerAdapter struct{ h InteractionHandler }
-
-func (a handlerAdapter) Handle(ctx context.Context, ev interaction.Event) interaction.Response {
-	out := a.h.Handle(ctx, toPublicEvent(ev))
-	return interaction.Response{
-		Choice:   toInternalChoice(out.Choice),
-		Password: out.Password,
-	}
-}
-
 // Built-in policies exported for SDK and CLI use. Each wraps an internal policy
 // and implements the public InteractionHandler interface.
 
@@ -123,6 +112,17 @@ func NewPasswordAwareInteractionHandler(password string) *PasswordAwareInteracti
 func (h PasswordAwareInteractionHandler) Handle(ctx context.Context, ev InteractionEvent) InteractionResponse {
 	r := h.inner.Handle(ctx, toInternalEvent(ev))
 	return fromInternalResponse(r)
+}
+
+// handlerAdapter bridges the public InteractionHandler to the internal interaction.Policy.
+type handlerAdapter struct{ h InteractionHandler }
+
+func (a handlerAdapter) Handle(ctx context.Context, ev interaction.Event) interaction.Response {
+	out := a.h.Handle(ctx, toPublicEvent(ev))
+	return interaction.Response{
+		Choice:   toInternalChoice(out.Choice),
+		Password: out.Password,
+	}
 }
 
 // toInternalEvent converts a public event to the internal policy event.

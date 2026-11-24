@@ -19,6 +19,17 @@ var (
 	ErrAmbiguousFilter   = errors.New("uno: ambiguous export filter")
 )
 
+// Filter is one FilterFactory record joined with TypeDetection extension hints.
+// Extensions never come from a hard-coded format-to-filter mapping.
+type Filter struct {
+	Name            string
+	UIName          string
+	DocumentService string
+	Type            string
+	Flags           int32
+	Extensions      []string
+}
+
 // NormalizeFormat returns the canonical user-facing format identifier. A UNO
 // FilterName is deliberately not normalized by this function.
 func NormalizeFormat(format string) string {

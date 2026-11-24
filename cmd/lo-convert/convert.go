@@ -185,17 +185,15 @@ func cmdConvert(ctx context.Context, args []string, cfg func() []loconvert.Optio
 	}()
 
 	res, err := c.Convert(cmdCtx, &loconvert.Request{
-		InputPath:    src,
-		OutputPath:   dst,
-		OutputFormat: flags.format,
-		Options: map[string]any{
-			"filter":             flags.filterName,
-			"readOnly":           flags.readOnly,
-			"password":           pw,
-			"interactionHandler": policy,
-		},
-		FilterData:  fdata,
-		LoadOptions: lopts,
+		InputPath:          src,
+		OutputPath:         dst,
+		OutputFormat:       flags.format,
+		FilterName:         flags.filterName,
+		ReadOnly:           &flags.readOnly,
+		Password:           pw,
+		InteractionHandler: policy,
+		FilterData:         fdata,
+		LoadOptions:        lopts,
 	})
 	if err != nil {
 		_, _ = fmt.Fprint(os.Stderr, convertFailureLine(src, res, err))

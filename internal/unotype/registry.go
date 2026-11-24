@@ -111,12 +111,14 @@ func (r *Registry) Register(t *Type) {
 // Lookup resolves a canonical UNO type name. Sequence names are derived from
 // their component type; every other name must have been registered.
 //
-// Error messages keep the historical "urp: " prefix: they are a presentation
-// detail (callers classify with errors.Is, see urp.ErrProtocol) and must not
-// change for callers that log or display them.
+// Lookup is safe for concurrent use only if all queried types (including derived
+// sequences) have already been registered, or when called from a single
+// goroutine (such as the connection's read loop). It mutates the internal
+// types map when deriving sequence types, so concurrent Lookup calls that
+// derive unregistered sequence types are not safe without external synchronization.
 func (r *Registry) Lookup(name string) (*Type, error) {
 	if len(name) > maxTypeNameLen {
-		return nil, fmt.Errorf("urp: type name of %d bytes exceeds limit %d", len(name), maxTypeNameLen)
+		return nil, fmt.Errorf("unotype: type name of %d bytes exceeds limit %d", len(name), maxTypeNameLen)
 	}
 
 	if t, ok := r.types[name]; ok {
@@ -124,7 +126,7 @@ func (r *Registry) Lookup(name string) (*Type, error) {
 	}
 
 	if !strings.HasPrefix(name, "[]") {
-		return nil, fmt.Errorf("urp: unknown type %q", name)
+		return nil, fmt.Errorf("unotype: unknown type %q", name)
 	}
 
 	// Strip "[]" prefixes iteratively: recursion would let a hostile name
@@ -140,7 +142,7 @@ func (r *Registry) Lookup(name string) (*Type, error) {
 		depth++
 
 		if depth > maxSequenceDepth {
-			return nil, fmt.Errorf("urp: sequence nesting in %q exceeds %d levels", name, maxSequenceDepth)
+			return nil, fmt.Errorf("unotype: sequence nesting in %q exceeds %d levels", name, maxSequenceDepth)
 		}
 
 		if t, ok := r.types[elemName]; ok {
@@ -149,19 +151,19 @@ func (r *Registry) Lookup(name string) (*Type, error) {
 		}
 
 		if !strings.HasPrefix(elemName, "[]") {
-			return nil, fmt.Errorf("urp: unknown type %q", elemName)
+			return nil, fmt.Errorf("unotype: unknown type %q", elemName)
 		}
 	}
 
 	if len(r.types)+depth > maxRegistryEntries {
-		return nil, fmt.Errorf("urp: type registry is full (%d entries)", maxRegistryEntries)
+		return nil, fmt.Errorf("unotype: type registry is full (%d entries)", maxRegistryEntries)
 	}
 
 	t := elem
 	for range depth {
 		// unmarshal.cxx:170-191 rejects sequences of void or exception.
 		if t.Class == ClassVoid || t.Class == ClassException {
-			return nil, fmt.Errorf("urp: sequence of %s is not allowed", t.Name)
+			return nil, fmt.Errorf("unotype: sequence of %s is not allowed", t.Name)
 		}
 
 		t = SequenceOf(t)

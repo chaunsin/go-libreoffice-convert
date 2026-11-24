@@ -56,8 +56,10 @@ func (h *handshake) start(c *Conn) error {
 
 func (h *handshake) sendRequestChange(c *Conn) error {
 	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Errorf("urp: generate handshake nonce: %w", err)
+	}
 
-	_, _ = rand.Read(b[:])
 	h.random = int32(binary.BigEndian.Uint32(b[:]))
 	h.mode = modeRequested
 	h.kind = kindRequestChange

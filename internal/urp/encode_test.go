@@ -5,7 +5,9 @@ package urp
 
 import (
 	"bytes"
+	"encoding/binary"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
@@ -378,6 +380,115 @@ func TestSimpleClass(t *testing.T) {
 		if simpleClass(class) {
 			t.Fatalf("TypeClass(%d) should not be simple", class)
 		}
+	}
+}
+
+func TestDecodeCacheIgnoreAndOutOfBounds(t *testing.T) {
+	// 1. readType with cache-reference flag (0x80 bit clear) and cacheIgnore index (0xFFFF)
+	typePayload := []byte{
+		byte(unotype.ClassStruct), // flags & 0x80 == 0, class = ClassStruct
+		0xFF, 0xFF,                // cacheIgnore (0xFFFF)
+	}
+
+	d := newDecoder(typePayload, NewRegistry(), &readerState{})
+	if _, err := d.readType(); err == nil {
+		t.Fatal("readType with cacheIgnore succeeded, want error")
+	}
+
+	// readType with out-of-bounds cache index (> 256)
+	typeOutOfBounds := []byte{
+		byte(unotype.ClassStruct),
+		0x01, 0x00, // index 256 >= cacheSize (256)
+	}
+
+	d = newDecoder(typeOutOfBounds, NewRegistry(), &readerState{})
+	if _, err := d.readType(); err == nil {
+		t.Fatal("readType with out-of-bounds index succeeded, want error")
+	}
+
+	// 2. readTid with empty tid and cacheIgnore (0xFFFF)
+	tidPayload := []byte{
+		0x00,       // empty bytes (len = 0)
+		0xFF, 0xFF, // cacheIgnore (0xFFFF)
+	}
+
+	d = newDecoder(tidPayload, NewRegistry(), &readerState{})
+	if _, err := d.readTid(); err == nil {
+		t.Fatal("readTid with cacheIgnore succeeded, want error")
+	}
+
+	// readTid with out-of-bounds cache index (> 256)
+	tidOutOfBounds := []byte{
+		0x00,
+		0x01, 0x00, // index 256
+	}
+
+	d = newDecoder(tidOutOfBounds, NewRegistry(), &readerState{})
+	if _, err := d.readTid(); err == nil {
+		t.Fatal("readTid with out-of-bounds index succeeded, want error")
+	}
+
+	// 3. readOid with empty oid and out-of-bounds cache index (> 256)
+	oidOutOfBounds := []byte{
+		0x00,       // empty string (len = 0)
+		0x01, 0x00, // index 256
+	}
+
+	d = newDecoder(oidOutOfBounds, NewRegistry(), &readerState{})
+	if _, err := d.readOid(); err == nil {
+		t.Fatal("readOid with out-of-bounds index succeeded, want error")
+	}
+}
+
+// M1: a claimed sequence length must not reserve memory for elements that
+// cannot fit on the wire, and growth must follow decoded elements.
+
+func TestSequenceLengthTightenedByElementSize(t *testing.T) {
+	const n = 1 << 20
+
+	buf := make([]byte, 5+n)
+	buf[0] = 0xFF
+	binary.BigEndian.PutUint32(buf[1:5], n)
+
+	var before, after runtime.MemStats
+
+	runtime.ReadMemStats(&before)
+
+	d := newDecoder(buf, testRegistry(), &readerState{})
+	_, err := d.readValue(unotype.SequenceOf(unotype.TypeLong))
+
+	runtime.ReadMemStats(&after)
+
+	if err == nil {
+		t.Fatal("sequence length beyond the element budget accepted, want error")
+	}
+	// The old cap=n pre-allocation reserved 16 MiB before decoding element one.
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 8<<20 {
+		t.Fatalf("rejected sequence allocated %d bytes, want no large pre-allocation", grew)
+	}
+}
+
+func TestSequenceManyEmptyStrings(t *testing.T) {
+	const n = 100000
+
+	buf := make([]byte, 5+n)
+	buf[0] = 0xFF
+	binary.BigEndian.PutUint32(buf[1:5], n)
+
+	d := newDecoder(buf, testRegistry(), &readerState{})
+
+	v, err := d.readValue(unotype.SequenceOf(unotype.TypeString))
+	if err != nil {
+		t.Fatalf("readValue: %v", err)
+	}
+
+	items, ok := v.([]any)
+	if !ok || len(items) != n {
+		t.Fatalf("decoded %T of length %d, want []any of length %d", v, len(items), n)
+	}
+
+	if err := d.done(); err != nil {
+		t.Fatalf("done: %v", err)
 	}
 }
 

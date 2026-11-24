@@ -71,6 +71,18 @@ type indexCache[V any] struct {
 	entries [cacheSize]V
 }
 
-func (c *indexCache[V]) set(idx uint16, v V) { c.entries[idx] = v }
+func (c *indexCache[V]) set(idx uint16, v V) {
+	if int(idx) >= len(c.entries) {
+		return
+	}
 
-func (c *indexCache[V]) get(idx uint16) V { return c.entries[idx] }
+	c.entries[idx] = v
+}
+
+func (c *indexCache[V]) get(idx uint16) V {
+	if int(idx) >= len(c.entries) {
+		var zero V
+		return zero
+	}
+	return c.entries[idx]
+}

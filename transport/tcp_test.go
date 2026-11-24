@@ -25,6 +25,18 @@ func TestNewTCP(t *testing.T) {
 	}
 }
 
+func TestTCPDialNilDialer(t *testing.T) {
+	addr := startEcho(t)
+	tr := &TCPTransport{Dialer: nil}
+
+	conn, err := tr.DialContext(context.Background(), "tcp", addr)
+	if err != nil {
+		t.Fatalf("dial with nil dialer: %v", err)
+	}
+
+	_ = conn.Close()
+}
+
 func TestTCPDialInvalidAddress(t *testing.T) {
 	tr := NewTCP()
 

@@ -50,11 +50,19 @@ func TestSimpleType(t *testing.T) {
 		if got == nil || got.Class != class || got.Name != class.String() {
 			t.Fatalf("SimpleType(%d) = %v, want the built-in %s type", class, got, class)
 		}
+
+		if gotMethod := class.Type(); gotMethod != got {
+			t.Fatalf("class.Type() = %v, want %v", gotMethod, got)
+		}
 	}
 
 	for _, class := range []TypeClass{ClassEnum, ClassStruct, ClassException, ClassSequence, ClassInterface, TypeClass(99)} {
 		if got := SimpleType(class); got != nil {
 			t.Fatalf("SimpleType(%d) = %v, want nil", class, got)
+		}
+
+		if gotMethod := class.Type(); gotMethod != nil {
+			t.Fatalf("class.Type() = %v, want nil", gotMethod)
 		}
 	}
 }

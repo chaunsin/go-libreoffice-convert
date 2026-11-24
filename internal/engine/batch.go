@@ -19,30 +19,14 @@ const defaultStreamPrefetch = 2
 // runAdmitted, whose concurrency is bounded by the caller's executor pool.
 type executor func(ctx context.Context, req Request) Result
 
-// overallUnavailable reports the FR-10 wholesale conditions: every item failed
-// with CLOSED or WORKER_UNAVAILABLE, which makes the result set unusable as a
-// whole. The first such error is returned.
-func overallUnavailable(results []Result) error {
-	if len(results) == 0 {
-		return nil
-	}
+type streamItem struct {
+	seq int
+	req Request
+}
 
-	var first error
-
-	for _, res := range results {
-		if res.Err == nil {
-			return nil
-		}
-
-		if !errors.Is(res.Err, ErrClosed) && !errors.Is(res.Err, ErrWorkerUnavailable) {
-			return nil
-		}
-
-		if first == nil {
-			first = res.Err
-		}
-	}
-	return first
+type taggedResult struct {
+	seq int
+	res Result
 }
 
 // ConvertBatch converts every request through the identical Convert lifecycle
@@ -245,14 +229,35 @@ func (c *Converter) ConvertStream(ctx context.Context, requests <-chan Request) 
 	return out
 }
 
-type streamItem struct {
-	seq int
-	req Request
-}
+// ConvertIter is the iter.Seq2 form of the stream (Q8): a thin adapter over
+// ConvertStream yielding (Result, error) pairs. Breaking out of the range
+// loop cancels the underlying production, which stops the input pump and the
+// in-flight tasks, releasing workers and temporary files.
+func (c *Converter) ConvertIter(ctx context.Context, in func(yield func(Request) bool)) iter.Seq2[Result, error] {
+	return func(yield func(Result, error) bool) {
+		iterCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
 
-type taggedResult struct {
-	seq int
-	res Result
+		requests := make(chan Request)
+		go func() {
+			defer close(requests)
+
+			in(func(r Request) bool {
+				select {
+				case requests <- r:
+					return true
+				case <-iterCtx.Done():
+					return false
+				}
+			})
+		}()
+
+		for res := range c.ConvertStream(iterCtx, requests) {
+			if !yield(res, res.Err) {
+				return
+			}
+		}
+	}
 }
 
 // emit forwards results in sequence order and keeps draining the executor
@@ -323,33 +328,28 @@ func (c *Converter) prefetch() int {
 	return defaultStreamPrefetch
 }
 
-// ConvertIter is the iter.Seq2 form of the stream (Q8): a thin adapter over
-// ConvertStream yielding (Result, error) pairs. Breaking out of the range
-// loop cancels the underlying production, which stops the input pump and the
-// in-flight tasks, releasing workers and temporary files.
-func (c *Converter) ConvertIter(ctx context.Context, in func(yield func(Request) bool)) iter.Seq2[Result, error] {
-	return func(yield func(Result, error) bool) {
-		iterCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
+// overallUnavailable reports the FR-10 wholesale conditions: every item failed
+// with CLOSED or WORKER_UNAVAILABLE, which makes the result set unusable as a
+// whole. The first such error is returned.
+func overallUnavailable(results []Result) error {
+	if len(results) == 0 {
+		return nil
+	}
 
-		requests := make(chan Request)
-		go func() {
-			defer close(requests)
+	var first error
 
-			in(func(r Request) bool {
-				select {
-				case requests <- r:
-					return true
-				case <-iterCtx.Done():
-					return false
-				}
-			})
-		}()
+	for _, res := range results {
+		if res.Err == nil {
+			return nil
+		}
 
-		for res := range c.ConvertStream(iterCtx, requests) {
-			if !yield(res, res.Err) {
-				return
-			}
+		if !errors.Is(res.Err, ErrClosed) && !errors.Is(res.Err, ErrWorkerUnavailable) {
+			return nil
+		}
+
+		if first == nil {
+			first = res.Err
 		}
 	}
+	return first
 }

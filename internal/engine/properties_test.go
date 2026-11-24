@@ -316,3 +316,65 @@ func TestValidatePropertyMapsLoadOptionsUnsupportedType(t *testing.T) {
 		t.Fatalf("validatePropertyMaps with unsupported LoadOptions err = %v, want ErrInvalidRequest", err)
 	}
 }
+
+// TestLoadPropsPassword verifies that the password is a per-request load
+// property and never leaks into requests without one.
+func TestLoadPropsPassword(t *testing.T) {
+	plain, err := loadProps(Request{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("loadProps: %v", err)
+	}
+
+	if len(plain) != 4 {
+		t.Fatalf("plain loadProps has %d properties, want 4", len(plain))
+	}
+
+	for _, p := range plain {
+		if propName(t, p) == "Password" {
+			t.Fatal("plain request must not carry a Password property")
+		}
+	}
+
+	withPwd, err := loadProps(Request{ReadOnly: true, Password: "secret"})
+	if err != nil {
+		t.Fatalf("loadProps with password: %v", err)
+	}
+
+	if len(withPwd) != 5 {
+		t.Fatalf("password loadProps has %d properties, want 5", len(withPwd))
+	}
+
+	last := withPwd[len(withPwd)-1]
+	if propName(t, last) != "Password" {
+		t.Fatalf("last property = %q, want Password", propName(t, last))
+	}
+
+	st, ok := last.(*unotype.Struct)
+	if !ok {
+		t.Fatalf("last property is %T, want *unotype.Struct", last)
+	}
+
+	value, ok := st.Values[2].(unotype.Any)
+	if !ok || value.Value != "secret" {
+		t.Fatalf("Password value = %#v, want unotype.Any{string, secret}", st.Values[2])
+	}
+
+	if value.Type != unotype.TypeString {
+		t.Fatalf("Password type = %v, want string", value.Type)
+	}
+}
+
+func propName(t *testing.T, p any) string {
+	t.Helper()
+
+	st, ok := p.(*unotype.Struct)
+	if !ok {
+		t.Fatalf("property is %T, want *unotype.Struct", p)
+	}
+
+	name, ok := st.Values[0].(string)
+	if !ok {
+		t.Fatalf("property name is %T, want string", st.Values[0])
+	}
+	return name
+}
