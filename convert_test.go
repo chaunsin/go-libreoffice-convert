@@ -6,19 +6,21 @@ package loconvert
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
+	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
+	"github.com/chaunsin/go-libreoffice-convert/internal/worker"
 	"github.com/chaunsin/go-libreoffice-convert/transport"
 )
-
-// failingTransport stands in for a tunnel that cannot reach the remote UNO
-// target, exercising the New orchestration error path without LibreOffice.
-type failingTransport struct{ err error }
-
-func (f failingTransport) DialContext(context.Context, string, string) (net.Conn, error) {
-	return nil, f.err
-}
 
 func TestNewRemoteDialFailure(t *testing.T) {
 	cfg := Config{
@@ -48,33 +50,6 @@ func TestNewInvalidMode(t *testing.T) {
 	if !errors.As(err, &e) || e.Code != ErrInvalidConfig {
 		t.Fatalf("New err = %v, want INVALID_CONFIG", err)
 	}
-}
-
-func TestClosedConverter(t *testing.T) {
-	c := &Converter{}
-	c.closed.Store(true)
-
-	ctx := context.Background()
-
-	if _, err := c.Convert(ctx, &Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf"}); !isCode(err, ErrClosed) {
-		t.Fatalf("Convert after Close = %v, want SDK_CLOSED", err)
-	}
-
-	if err := c.HealthCheck(ctx); !isCode(err, ErrClosed) {
-		t.Fatalf("HealthCheck after Close = %v, want SDK_CLOSED", err)
-	}
-
-	if _, err := c.Capabilities(ctx); !isCode(err, ErrClosed) {
-		t.Fatalf("Capabilities after Close = %v, want SDK_CLOSED", err)
-	}
-}
-
-// contextTransport fails with the caller's context error, standing in for a
-// dial that was canceled during startup.
-type contextTransport struct{}
-
-func (contextTransport) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
-	return nil, ctx.Err()
 }
 
 func TestNewWithContextCanceled(t *testing.T) {
@@ -110,6 +85,260 @@ func TestNewStartupTransportErrorKeepsCode(t *testing.T) {
 	}
 }
 
+func TestConverterAccessorsAndClose(t *testing.T) {
+	c, rt := newAccessorConverter(t)
+	ctx := context.Background()
+
+	if got := c.Version(); got.Major != 26 || got.Minor != 8 || got.BuildID != "build-1" {
+		t.Fatalf("Version = %+v", got)
+	}
+
+	if err := c.HealthCheck(ctx); err != nil {
+		t.Fatalf("HealthCheck: %v", err)
+	}
+
+	caps, err := c.Capabilities(ctx)
+	if err != nil || caps == nil || caps.ProductName != "LibreOffice" {
+		t.Fatalf("Capabilities = %+v, %v", caps, err)
+	}
+
+	info, err := c.Runtime(ctx)
+	if err != nil || info == nil || info.Platform != "test" {
+		t.Fatalf("Runtime = %+v, %v", info, err)
+	}
+
+	if err := c.RefreshCapabilities(ctx); err != nil {
+		t.Fatalf("RefreshCapabilities: %v", err)
+	}
+
+	// Metrics is a zero-valued snapshot before any task; it remains readable
+	// here and after Close.
+	if got := c.Metrics(); got.TasksStarted != 0 {
+		t.Fatalf("Metrics.TasksStarted = %d, want 0", got.TasksStarted)
+	}
+
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if err := c.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+
+	if !rt.closed {
+		t.Fatal("runtime was not closed")
+	}
+
+	if _, err := c.Capabilities(ctx); !isCode(err, ErrClosed) {
+		t.Fatalf("Capabilities after Close = %v", err)
+	}
+
+	if _, err := c.Runtime(ctx); !isCode(err, ErrClosed) {
+		t.Fatalf("Runtime after Close = %v", err)
+	}
+
+	if err := c.RefreshCapabilities(ctx); !isCode(err, ErrClosed) {
+		t.Fatalf("RefreshCapabilities after Close = %v", err)
+	}
+}
+
+// TestRefreshCapabilitiesUpdatesVersion checks that an explicit refresh swaps
+// both Version() and Result.LibreOfficeVersion to the newly connected runtime
+// instead of leaving a stale snapshot behind (A7).
+func TestRefreshCapabilitiesUpdatesVersion(t *testing.T) {
+	ctx := context.Background()
+
+	initial := uno.NewCapabilities(
+		uno.RuntimeInfo{ProductName: "LibreOffice", Version: "26.8.3.1", BuildID: "build-1", Platform: "test"},
+		nil,
+	)
+	refreshed := uno.NewCapabilities(
+		uno.RuntimeInfo{ProductName: "LibreOffice", Version: "27.2.1.1", BuildID: "build-2", Platform: "test"},
+		nil,
+	)
+	session := &stubSession{caps: initial, refreshCaps: refreshed}
+
+	eng, err := engine.NewWithContext(ctx,
+		engine.WithEndpoint("127.0.0.1:2002"),
+		engine.WithPoolDial(func(context.Context, string, *slog.Logger) (worker.Session, error) {
+			return session, nil
+		}),
+		engine.WithLogger(slog.New(slog.NewTextHandler(&discardWriter{}, nil))),
+	)
+	if err != nil {
+		t.Fatalf("engine.NewWithContext: %v", err)
+	}
+
+	c := &Converter{engine: eng, rt: &stubRuntime{}, version: parseVersion("26.8.3.1", "build-1")}
+	defer func() { _ = c.Close() }()
+
+	if got := c.Version(); got.Major != 26 || got.BuildID != "build-1" {
+		t.Fatalf("initial Version = %+v", got)
+	}
+	// The stale snapshot must also reach results before the refresh.
+	if got := c.mapResult(nil, engine.Result{}).LibreOfficeVersion.Major; got != 26 {
+		t.Fatalf("initial result version major = %d, want 26", got)
+	}
+
+	if err := c.RefreshCapabilities(ctx); err != nil {
+		t.Fatalf("RefreshCapabilities: %v", err)
+	}
+
+	want := parseVersion("27.2.1.1", "build-2")
+	if got := c.Version(); got != want {
+		t.Errorf("Version after refresh = %+v, want %+v", got, want)
+	}
+
+	if got := c.mapResult(nil, engine.Result{}).LibreOfficeVersion; got != want {
+		t.Errorf("result version after refresh = %+v, want %+v", got, want)
+	}
+}
+
+// TestRuntimeMetricsRefresh exercises the FR-14 / AC-030 delegations against
+// the fake engine and the SDK_CLOSED contract after Close.
+func TestRuntimeMetricsRefresh(t *testing.T) {
+	c := newFakeEngineConverter(t)
+	ctx := context.Background()
+
+	info, err := c.Runtime(ctx)
+	if err != nil {
+		t.Fatalf("Runtime: %v", err)
+	}
+
+	// M2: no stable remote source, so Platform (like BuildID) stays empty.
+	if info.Platform != "" || info.BuildID != "" {
+		t.Fatalf("RuntimeInfo = %+v, want empty Platform/BuildID", info)
+	}
+
+	if m := c.Metrics(); m.TasksStarted != 0 || m.TempFilesLive != 0 {
+		t.Fatalf("Metrics = %+v, want zero counters", m)
+	}
+
+	if err := c.RefreshCapabilities(ctx); err != nil {
+		t.Fatalf("RefreshCapabilities: %v", err)
+	}
+
+	c.closed.Store(true)
+
+	if _, err := c.Runtime(ctx); !isCode(err, ErrClosed) {
+		t.Fatalf("Runtime after Close = %v, want SDK_CLOSED", err)
+	}
+
+	if err := c.RefreshCapabilities(ctx); !isCode(err, ErrClosed) {
+		t.Fatalf("RefreshCapabilities after Close = %v, want SDK_CLOSED", err)
+	}
+}
+
+func TestClosedConverter(t *testing.T) {
+	c := &Converter{}
+	c.closed.Store(true)
+
+	ctx := context.Background()
+
+	if _, err := c.Convert(ctx, &Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf"}); !isCode(err, ErrClosed) {
+		t.Fatalf("Convert after Close = %v, want SDK_CLOSED", err)
+	}
+
+	if err := c.HealthCheck(ctx); !isCode(err, ErrClosed) {
+		t.Fatalf("HealthCheck after Close = %v, want SDK_CLOSED", err)
+	}
+
+	if _, err := c.Capabilities(ctx); !isCode(err, ErrClosed) {
+		t.Fatalf("Capabilities after Close = %v, want SDK_CLOSED", err)
+	}
+}
+
+// TestConverterCloseErrors checks that Close joins the engine and runtime
+// errors, returns the first error to every subsequent caller, and shares that
+// first error across concurrent callers (the close is idempotent).
+func TestConverterCloseErrors(t *testing.T) {
+	want := errors.New("runtime close failed")
+
+	newConverter := func(t *testing.T) *Converter {
+		t.Helper()
+
+		eng, err := engine.NewWithContext(context.Background(),
+			engine.WithEndpoint("127.0.0.1:2002"),
+			engine.WithPoolDial(func(context.Context, string, *slog.Logger) (worker.Session, error) {
+				return &stubSession{}, nil
+			}),
+		)
+		if err != nil {
+			t.Fatalf("engine.NewWithContext: %v", err)
+		}
+		return &Converter{engine: eng, rt: &closeErrorRuntime{err: want}}
+	}
+
+	t.Run("joins engine and runtime errors", func(t *testing.T) {
+		c := newConverter(t)
+		if got := c.Close(); !errors.Is(got, want) {
+			t.Fatalf("Close = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("repeats first error", func(t *testing.T) {
+		c := newConverter(t)
+
+		first := c.Close()
+		second := c.Close()
+
+		if !errors.Is(first, want) {
+			t.Errorf("first Close = %v, want wrapped %v", first, want)
+		}
+
+		if !errors.Is(second, want) {
+			t.Errorf("second Close = %v, want wrapped %v", second, want)
+		}
+	})
+
+	t.Run("concurrent callers share first error", func(t *testing.T) {
+		c := newConverter(t)
+
+		const n = 8
+
+		errs := make([]error, n)
+
+		var wg sync.WaitGroup
+		for i := range errs {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+
+				errs[i] = c.Close()
+			}(i)
+		}
+
+		wg.Wait()
+
+		for i, got := range errs {
+			if !errors.Is(got, want) {
+				t.Errorf("Close call %d = %v, want wrapped %v", i, got, want)
+			}
+		}
+	})
+}
+
+func TestConvertRejectsInvalidRequest(t *testing.T) {
+	c, _ := newAccessorConverter(t)
+	defer func() { _ = c.Close() }()
+
+	if _, err := c.Convert(context.Background(), nil); err == nil {
+		t.Fatal("Convert accepted a nil request")
+	}
+
+	res, err := c.Convert(context.Background(), &Request{
+		InputPath:    "input.docx",
+		OutputFormat: "pdf",
+	})
+	if err == nil {
+		t.Fatal("Convert accepted a request without an output path")
+	}
+
+	if res != nil && res.Status != TaskFailed {
+		t.Fatalf("Convert = %+v, %v", res, err)
+	}
+}
+
 func TestConvertBatchClosed(t *testing.T) {
 	c := &Converter{}
 	c.closed.Store(true)
@@ -119,45 +348,20 @@ func TestConvertBatchClosed(t *testing.T) {
 	}
 }
 
-func TestConvertStreamClosed(t *testing.T) {
-	c := &Converter{}
-	c.closed.Store(true)
+func TestConvertBatchAllInvalid(t *testing.T) {
+	c, _ := newAccessorConverter(t)
+	defer func() { _ = c.Close() }()
 
-	out := c.ConvertStream(context.Background(), make(chan *Request))
-
-	res, ok := <-out
-	if !ok {
-		t.Fatal("ConvertStream after Close yielded no result, want one SDK_CLOSED result")
+	results, err := c.ConvertBatch(context.Background(), []*Request{
+		nil,
+		{InputPath: "in.docx"},
+	})
+	if err != nil {
+		t.Fatalf("ConvertBatch: %v", err)
 	}
 
-	if !isCode(res.Err, ErrClosed) {
-		t.Fatalf("ConvertStream after Close Err = %v, want SDK_CLOSED", res.Err)
-	}
-
-	if res.Status != TaskFailed {
-		t.Fatalf("ConvertStream after Close Status = %s, want failed", res.Status)
-	}
-
-	if _, ok := <-out; ok {
-		t.Fatal("ConvertStream after Close yielded a second result, want a closed channel")
-	}
-}
-
-func TestConvertIterClosed(t *testing.T) {
-	c := &Converter{}
-	c.closed.Store(true)
-
-	count := 0
-	for _, err := range c.ConvertIter(context.Background(), func(yield func(*Request) bool) {}) {
-		count++
-
-		if !isCode(err, ErrClosed) {
-			t.Errorf("ConvertIter after Close yielded %v, want SDK_CLOSED", err)
-		}
-	}
-
-	if count != 1 {
-		t.Fatalf("ConvertIter after Close yielded %d results, want 1", count)
+	if len(results) != 2 || results[0].Err == nil || results[1].Err == nil {
+		t.Fatalf("results = %+v", results)
 	}
 }
 
@@ -187,6 +391,395 @@ func TestConvertBatchInvalidItems(t *testing.T) {
 		if res.Status != TaskFailed {
 			t.Errorf("result %d Status = %s, want failed (never dispatched)", i, res.Status)
 		}
+	}
+}
+
+func TestConvertStreamClosed(t *testing.T) {
+	c := &Converter{}
+	c.closed.Store(true)
+
+	out := c.ConvertStream(context.Background(), make(chan *Request))
+
+	res, ok := <-out
+	if !ok {
+		t.Fatal("ConvertStream after Close yielded no result, want one SDK_CLOSED result")
+	}
+
+	if !isCode(res.Err, ErrClosed) {
+		t.Fatalf("ConvertStream after Close Err = %v, want SDK_CLOSED", res.Err)
+	}
+
+	if res.Status != TaskFailed {
+		t.Fatalf("ConvertStream after Close Status = %s, want failed", res.Status)
+	}
+
+	if _, ok := <-out; ok {
+		t.Fatal("ConvertStream after Close yielded a second result, want a closed channel")
+	}
+}
+
+func TestConvertStreamOnClosedConverter(t *testing.T) {
+	c, _ := newAccessorConverter(t)
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	var count int
+	for res := range c.ConvertStream(context.Background(), nil) {
+		count++
+
+		if res.Err == nil || res.Status != TaskFailed {
+			t.Fatalf("result = %+v", res)
+		}
+	}
+
+	if count != 1 {
+		t.Fatalf("results = %d, want 1", count)
+	}
+}
+
+// TestConvertStreamValidationErrorsVisible checks that a request rejected by
+// root validation keeps its original error (not the engine's substitute) and
+// still occupies its input-order slot.
+func TestConvertStreamValidationErrorsVisible(t *testing.T) {
+	c := newFakeEngineConverter(t)
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "in.docx")
+
+	if err := os.WriteFile(src, []byte("not really a docx"), 0o600); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	dst := filepath.Join(dir, "out.pdf")
+	reqs := []*Request{
+		{InputPath: src, OutputPath: dst},                      // no format/filter: root validation
+		{InputPath: src, OutputPath: dst, OutputFormat: "pdf"}, // valid root, fails in engine
+		{InputPath: src, OutputPath: dst, OutputFormat: "pdf", Options: map[string]any{"bogus": true}},
+	}
+
+	in := make(chan *Request)
+	out := c.ConvertStream(context.Background(), in)
+
+	go func() {
+		defer close(in)
+
+		for _, req := range reqs {
+			in <- req
+		}
+	}()
+
+	var results []*Result
+	for res := range out {
+		results = append(results, res)
+	}
+
+	if len(results) != len(reqs) {
+		t.Fatalf("got %d results, want %d", len(results), len(reqs))
+	}
+
+	for i, res := range results {
+		if res.InputPath != src {
+			t.Errorf("result %d InputPath = %q, want %q", i, res.InputPath, src)
+		}
+
+		if res.Err == nil {
+			t.Errorf("result %d Err = nil, want a failure", i)
+		}
+
+		if res.Status != TaskFailed {
+			t.Errorf("result %d Status = %s, want failed (pre-dispatch failure)", i, res.Status)
+		}
+	}
+
+	if !strings.Contains(results[0].Err.Error(), "OutputFormat or Options") {
+		t.Errorf("result 0 lost the original validation error: %v", results[0].Err)
+	}
+
+	if strings.Contains(results[1].Err.Error(), "OutputFormat or Options") {
+		t.Errorf("result 1 carries a validation error, want the engine failure: %v", results[1].Err)
+	}
+
+	if !strings.Contains(results[2].Err.Error(), "unknown option") {
+		t.Errorf("result 2 lost the original validation error: %v", results[2].Err)
+	}
+}
+
+// TestConvertStreamCancelReleasesPump checks that canceling ctx releases the
+// input pump even when the caller never closes the input channel (C-L4 leak).
+func TestConvertStreamCancelReleasesPump(t *testing.T) {
+	c := newFakeEngineConverter(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	in := make(chan *Request)
+	out := c.ConvertStream(ctx, in)
+
+	in <- &Request{InputPath: "in.docx", OutputPath: "out.pdf"} // invalid: no format
+
+	if res := <-out; res.Err == nil {
+		t.Fatal("invalid request yielded success")
+	}
+
+	cancel()
+
+	for range out {
+	}
+
+	waitGoroutinesGone(t, "go-libreoffice-convert.(*Converter).ConvertStream.func1")
+}
+
+func TestConvertIterClosed(t *testing.T) {
+	c := &Converter{}
+	c.closed.Store(true)
+
+	count := 0
+	for _, err := range c.ConvertIter(context.Background(), func(yield func(*Request) bool) {}) {
+		count++
+
+		if !isCode(err, ErrClosed) {
+			t.Errorf("ConvertIter after Close yielded %v, want SDK_CLOSED", err)
+		}
+	}
+
+	if count != 1 {
+		t.Fatalf("ConvertIter after Close yielded %d results, want 1", count)
+	}
+}
+
+func TestConvertIterAllInvalid(t *testing.T) {
+	c, _ := newAccessorConverter(t)
+	defer func() { _ = c.Close() }()
+
+	in := func(yield func(*Request) bool) {
+		yield(&Request{InputPath: "in.docx"})
+	}
+
+	var count int
+	for res, err := range c.ConvertIter(context.Background(), in) {
+		count++
+
+		if err == nil || res.Status != TaskFailed {
+			t.Fatalf("result = %+v, err = %v", res, err)
+		}
+	}
+
+	if count != 1 {
+		t.Fatalf("results = %d, want 1", count)
+	}
+}
+
+// TestConvertIterBreakCancels checks that breaking out of the iter.Seq2 loop
+// cancels production and releases both the iter pump and the stream pump.
+func TestConvertIterBreakCancels(t *testing.T) {
+	c := newFakeEngineConverter(t)
+
+	seq := c.ConvertIter(context.Background(), func(yield func(*Request) bool) {
+		for range 5 {
+			if !yield(&Request{InputPath: "in.docx", OutputPath: "out.pdf", OutputFormat: "pdf"}) {
+				return
+			}
+		}
+	})
+
+	seen := 0
+
+	for res, err := range seq {
+		if !errors.Is(err, res.Err) {
+			t.Fatalf("iter yielded error %v, want Result.Err %v", err, res.Err)
+		}
+
+		seen++
+
+		break
+	}
+
+	if seen != 1 {
+		t.Fatalf("consumed %d results, want 1", seen)
+	}
+
+	waitGoroutinesGone(t,
+		"go-libreoffice-convert.(*Converter).ConvertStream.func1",
+		"go-libreoffice-convert.(*Converter).ConvertIter.func1",
+	)
+}
+
+// Helpers and test doubles
+
+// failingTransport stands in for a tunnel that cannot reach the remote UNO
+// target, exercising the New orchestration error path without LibreOffice.
+type failingTransport struct{ err error }
+
+func (f failingTransport) DialContext(context.Context, string, string) (net.Conn, error) {
+	return nil, f.err
+}
+
+// contextTransport fails with the caller's context error, standing in for a
+// dial that was canceled during startup.
+type contextTransport struct{}
+
+func (contextTransport) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+	return nil, ctx.Err()
+}
+
+// stubRuntime satisfies runtime.Runtime without starting any process. The
+// engine is built directly in these tests, so Transport is never dialed.
+type stubRuntime struct {
+	closed bool
+}
+
+func (s *stubRuntime) Start(context.Context) error { return nil }
+
+func (s *stubRuntime) Endpoints() []string { return []string{"127.0.0.1:2002"} }
+
+func (s *stubRuntime) Transport() transport.Transport { return nil }
+
+func (s *stubRuntime) Close() error {
+	s.closed = true
+	return nil
+}
+
+type closeErrorRuntime struct {
+	stubRuntime
+
+	err error
+}
+
+func (s *closeErrorRuntime) Close() error {
+	s.closed = true
+	return s.err
+}
+
+// stubSession is a worker.Session carrying a capability snapshot. Conversion
+// requests never reach a real UNO peer in these accessor tests. When
+// refreshCaps is set, RefreshCapabilities swaps it in so the engine observes a
+// different runtime build without a live LibreOffice instance (A7). The mutex
+// keeps that swap race-free against concurrent capability reads.
+type stubSession struct {
+	mu          sync.RWMutex
+	caps        *uno.Capabilities
+	refreshCaps *uno.Capabilities
+}
+
+func (s *stubSession) Probe(context.Context) error { return nil }
+
+func (s *stubSession) Capabilities() *uno.Capabilities {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.caps
+}
+
+func (s *stubSession) RefreshCapabilities(context.Context) (*uno.Capabilities, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.refreshCaps != nil {
+		s.caps = s.refreshCaps
+	}
+	return s.caps, nil
+}
+
+func (s *stubSession) Close() error { return nil }
+
+// fakeSession satisfies worker.Session without LibreOffice so the stream
+// dispatch path can be exercised end to end. Conversions fail after request
+// validation (the session is not uno-backed), which is enough to observe
+// ordering, error provenance and cancellation.
+type fakeSession struct{}
+
+func (fakeSession) Probe(context.Context) error { return nil }
+
+func (fakeSession) Capabilities() *uno.Capabilities { return &uno.Capabilities{} }
+
+func (fakeSession) RefreshCapabilities(context.Context) (*uno.Capabilities, error) {
+	return &uno.Capabilities{}, nil
+}
+
+func (fakeSession) Close() error { return nil }
+
+type discardWriter struct{}
+
+func (discardWriter) Write(p []byte) (int, error) { return len(p), nil }
+
+func newAccessorConverter(t *testing.T) (*Converter, *stubRuntime) {
+	t.Helper()
+
+	caps := uno.NewCapabilities(
+		uno.RuntimeInfo{ProductName: "LibreOffice", Version: "26.8.3.1", BuildID: "build-1", Platform: "test"},
+		[]uno.Filter{{Name: "writer_pdf_Export", Extensions: []string{"pdf"}}},
+	)
+
+	eng, err := engine.NewWithContext(context.Background(),
+		engine.WithEndpoint("127.0.0.1:2002"),
+		engine.WithPoolDial(func(context.Context, string, *slog.Logger) (worker.Session, error) {
+			return &stubSession{caps: caps}, nil
+		}),
+		engine.WithLogger(slog.New(slog.NewTextHandler(&discardWriter{}, nil))),
+	)
+	if err != nil {
+		t.Fatalf("engine.NewWithContext: %v", err)
+	}
+
+	rt := &stubRuntime{}
+
+	return &Converter{
+		engine:  eng,
+		rt:      rt,
+		version: parseVersion("26.8.3.1", "build-1"),
+	}, rt
+}
+
+func newFakeEngineConverter(t *testing.T) *Converter {
+	t.Helper()
+
+	eng, err := engine.New(
+		engine.WithEndpoint("127.0.0.1:2002"),
+		engine.WithLogger(slog.New(slog.DiscardHandler)),
+		engine.WithPoolDial(func(context.Context, string, *slog.Logger) (worker.Session, error) {
+			return fakeSession{}, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+
+	t.Cleanup(func() { _ = eng.Close() })
+
+	return &Converter{engine: eng}
+}
+
+// waitGoroutinesGone polls the full goroutine dump until none of the named
+// functions appears, failing the test if they linger past the deadline.
+func waitGoroutinesGone(t *testing.T, names ...string) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+
+	for {
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		dump := string(buf[:n])
+
+		lingering := false
+
+		for _, name := range names {
+			if strings.Contains(dump, name) {
+				lingering = true
+				break
+			}
+		}
+
+		if !lingering {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("goroutines still running after cancel: %v", names)
+		}
+
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
