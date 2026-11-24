@@ -22,7 +22,7 @@ func interactionPolicy(name, password string) (loconvert.InteractionHandler, err
 	case "abort":
 		return loconvert.AbortAllInteractionHandler{}, nil
 	case "observe":
-		return &loconvert.ObserveInteractionHandler{}, nil
+		return loconvert.NewObserveInteractionHandler(), nil
 	default:
 		return nil, fmt.Errorf("unknown interaction policy %q (want observe|abort|password)", name)
 	}

@@ -178,6 +178,9 @@ func benchQuotaPressure(t *testing.T, n int) benchRow {
 		released := make(chan struct{})
 
 		go func() {
+			// time.Sleep is intentional: this benchmark exercises the real
+			// backpressure path with a live conversion pipeline, not a fake
+			// clock. testing/synctest cannot be used outside a synctest bubble.
 			time.Sleep(20 * time.Millisecond)
 			c.temp.release(6 << 10)
 			close(released)

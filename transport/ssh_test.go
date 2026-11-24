@@ -477,7 +477,9 @@ func TestSSHKeepAliveNormalShutdown(t *testing.T) {
 
 	var keepaliveCount int32
 
-	srv := startSSHServerWithKeepaliveTracker(t, signer.PublicKey(), &keepaliveCount)
+	keepaliveCh := make(chan struct{}, 1)
+
+	srv := startSSHServerWithKeepaliveTracker(t, signer.PublicKey(), &keepaliveCount, keepaliveCh)
 	knownHosts := writeKnownHosts(t, srv.hostKeyLine)
 
 	cfg := testSSHConfig(srv, keyPath, knownHosts)
@@ -493,8 +495,12 @@ func TestSSHKeepAliveNormalShutdown(t *testing.T) {
 		t.Fatalf("DialContext: %v", err)
 	}
 
-	// Allow keepalive ticker to fire at least once.
-	time.Sleep(35 * time.Millisecond)
+	// Wait for the keepalive request deterministically without timing flakiness.
+	select {
+	case <-keepaliveCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for keepalive request")
+	}
 
 	count := atomic.LoadInt32(&keepaliveCount)
 	if count < 1 {
@@ -512,7 +518,7 @@ func TestSSHKeepAliveErrorShutdown(t *testing.T) {
 
 	var keepaliveCount int32
 
-	srv := startSSHServerWithKeepaliveTracker(t, signer.PublicKey(), &keepaliveCount)
+	srv := startSSHServerWithKeepaliveTracker(t, signer.PublicKey(), &keepaliveCount, nil)
 	knownHosts := writeKnownHosts(t, srv.hostKeyLine)
 
 	cfg := testSSHConfig(srv, keyPath, knownHosts)
@@ -537,6 +543,7 @@ func TestSSHKeepAliveErrorShutdown(t *testing.T) {
 	_ = mc.client.Close()
 
 	// Wait past the keepalive interval; keepAlive must exit on SendRequest error without hanging.
+	// testing/synctest cannot wrap this test because of the real SSH client/server socket.
 	time.Sleep(30 * time.Millisecond)
 
 	_ = conn.Close()
@@ -777,7 +784,7 @@ func serveSSH(conn net.Conn, cfg *ssh.ServerConfig, echoAddr string, allowForwar
 	}
 }
 
-func startSSHServerWithKeepaliveTracker(t *testing.T, clientPub ssh.PublicKey, keepaliveCount *int32) sshServer {
+func startSSHServerWithKeepaliveTracker(t *testing.T, clientPub ssh.PublicKey, keepaliveCount *int32, notify chan struct{}) sshServer {
 	t.Helper()
 
 	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
@@ -854,6 +861,13 @@ func startSSHServerWithKeepaliveTracker(t *testing.T, clientPub ssh.PublicKey, k
 						if req.Type == "keepalive@openssh.com" {
 							if keepaliveCount != nil {
 								atomic.AddInt32(keepaliveCount, 1)
+							}
+
+							if notify != nil {
+								select {
+								case notify <- struct{}{}:
+								default:
+								}
 							}
 
 							if req.WantReply {

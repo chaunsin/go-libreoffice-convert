@@ -84,7 +84,7 @@ func TestBuiltinInteractionHandlers(t *testing.T) {
 		t.Fatalf("AbortAll: %+v", got)
 	}
 
-	observer := &ObserveInteractionHandler{}
+	observer := NewObserveInteractionHandler()
 	for _, ev := range []InteractionEvent{passwordEvent, reenter} {
 		if got := observer.Handle(context.Background(), ev); got.Choice != InteractionAbort {
 			t.Fatalf("Observe: %+v", got)

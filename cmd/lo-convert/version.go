@@ -52,7 +52,7 @@ Notes:
 // commit hash) plus the connected Runtime version when a local or --remote
 // Runtime is available (FR-11). The probe is optional; failures are not fatal.
 // cfgFor builds the SDK options; callers own config construction.
-func cmdVersion(parent context.Context, args []string, cfgFor func(time.Duration) []loconvert.Option, timeout time.Duration) int {
+func cmdVersion(ctx context.Context, args []string, cfgFor func(time.Duration) []loconvert.Option, timeout time.Duration) int {
 	fs := flag.NewFlagSet("version", flag.ContinueOnError)
 	fs.Usage = versionUsage
 
@@ -82,10 +82,10 @@ func cmdVersion(parent context.Context, args []string, cfgFor func(time.Duration
 	}
 	defer func() { _ = c.Close() }()
 
-	ctx, cancel := context.WithTimeout(parent, probeTimeout)
+	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 
-	rt, err := c.Runtime(ctx)
+	rt, err := c.Runtime(probeCtx)
 	if err != nil {
 		return exitOK
 	}

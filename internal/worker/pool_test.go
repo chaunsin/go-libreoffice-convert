@@ -848,6 +848,9 @@ func recycleOptions(d *countingDial, maxTasks int, maxLifetime time.Duration) []
 	}
 }
 
+// waitFor polls until cond() is true or the 2s deadline elapses.
+// pool_test cannot use testing/synctest because Pool's goroutines run
+// outside a synctest bubble (background health checkers, real net.Conn and timers).
 func waitFor(t *testing.T, cond func() bool) { //nolint:funcorder // health/reconnect helpers are grouped by test subject
 	t.Helper()
 

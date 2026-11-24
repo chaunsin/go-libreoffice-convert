@@ -95,7 +95,7 @@ func newConvertFlagSet(flags *convertFlags) *flag.FlagSet {
 // cmdConvert implements `convert SRC DST --format F [--filter N]`.
 //
 //nolint:nonamedreturns // the deferred log write can upgrade the exit code.
-func cmdConvert(parent context.Context, args []string, cfg func() []loconvert.Option) (code int) {
+func cmdConvert(ctx context.Context, args []string, cfg func() []loconvert.Option) (code int) {
 	var (
 		flags convertFlags
 		fs    = newConvertFlagSet(&flags)
@@ -168,7 +168,7 @@ func cmdConvert(parent context.Context, args []string, cfg func() []loconvert.Op
 		return failUsage("configuration error: %v", err)
 	}
 
-	ctx, cancel := defaultCtx(parent)
+	cmdCtx, cancel := defaultCtx(ctx)
 
 	defer func() {
 		_ = c.Close()
@@ -184,7 +184,7 @@ func cmdConvert(parent context.Context, args []string, cfg func() []loconvert.Op
 		}
 	}()
 
-	res, err := c.Convert(ctx, &loconvert.Request{
+	res, err := c.Convert(cmdCtx, &loconvert.Request{
 		InputPath:    src,
 		OutputPath:   dst,
 		OutputFormat: flags.format,
@@ -200,7 +200,7 @@ func cmdConvert(parent context.Context, args []string, cfg func() []loconvert.Op
 	if err != nil {
 		_, _ = fmt.Fprint(os.Stderr, convertFailureLine(src, res, err))
 
-		if isRequestError(err) {
+		if isInvalidConfigError(err) {
 			return exitUsage
 		}
 		return exitFailed
@@ -259,9 +259,9 @@ func convertFailureLine(src string, res *loconvert.Result, err error) string {
 	return fmt.Sprintf("lo-convert: convert %s: %s: %v%s\n", src, errorCode(err), err, statusSuffix)
 }
 
-// isRequestError reports whether the exit code should be the argument/config
+// isInvalidConfigError reports whether the exit code should be the argument/config
 // code (1) instead of the conversion-failure code (2).
-func isRequestError(err error) bool {
+func isInvalidConfigError(err error) bool {
 	cerr, ok := errors.AsType[*loconvert.Error](err)
 	return ok && cerr.Code == loconvert.ErrInvalidConfig
 }

@@ -86,6 +86,12 @@ func (h AbortAllInteractionHandler) Handle(ctx context.Context, ev InteractionEv
 // ObserveInteractionHandler records events (Events returns them) and aborts.
 type ObserveInteractionHandler struct{ inner interaction.ObserveHandler }
 
+// NewObserveInteractionHandler builds an interaction policy that records every
+// event and aborts.
+func NewObserveInteractionHandler() *ObserveInteractionHandler {
+	return &ObserveInteractionHandler{}
+}
+
 func (h *ObserveInteractionHandler) Handle(ctx context.Context, ev InteractionEvent) InteractionResponse {
 	r := h.inner.Handle(ctx, toInternalEvent(ev))
 	return fromInternalResponse(r)

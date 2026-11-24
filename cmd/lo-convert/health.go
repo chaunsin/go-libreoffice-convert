@@ -34,7 +34,7 @@ Notes:
 
 // cmdHealth implements `health`: probe capabilities and require a non-empty
 // filter table (FR-11). Exit 0 healthy, 4 unhealthy (1 remains usage error).
-func cmdHealth(parent context.Context, args []string, cfg func() []loconvert.Option) int {
+func cmdHealth(ctx context.Context, args []string, cfg func() []loconvert.Option) int {
 	fs := flag.NewFlagSet("health", flag.ContinueOnError)
 	fs.Usage = healthUsage
 
@@ -56,10 +56,10 @@ func cmdHealth(parent context.Context, args []string, cfg func() []loconvert.Opt
 	}
 	defer func() { _ = c.Close() }()
 
-	ctx, cancel := defaultCtx(parent)
+	cmdCtx, cancel := defaultCtx(ctx)
 	defer cancel()
 
-	caps, err := c.Capabilities(ctx)
+	caps, err := c.Capabilities(cmdCtx)
 	if err != nil || len(caps.Filters) == 0 {
 		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: health: unhealthy\n")
 		return exitUnhealth

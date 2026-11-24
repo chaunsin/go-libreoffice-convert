@@ -104,7 +104,7 @@ func newBatchFlagSet(flags *batchFlags) *flag.FlagSet {
 // whole pipeline is unavailable.
 //
 //nolint:nonamedreturns // the deferred log write can upgrade the exit code.
-func cmdBatch(parent context.Context, args []string, cfg func() []loconvert.Option) (code int) {
+func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option) (code int) {
 	var (
 		flags batchFlags
 		fs    = newBatchFlagSet(&flags)
@@ -200,14 +200,14 @@ func cmdBatch(parent context.Context, args []string, cfg func() []loconvert.Opti
 	}
 	defer func() { _ = c.Close() }()
 
-	ctx, cancel := defaultCtx(parent)
+	cmdCtx, cancel := defaultCtx(ctx)
 	defer cancel()
 
 	// A single observer accumulates events across files for --interaction-log;
 	// other policies are built per file so each gets its own password.
 	var sharedObserver *loconvert.ObserveInteractionHandler
 	if flags.interactionPolicy == "observe" {
-		sharedObserver = &loconvert.ObserveInteractionHandler{}
+		sharedObserver = loconvert.NewObserveInteractionHandler()
 	}
 	defer func() {
 		if sharedObserver == nil {
@@ -258,7 +258,7 @@ func cmdBatch(parent context.Context, args []string, cfg func() []loconvert.Opti
 
 			select {
 			case requests <- req:
-			case <-ctx.Done():
+			case <-cmdCtx.Done():
 				return
 			}
 		}
@@ -267,7 +267,7 @@ func cmdBatch(parent context.Context, args []string, cfg func() []loconvert.Opti
 	seen := 0
 	failed := 0
 
-	for res := range c.ConvertStream(ctx, requests) {
+	for res := range c.ConvertStream(cmdCtx, requests) {
 		seen++
 
 		if res.Err != nil {

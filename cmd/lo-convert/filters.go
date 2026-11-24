@@ -36,7 +36,7 @@ Notes:
 
 // cmdFilters implements `filters` (alias `capabilities`): Runtime information
 // plus the Filter table (FR-11 / AC-005, AC-011).
-func cmdFilters(parent context.Context, args []string, cfg func() []loconvert.Option) int {
+func cmdFilters(ctx context.Context, args []string, cfg func() []loconvert.Option) int {
 	fs := flag.NewFlagSet("filters", flag.ContinueOnError)
 	fs.Usage = filtersUsage
 
@@ -57,10 +57,10 @@ func cmdFilters(parent context.Context, args []string, cfg func() []loconvert.Op
 	}
 	defer func() { _ = c.Close() }()
 
-	ctx, cancel := defaultCtx(parent)
+	cmdCtx, cancel := defaultCtx(ctx)
 	defer cancel()
 
-	caps, err := c.Capabilities(ctx)
+	caps, err := c.Capabilities(cmdCtx)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: filters: %v\n", err)
 		return exitFailed

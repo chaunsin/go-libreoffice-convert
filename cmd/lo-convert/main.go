@@ -163,9 +163,9 @@ func defaultEndpoint() string {
 
 // defaultCtx bounds the CLI process with a generous cancelable context so a
 // stuck task cannot hang the shell forever; the per-task timeouts still apply.
-// The parent carries SIGINT/SIGTERM cancellation. Callers must defer cancel.
-func defaultCtx(parent context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(parent, time.Hour)
+// ctx carries SIGINT/SIGTERM cancellation. Callers must defer cancel.
+func defaultCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, time.Hour)
 }
 
 // failUsage prints a formatted configuration/argument error to stderr and

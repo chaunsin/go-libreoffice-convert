@@ -265,17 +265,17 @@ func TestConvertUsage(t *testing.T) {
 	}
 }
 
-func TestIsRequestError(t *testing.T) {
-	if !isRequestError(&loconvert.Error{Code: loconvert.ErrInvalidConfig}) {
-		t.Error("isRequestError(ErrInvalidConfig) must be true")
+func TestIsInvalidConfigError(t *testing.T) {
+	if !isInvalidConfigError(&loconvert.Error{Code: loconvert.ErrInvalidConfig}) {
+		t.Error("isInvalidConfigError(ErrInvalidConfig) must be true")
 	}
 
-	if isRequestError(&loconvert.Error{Code: loconvert.ErrDocumentExport}) {
-		t.Error("isRequestError(ErrDocumentExport) must be false")
+	if isInvalidConfigError(&loconvert.Error{Code: loconvert.ErrDocumentExport}) {
+		t.Error("isInvalidConfigError(ErrDocumentExport) must be false")
 	}
 
-	if isRequestError(errors.New("plain error")) {
-		t.Error("isRequestError(plain error) must be false")
+	if isInvalidConfigError(errors.New("plain error")) {
+		t.Error("isInvalidConfigError(plain error) must be false")
 	}
 }
 
