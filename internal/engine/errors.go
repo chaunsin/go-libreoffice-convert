@@ -44,6 +44,18 @@ const (
 	CodeInternal      Code = "INTERNAL"
 )
 
+// IsUncertain reports whether the category says nothing about whether the
+// remote side completed its work. CodeIO and CodeOutputInvalid are excluded:
+// they are deterministic failures.
+func (c Code) IsUncertain() bool {
+	switch c {
+	case CodeTimeout, CodeConnection, CodeProtocol, CodeCleanupFailed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Lifecycle stages attached to *Error.Op (FR-07: stage context). The list
 // covers the FR-03~FR-06 conversion chain; capabilities is the FR-14 query
 // stage and is not part of a conversion task.
@@ -112,6 +124,23 @@ func (e *Error) Error() string {
 }
 
 func (e *Error) Unwrap() error { return e.Err }
+
+// IsReusable implements the FR-08 failure-closure table: a failure that
+// says nothing about the worker's state returns it to idle immediately.
+func (e *Error) IsReusable() bool {
+	if e == nil {
+		return false
+	}
+
+	switch e.Code {
+	case CodeInvalidRequest, CodeUnsupportedFormat, CodeFilterNotFound,
+		CodeAmbiguousFilter, CodeEncryptedDocument, CodeWrongPassword,
+		CodeIO, CodeOutputInvalid:
+		return true
+	default:
+		return false
+	}
+}
 
 // chainedError links the category sentinel and the original cause side by
 // side: errors.Is / errors.As traverse both branches, and the message keeps

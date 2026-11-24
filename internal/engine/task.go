@@ -61,7 +61,7 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 		classified := classify(op, req.Source, err)
 		res.Err = classified
 		res.Status = taskStatus(op, exportDispatched, classified)
-		drained = !reusableFailure(classified)
+		drained = !classified.IsReusable()
 
 		c.logResult(res)
 		return res
@@ -414,7 +414,7 @@ func taskStatus(op string, exportDispatched bool, err *Error) Status {
 		return StatusSucceeded
 	}
 
-	if exportDispatched && uncertainStage(op) && uncertainCode(err.Code) {
+	if exportDispatched && uncertainStage(op) && err.Code.IsUncertain() {
 		return StatusUnknown
 	}
 
@@ -429,35 +429,6 @@ func taskStatus(op string, exportDispatched bool, err *Error) Status {
 func uncertainStage(op string) bool {
 	switch op {
 	case OpExport, OpClose, OpFinalize:
-		return true
-	default:
-		return false
-	}
-}
-
-// uncertainCode lists the categories that say nothing about whether the
-// remote side completed its work. CodeIO and CodeOutputInvalid are excluded:
-// they are deterministic failures.
-func uncertainCode(code Code) bool {
-	switch code {
-	case CodeTimeout, CodeConnection, CodeProtocol, CodeCleanupFailed:
-		return true
-	default:
-		return false
-	}
-}
-
-// reusableFailure implements the FR-08 failure-closure table: a failure that
-// says nothing about the worker's state returns it to idle immediately.
-func reusableFailure(err *Error) bool {
-	if err == nil {
-		return false
-	}
-
-	switch err.Code {
-	case CodeInvalidRequest, CodeUnsupportedFormat, CodeFilterNotFound,
-		CodeAmbiguousFilter, CodeEncryptedDocument, CodeWrongPassword,
-		CodeIO, CodeOutputInvalid:
 		return true
 	default:
 		return false

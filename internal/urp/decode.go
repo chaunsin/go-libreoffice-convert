@@ -4,6 +4,7 @@
 package urp
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -378,8 +379,7 @@ func (d *decoder) readSequence(t *unotype.Type) (any, error) {
 	}
 
 	if t.Elem.Class == unotype.ClassByte {
-		b := make([]byte, n)
-		copy(b, d.buf[d.pos:d.pos+int(n)])
+		b := bytes.Clone(d.buf[d.pos : d.pos+int(n)])
 		d.pos += int(n)
 		return b, nil
 	}

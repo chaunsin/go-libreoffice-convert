@@ -6,6 +6,7 @@ package runtime_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -61,10 +62,7 @@ func (m *mockRuntime) Endpoints() []string {
 		return nil
 	}
 
-	res := make([]string, len(m.endpoints))
-	copy(res, m.endpoints)
-
-	return res
+	return slices.Clone(m.endpoints)
 }
 
 func (m *mockRuntime) Transport() transport.Transport {
