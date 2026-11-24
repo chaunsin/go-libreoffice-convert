@@ -268,12 +268,12 @@ func (c *Converter) runTask(ctx context.Context, req Request) Result {
 			return failedResult(req, classify(OpAcquire, req.Source, ErrQueueFull))
 		}
 
-		defer func() { <-c.queue }()
-
 		select {
 		case <-taskCtx.Done():
+			<-c.queue
 			return failedResult(req, classify(OpAcquire, req.Source, taskCtx.Err()))
 		case c.sem <- struct{}{}:
+			<-c.queue
 		}
 	}
 

@@ -16,7 +16,7 @@ import (
 // scenePasswords demonstrates a batch where every encrypted file has its own
 // password. Arguments are pairs: FILE PASSWORD [FILE PASSWORD ...]; use ""
 // as the password for an unencrypted file. Each Request carries the secret in
-// Options["password"]; LibreOffice decrypts the document from its
+// Request.Password; LibreOffice decrypts the document from its
 // MediaDescriptor.Password property — the SDK never sees plaintext documents
 // or key material, and passwords never appear in logs or error messages.
 func scenePasswords(ctx context.Context, args []string) error {

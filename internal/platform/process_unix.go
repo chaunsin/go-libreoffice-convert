@@ -26,11 +26,19 @@ func SetProcessGroup(cmd *exec.Cmd) {
 // have been started with SetProcessGroup. The caller waits for exit and
 // escalates to KillGroup on timeout (design.md §6.7).
 func GracefulSignal(p *os.Process) error {
+	if p == nil {
+		return nil
+	}
+
 	return syscall.Kill(-p.Pid, syscall.SIGTERM)
 }
 
 // KillGroup force-kills the process group the SDK started, reaping members that
 // ignored SIGTERM. p must have been started with SetProcessGroup.
 func KillGroup(p *os.Process) error {
+	if p == nil {
+		return nil
+	}
+
 	return syscall.Kill(-p.Pid, syscall.SIGKILL)
 }

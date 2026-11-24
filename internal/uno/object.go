@@ -99,6 +99,10 @@ func (o *Object) SupportedServiceNames(ctx context.Context) ([]string, error) {
 // caller sends the oneway URP release, later callers are no-ops, so the remote
 // refcount is never decremented twice.
 func (o *Object) Release() error {
+	if o == nil {
+		return nil
+	}
+
 	if !o.released.CompareAndSwap(false, true) {
 		return nil
 	}

@@ -199,6 +199,26 @@ func TestEncryptedEvidenceClassification(t *testing.T) {
 	}
 }
 
+func TestIsRemoteExceptionNilType(t *testing.T) {
+	nilTypeErr := &urp.RemoteError{Type: nil, Message: "no type"}
+	if isRemoteException(nilTypeErr, "com.sun.star.task.DocumentPasswordRequest2") {
+		t.Fatal("isRemoteException(nilTypeErr) = true, want false")
+	}
+
+	validTypeErr := remote("com.sun.star.task.DocumentPasswordRequest2")
+	if !isRemoteException(validTypeErr, "com.sun.star.task.DocumentPasswordRequest2") {
+		t.Fatal("isRemoteException(validTypeErr) = false, want true")
+	}
+
+	if isRemoteException(validTypeErr, "other.Type") {
+		t.Fatal("isRemoteException(validTypeErr, other) = true, want false")
+	}
+
+	if isRemoteException(errors.New("standard error"), "com.sun.star.task.DocumentPasswordRequest2") {
+		t.Fatal("isRemoteException(standard error) = true, want false")
+	}
+}
+
 // remote builds a remote exception chain the way urp.Conn.deliver does.
 func remote(typeName string) error {
 	return &urp.RemoteError{Type: &unotype.Type{Class: unotype.ClassException, Name: typeName}, Message: "boom"}

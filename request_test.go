@@ -354,7 +354,7 @@ func TestMapResultStatus(t *testing.T) {
 				return
 			}
 
-			if !isCode(res.Err, tc.wantCode) {
+			if !errors.Is(res.Err, &Error{Code: tc.wantCode}) {
 				t.Errorf("Err = %v, want %s", res.Err, tc.wantCode)
 			}
 		})
@@ -368,7 +368,7 @@ func TestMapResultClassifiesErr(t *testing.T) {
 		Source: "in",
 		Err:    &engine.Error{Op: "convert", Code: engine.CodeClosed, Err: engine.ErrClosed},
 	})
-	if res.InputPath != "in" || !isCode(res.Err, ErrClosed) {
+	if res.InputPath != "in" || !errors.Is(res.Err, &Error{Code: ErrClosed}) {
 		t.Fatalf("mapResult = %+v", res)
 	}
 

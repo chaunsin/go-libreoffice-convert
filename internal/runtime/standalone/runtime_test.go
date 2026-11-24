@@ -4,9 +4,11 @@
 package standalone
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -98,6 +100,171 @@ func TestNewForcesBaseDirPrivate(t *testing.T) {
 	}
 }
 
+func TestStartCascadeCleanupOnWaitReadyExit(t *testing.T) {
+	exe := fakeExecutable(t)
+
+	r, err := New(Config{
+		Executable:     exe,
+		RuntimeDir:     t.TempDir(),
+		WorkerCount:    1,
+		StartupTimeout: 50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	sessionDir := r.sessionDir
+
+	err = r.Start(context.Background())
+	if err == nil {
+		t.Fatal("expected Start to fail when executable exits before listening")
+	}
+
+	// Verify cascade cleanup removed sessionDir
+	if _, statErr := os.Stat(sessionDir); !os.IsNotExist(statErr) {
+		t.Fatalf("sessionDir %s not removed during cascade cleanup: %v", sessionDir, statErr)
+	}
+}
+
+func TestStartCascadeCleanupOnStartProcessFailure(t *testing.T) {
+	dirExe := t.TempDir()
+
+	sessionDir := filepath.Join(t.TempDir(), "session")
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		t.Fatalf("mkdir sessionDir: %v", err)
+	}
+
+	r := &Runtime{
+		exe:        dirExe,
+		sessionDir: sessionDir,
+		stopCh:     make(chan struct{}),
+		cfg: Config{
+			WorkerCount:    1,
+			StartupTimeout: 50 * time.Millisecond,
+		},
+	}
+
+	err := r.Start(context.Background())
+	if err == nil {
+		t.Fatal("expected Start to fail when executable is a directory")
+	}
+
+	if _, statErr := os.Stat(sessionDir); !os.IsNotExist(statErr) {
+		t.Fatalf("sessionDir %s not removed on cascade cleanup: %v", sessionDir, statErr)
+	}
+}
+
+func TestStartCascadeCleanupOnMakeWorkerDirsFailure(t *testing.T) {
+	fileAsDir := filepath.Join(t.TempDir(), "not_a_dir")
+	if err := os.WriteFile(fileAsDir, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+
+	r := &Runtime{
+		exe:        fakeExecutable(t),
+		sessionDir: fileAsDir,
+		stopCh:     make(chan struct{}),
+		cfg: Config{
+			WorkerCount:    1,
+			StartupTimeout: 50 * time.Millisecond,
+		},
+	}
+
+	err := r.Start(context.Background())
+	if err == nil {
+		t.Fatal("expected Start to fail when sessionDir is a file")
+	}
+}
+
+func TestWaitReadyEarlyExit(t *testing.T) {
+	p := &process{
+		done: make(chan struct{}),
+	}
+	close(p.done)
+
+	err := waitReady(context.Background(), p, 12345, 100*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "soffice exited before listening") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestWaitReadyContextCanceled(t *testing.T) {
+	p := &process{
+		done: make(chan struct{}),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := waitReady(ctx, p, 12345, 100*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "context canceled") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestRuntimeEndpoints(t *testing.T) {
+	r := &Runtime{
+		workers: []*worker{
+			{port: 2002},
+			{port: 2003},
+		},
+	}
+
+	endpoints := r.Endpoints()
+	if len(endpoints) != 2 || endpoints[0] != "127.0.0.1:2002" || endpoints[1] != "127.0.0.1:2003" {
+		t.Fatalf("unexpected endpoints: %v", endpoints)
+	}
+}
+
+func TestNewProfileDirAndDefaultDir(t *testing.T) {
+	exe := fakeExecutable(t)
+	profileDir := filepath.Join(t.TempDir(), "profile")
+
+	r, err := New(Config{Executable: exe, ProfileDir: profileDir})
+	if err != nil {
+		t.Fatalf("New with ProfileDir: %v", err)
+	}
+
+	_ = r.Close()
+
+	r2, err := New(Config{Executable: exe})
+	if err != nil {
+		t.Fatalf("New with default dir: %v", err)
+	}
+
+	_ = r2.Close()
+}
+
+func TestStartProcessLogDirError(t *testing.T) {
+	dirs := workerDirs{
+		profile: t.TempDir(),
+		tmp:     t.TempDir(),
+		logs:    filepath.Join(t.TempDir(), "nonexistent", "subdir"),
+	}
+	if _, err := startProcess(fakeExecutable(t), 12345, dirs); err == nil {
+		t.Fatal("expected error with nonexistent log dir, got nil")
+	}
+}
+
+func TestNewMkdirAllFailure(t *testing.T) {
+	exe := fakeExecutable(t)
+
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+
+	invalidBase := filepath.Join(file, "sub")
+	if _, err := New(Config{Executable: exe, RuntimeDir: invalidBase}); err == nil {
+		t.Fatal("expected New to fail when MkdirAll fails")
+	}
+}
+
+func TestSecureBaseDirNotExist(t *testing.T) {
+	if err := secureBaseDir("/nonexistent/base/dir"); err == nil {
+		t.Fatal("expected error for nonexistent base dir, got nil")
+	}
+}
+
 // fakeExecutable writes a stand-in soffice so New's discovery and directory
 // setup can be tested without launching LibreOffice (Start is not called).
 func fakeExecutable(t *testing.T) string {
@@ -107,5 +274,6 @@ func fakeExecutable(t *testing.T) string {
 	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o700); err != nil { //nolint:gosec // G306: the stand-in needs the execute bit so discovery accepts it.
 		t.Fatalf("write fake executable: %v", err)
 	}
+
 	return exe
 }

@@ -60,6 +60,10 @@ type Error struct {
 }
 
 func (e *Error) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+
 	if e.WorkerID != "" {
 		return fmt.Sprintf("loconvert: %s %s: %s: %s", e.Op, e.WorkerID, e.Code, e.Message)
 	}
@@ -67,12 +71,21 @@ func (e *Error) Error() string {
 }
 
 // Unwrap exposes the original cause for errors.Is / errors.As.
-func (e *Error) Unwrap() error { return e.Cause }
+func (e *Error) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
+}
 
 // Is lets callers match by category: errors.Is(err, &Error{Code: ErrTimeout}).
 func (e *Error) Is(target error) bool {
+	if e == nil {
+		return false
+	}
+
 	var other *Error
-	return errors.As(target, &other) && other.Code == e.Code
+	return errors.As(target, &other) && other != nil && other.Code == e.Code
 }
 
 func newError(code ErrorCode, op, workerID string, cause error) *Error {

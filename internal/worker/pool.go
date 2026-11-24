@@ -165,15 +165,12 @@ func (p *Pool) Acquire(ctx context.Context) (*Worker, error) {
 			return nil, ErrClosed
 		}
 
-		if n := len(p.idle); n > 0 {
+		if len(p.idle) > 0 {
 			// FIFO keeps leases fair: the longest-idle worker is handed out
 			// first instead of repeatedly reusing the most recently released
-			// one (which would let the others go cold). copy shifts within the
-			// existing backing array so Release's append reuses it (no alloc).
+			// one (which would let the others go cold).
 			w := p.idle[0]
-			copy(p.idle, p.idle[1:])
-			p.idle[n-1] = nil
-			p.idle = p.idle[:n-1]
+			p.idle = slices.Delete(p.idle, 0, 1)
 
 			if w.State() == StateIdle {
 				w.state.Store(int32(StateBusy))

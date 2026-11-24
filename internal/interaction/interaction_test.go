@@ -223,7 +223,7 @@ func (c *failingReplyCaller) record() []replyCall {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	return append([]replyCall(nil), c.attempts...)
+	return slices.Clone(c.attempts)
 }
 
 // TestInteractionDeferredReplyFailureLogsWarn verifies that a failed deferred

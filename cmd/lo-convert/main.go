@@ -108,7 +108,7 @@ Convert Flags:
   -P, --password-file F      read password from first line of F (mode 0600 required; '-' for stdin)
       --filter-data JSON     per-filter export options (e.g. '{"Quality":90}')
       --load-options JSON    MediaDescriptor load properties
-      --interaction-policy P interaction strategy: observe|abort|password (default password)
+      --interaction-policy P interaction policy: observe|abort|password (default password)
       --interaction-log F    write de-identified interaction events to F (only with --interaction-policy=observe)
   -h, --help                 help for convert
 
@@ -121,7 +121,7 @@ Batch Flags:
   -P, --password-file F      file with one password per line, in FILE order (mode 0600 required; '-' for stdin)
       --filter-data JSON     per-filter export options applied to every FILE
       --load-options JSON    MediaDescriptor load properties applied to every FILE
-      --interaction-policy P interaction strategy: observe|abort|password (default password)
+      --interaction-policy P interaction policy: observe|abort|password (default password)
       --interaction-log F    write de-identified interaction events to F (only with --interaction-policy=observe)
   -h, --help                 help for batch
 

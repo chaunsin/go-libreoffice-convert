@@ -4,9 +4,9 @@
 package container
 
 import (
+	"bytes"
 	"io"
 	"os"
-	"strings"
 )
 
 // ProbeEncrypted inspects a source file's storage shape for encryption
@@ -76,7 +76,7 @@ func zipManifestEncrypted(f *os.File) bool {
 		}
 
 		data := readEntryPrefix(entry, maxManifestBytes)
-		return strings.Contains(string(data), "encryption-data")
+		return bytes.Contains(data, []byte("encryption-data"))
 	}
 	return false
 }

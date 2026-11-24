@@ -31,7 +31,7 @@ go run ./examples scenes      # 列出全部场景
 | `options` | 生产级配置（根包 `With*` 选项）：`WithLogger`、`WithTaskTimeout`、`WithHealthCheck`、`WithReconnectPolicy`、`WithLimits` 目录白名单与大小上限、缓冲/spill/配额、`WithTempDir`；非法值在 `New` 即拒绝 |
 | `errors` | 错误分类：`*loconvert.Error` 的公共 `Code`/`Op` 与 `errors.Is(err, &loconvert.Error{Code: ...})`（不存在的源→`INVALID_CONFIG`、未知格式→`UNSUPPORTED_FORMAT`、已取消的 ctx→`CONVERSION_CANCELED`） |
 | `metrics` | `Converter.Metrics()`：任务计数、spill、staged/buffered、背压等待、在册临时文件 |
-| `passwords` | 多文件不同密码：`ConvertBatch` 每个 Request 独立 `Options["password"]`，参数成对传入（普通文件用 `""` 占位）；密码不进日志/错误消息 |
+| `passwords` | 多文件不同密码：`ConvertBatch` 每个 Request 独立 `Request.Password`，参数成对传入（普通文件用 `""` 占位）；密码不进日志/错误消息 |
 | `multiworker` | `Config.Remote.Endpoints` 每 endpoint 一个 Worker（`Pool.MaxWorkers`）；设置 `EXAMPLE_ENDPOINTS` 可跑真实并发 |
 | `standalone` | 根包 `loconvert` Standalone 模式：`New` 自行启动/管理 LibreOffice，`Version`/`Convert`/`Close`（需本机安装 LO 或 `LO_EXECUTABLE`） |
 | `remote` | 根包 `loconvert` Remote 模式：通过显式 `Transport`（演示用 TCP）连接已有实例，`HealthCheck`/`Convert`；真实部署改用 `Remote.SSH` |

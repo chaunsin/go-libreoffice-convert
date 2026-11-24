@@ -199,7 +199,10 @@ func (r *Runtime) Close() error {
 	r.closing = true
 	r.mu.Unlock()
 
-	close(r.stopCh)
+	if r.stopCh != nil {
+		close(r.stopCh)
+	}
+
 	r.wg.Wait()
 
 	r.mu.Lock()

@@ -99,11 +99,7 @@ func NewWithContext(ctx context.Context, opts ...Option) (*Converter, error) {
 	eng, err := buildEngine(ctx, &cfg, rt)
 	if err != nil {
 		_ = rt.Close()
-
-		if code, ok := startupCode(err); ok {
-			return nil, newError(code, "runtime", "", err)
-		}
-		return nil, newError(ErrUNOConnect, "runtime", "", err)
+		return nil, mapRuntimeError(cfg.Mode, err)
 	}
 
 	caps, err := eng.Capabilities(ctx)

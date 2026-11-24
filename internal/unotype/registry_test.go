@@ -222,4 +222,10 @@ func TestRegisterMethodAndLookupMethod(t *testing.T) {
 	if _, ok := nilReg.LookupMethod(TypeXInterface.Name, 3); ok {
 		t.Fatal("nil registry resolved a method")
 	}
+
+	nilReg.Register(TypeLong)
+
+	if _, err := nilReg.Lookup("long"); err == nil {
+		t.Fatal("nil registry resolved a type")
+	}
 }

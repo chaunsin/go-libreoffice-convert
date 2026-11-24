@@ -843,16 +843,26 @@ func recycleOptions(d *countingDial, maxTasks int, maxLifetime time.Duration) []
 func waitFor(t *testing.T, cond func() bool) { //nolint:funcorder // health/reconnect helpers are grouped by test subject
 	t.Helper()
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-
-		time.Sleep(time.Millisecond)
+	if cond() {
+		return
 	}
 
-	t.Fatal("condition not met before deadline")
+	ticker := time.NewTicker(2 * time.Millisecond)
+	defer ticker.Stop()
+
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-timer.C:
+			t.Fatal("condition not met before deadline")
+		case <-ticker.C:
+			if cond() {
+				return
+			}
+		}
+	}
 }
 
 func TestReconnectFirstDialIsImmediate(t *testing.T) {

@@ -97,28 +97,20 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []Request) ([]Res
 	// are written by exactly one worker per index and read only after
 	// execWG.Wait(), which orders those writes before the reads. No extra locks
 	// are needed (m7).
-	processed := make([]bool, len(requests))
-	cursor := 0
-
-	stopDispatch := func() bool {
-		select {
-		case <-ctx.Done():
-			return true
-		default:
-			return false
-		}
-	}
-
-	workers := min(len(requests), c.workerLimit())
-	jobs := make(chan int)
-
-	var pumpWG, execWG sync.WaitGroup
+	var (
+		processed = make([]bool, len(requests))
+		cursor    = 0
+		workers   = min(len(requests), c.workerLimit())
+		jobs      = make(chan int)
+		pumpWG    sync.WaitGroup
+		execWG    sync.WaitGroup
+	)
 
 	pumpWG.Go(func() {
 		defer close(jobs)
 
 		for cursor < len(requests) {
-			if stopDispatch() {
+			if ctx.Err() != nil {
 				return
 			}
 

@@ -126,6 +126,8 @@ func walkCFBDirectory(f *os.File, visit func(name string) bool) {
 	dirSector := binary.LittleEndian.Uint32(hdr[CFBDirSectorOff:])
 
 	seen := 0
+	buf := make([]byte, sectorSize)
+
 	for dirSector != CFBEndOfChain && dirSector != CFBFreeSector {
 		// The original interaction probe visited up to maxCFBDirSectors+1 sectors
 		// (it checked seen > bound at the top). Keep that bound so a match in the
@@ -141,7 +143,6 @@ func walkCFBDirectory(f *os.File, visit func(name string) bool) {
 			return
 		}
 
-		buf := make([]byte, sectorSize)
 		if _, err := f.ReadAt(buf, off); err != nil {
 			return
 		}

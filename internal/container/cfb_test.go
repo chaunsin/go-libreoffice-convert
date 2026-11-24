@@ -20,18 +20,6 @@ func TestOleMagic(t *testing.T) {
 }
 
 func TestDecodeCFBName(t *testing.T) {
-	utf16LE := func(s string) []byte {
-		t.Helper()
-
-		out := make([]byte, 0, len(s)*2)
-		for _, unit := range utf16.Encode([]rune(s)) {
-			var b [2]byte
-			binary.LittleEndian.PutUint16(b[:], unit)
-			out = append(out, b[:]...)
-		}
-		return out
-	}
-
 	cases := []struct {
 		name string
 		in   []byte
@@ -171,4 +159,16 @@ func cfbSectorFixture(t *testing.T) (*os.File, []byte, int64) {
 	t.Cleanup(func() { _ = f.Close() })
 
 	return f, hdr, int64(len(data))
+}
+
+// utf16LE encodes s into little-endian UTF-16 bytes using standard library utf16.Encode.
+func utf16LE(s string) []byte {
+	units := utf16.Encode([]rune(s))
+
+	out := make([]byte, len(units)*2)
+	for i, u := range units {
+		binary.LittleEndian.PutUint16(out[i*2:], u)
+	}
+
+	return out
 }

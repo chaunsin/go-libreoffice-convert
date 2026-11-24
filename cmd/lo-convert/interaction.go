@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	loconvert "github.com/chaunsin/go-libreoffice-convert"
@@ -66,7 +67,7 @@ func writeInteractionLog(path string, h loconvert.InteractionHandler) error {
 		return fmt.Errorf("interaction log chmod: %w", err)
 	}
 
-	for _, ev := range obs.Events() {
+	for _, ev := range slices.Clone(obs.Events()) {
 		var b strings.Builder
 		fmt.Fprintf(&b, "type=%s mode=%s document=%s continuations=%s\n",
 			ev.Type, ev.Mode, ev.Document, strings.Join(ev.Continuations, ","))

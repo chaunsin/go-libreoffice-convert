@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	loconvert "github.com/chaunsin/go-libreoffice-convert"
@@ -113,7 +114,7 @@ func cmdConvert(ctx context.Context, args []string, cfg func() []loconvert.Optio
 		return exitUsage
 	}
 
-	rest := fs.Args()
+	rest := slices.Clone(fs.Args())
 	if len(rest) != 2 {
 		return failUsage("convert requires exactly 2 arguments: SRC DST (got %d: %q); "+
 			"put flags before or after the paths, e.g. lo-convert convert --format md SRC DST", len(rest), rest)
@@ -127,12 +128,21 @@ func cmdConvert(ctx context.Context, args []string, cfg func() []loconvert.Optio
 		return failUsage("invalid format %q: format cannot contain path separators", flags.format)
 	}
 
-	src, err := expandPath(rest[0])
+	var (
+		src, dst string
+		pw       string
+		fdata    map[string]any
+		lopts    map[string]any
+		policy   loconvert.InteractionHandler
+		err      error
+	)
+
+	src, err = expandPath(rest[0])
 	if err != nil {
 		return failUsage("input path: %v", err)
 	}
 
-	dst, err := expandPath(rest[1])
+	dst, err = expandPath(rest[1])
 	if err != nil {
 		return failUsage("output path: %v", err)
 	}
@@ -141,22 +151,22 @@ func cmdConvert(ctx context.Context, args []string, cfg func() []loconvert.Optio
 		return failUsage("output path would overwrite source file %q; choose a different destination", src)
 	}
 
-	pw, err := resolveConvertPassword(flags.password, flags.passwordFile)
+	pw, err = resolveConvertPassword(flags.password, flags.passwordFile)
 	if err != nil {
 		return failUsage("%v", err)
 	}
 
-	fdata, err := parseOptionMap(flags.filterData)
+	fdata, err = parseOptionMap(flags.filterData)
 	if err != nil {
 		return failUsage("--filter-data: %v", err)
 	}
 
-	lopts, err := parseOptionMap(flags.loadOptions)
+	lopts, err = parseOptionMap(flags.loadOptions)
 	if err != nil {
 		return failUsage("--load-options: %v", err)
 	}
 
-	policy, err := interactionPolicy(flags.interactionPolicy, pw)
+	policy, err = interactionPolicy(flags.interactionPolicy, pw)
 	if err != nil {
 		return failUsage("%v", err)
 	}

@@ -142,3 +142,28 @@ func TestMapRuntimeError(t *testing.T) {
 		}
 	}
 }
+
+func TestErrorNilReceiver(t *testing.T) {
+	var e *Error
+
+	if got := e.Error(); got != "<nil>" {
+		t.Errorf("(*Error)(nil).Error() = %q, want %q", got, "<nil>")
+	}
+
+	if got := e.Unwrap(); got != nil {
+		t.Errorf("(*Error)(nil).Unwrap() = %v, want nil", got)
+	}
+
+	if e.Is(&Error{Code: ErrTimeout}) {
+		t.Error("(*Error)(nil).Is(&Error{Code: ErrTimeout}) = true, want false")
+	}
+
+	if e.Is(nil) {
+		t.Error("(*Error)(nil).Is(nil) = true, want false")
+	}
+
+	nonNil := newError(ErrTimeout, "test", "", nil)
+	if nonNil.Is((*Error)(nil)) {
+		t.Error("nonNil.Is((*Error)(nil)) = true, want false")
+	}
+}

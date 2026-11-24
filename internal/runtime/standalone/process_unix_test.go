@@ -8,12 +8,15 @@ package standalone
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/platform"
 )
 
 // TestStopKillsProcessGroup verifies that stopping a worker reaps grandchildren
@@ -65,6 +68,118 @@ func TestStopKillsProcessGroup(t *testing.T) {
 		}
 
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestProcessStopGraceful(t *testing.T) {
+	cmd := exec.Command("sleep", "10")
+	platform.SetProcessGroup(cmd)
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	p := &process{
+		cmd:  cmd,
+		done: make(chan struct{}),
+	}
+	go func() {
+		_ = cmd.Wait()
+
+		close(p.done)
+	}()
+
+	if err := p.stop(time.Second); err != nil {
+		t.Fatalf("stop graceful failed: %v", err)
+	}
+}
+
+func TestProcessStopSIGKILLFallback(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "stubborn.sh")
+
+	content := "#!/bin/sh\ntrap '' TERM INT\nwhile true; do\n  sleep 1\ndone\n"
+	if err := os.WriteFile(script, []byte(content), 0o700); err != nil { //nolint:gosec // G306: shell test fixture must have execute bit
+		t.Fatalf("write script: %v", err)
+	}
+
+	cmd := exec.Command(script) //nolint:gosec // G204: running test fixture script
+	platform.SetProcessGroup(cmd)
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start stubborn script: %v", err)
+	}
+
+	p := &process{
+		cmd:  cmd,
+		done: make(chan struct{}),
+	}
+	go func() {
+		_ = cmd.Wait()
+
+		close(p.done)
+	}()
+
+	// Give the shell script a moment to install traps.
+	time.Sleep(50 * time.Millisecond)
+
+	// Graceful TERM is ignored, so stop must fall back to KillGroup (SIGKILL).
+	if err := p.stop(50 * time.Millisecond); err != nil {
+		t.Fatalf("stop with SIGKILL fallback failed: %v", err)
+	}
+}
+
+func TestProcessStopTimeoutAfterKill(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "stubborn_timeout.sh")
+
+	content := "#!/bin/sh\ntrap '' TERM INT\nwhile true; do\n  sleep 1\ndone\n"
+	if err := os.WriteFile(script, []byte(content), 0o700); err != nil { //nolint:gosec // G306: shell test fixture must have execute bit
+		t.Fatalf("write script: %v", err)
+	}
+
+	cmd := exec.Command(script) //nolint:gosec // G204: running test fixture script
+	platform.SetProcessGroup(cmd)
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+
+	// Synthetic process where p.done is never closed, even though the OS process is killed.
+	p := &process{
+		cmd:  cmd,
+		done: make(chan struct{}),
+	}
+
+	err := p.stop(10 * time.Millisecond)
+	if err == nil {
+		t.Fatal("expected timeout error after kill, got nil")
+	}
+
+	if !strings.Contains(err.Error(), "process did not exit within") &&
+		!strings.Contains(err.Error(), "timeout waiting for process") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestProcessStopKillGroupError(t *testing.T) {
+	cmd := &exec.Cmd{Process: &os.Process{Pid: -1}}
+	p := &process{
+		cmd:  cmd,
+		done: make(chan struct{}),
+	}
+
+	err := p.stop(10 * time.Millisecond)
+	if err == nil {
+		t.Fatal("expected kill error, got nil")
+	}
+
+	if !strings.Contains(err.Error(), "kill process") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 

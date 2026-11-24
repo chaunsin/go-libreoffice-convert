@@ -146,6 +146,7 @@ func (t *SSHTransport) DialContext(ctx context.Context, network, address string)
 
 	mc := &managedConn{Conn: conn, client: client, tcp: tcp, stop: make(chan struct{})}
 	if t.cfg.KeepAliveInterval > 0 {
+		mc.keepAliveDone = make(chan struct{})
 		go mc.keepAlive(t.cfg.KeepAliveInterval)
 	}
 	return mc, nil
@@ -216,9 +217,10 @@ func classifySSH(err error) error {
 type managedConn struct {
 	net.Conn
 
-	client *ssh.Client
-	tcp    net.Conn
-	stop   chan struct{}
+	client        *ssh.Client
+	tcp           net.Conn
+	stop          chan struct{}
+	keepAliveDone chan struct{}
 
 	closeOnce sync.Once
 	closeErr  error
@@ -242,6 +244,10 @@ func (m *managedConn) Close() error {
 }
 
 func (m *managedConn) keepAlive(interval time.Duration) {
+	if m.keepAliveDone != nil {
+		defer close(m.keepAliveDone)
+	}
+
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 

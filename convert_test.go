@@ -14,7 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
@@ -65,7 +65,7 @@ func TestNewWithContextCanceled(t *testing.T) {
 	cancel()
 
 	_, err := NewWithContext(ctx, WithConfig(cfg))
-	if !isCode(err, ErrCanceled) {
+	if !errors.Is(err, &Error{Code: ErrCanceled}) {
 		t.Fatalf("NewWithContext error = %v, want CONVERSION_CANCELED", err)
 	}
 }
@@ -80,7 +80,7 @@ func TestNewStartupTransportErrorKeepsCode(t *testing.T) {
 	}
 
 	_, err := NewWithContext(context.Background(), WithConfig(cfg))
-	if !isCode(err, ErrSSHHostKey) {
+	if !errors.Is(err, &Error{Code: ErrSSHHostKey}) {
 		t.Fatalf("NewWithContext error = %v, want SSH_HOST_KEY_INVALID", err)
 	}
 }
@@ -129,15 +129,15 @@ func TestConverterAccessorsAndClose(t *testing.T) {
 		t.Fatal("runtime was not closed")
 	}
 
-	if _, err := c.Capabilities(ctx); !isCode(err, ErrClosed) {
+	if _, err := c.Capabilities(ctx); !errors.Is(err, &Error{Code: ErrClosed}) {
 		t.Fatalf("Capabilities after Close = %v", err)
 	}
 
-	if _, err := c.Runtime(ctx); !isCode(err, ErrClosed) {
+	if _, err := c.Runtime(ctx); !errors.Is(err, &Error{Code: ErrClosed}) {
 		t.Fatalf("Runtime after Close = %v", err)
 	}
 
-	if err := c.RefreshCapabilities(ctx); !isCode(err, ErrClosed) {
+	if err := c.RefreshCapabilities(ctx); !errors.Is(err, &Error{Code: ErrClosed}) {
 		t.Fatalf("RefreshCapabilities after Close = %v", err)
 	}
 }
@@ -220,11 +220,11 @@ func TestRuntimeMetricsRefresh(t *testing.T) {
 
 	c.closed.Store(true)
 
-	if _, err := c.Runtime(ctx); !isCode(err, ErrClosed) {
+	if _, err := c.Runtime(ctx); !errors.Is(err, &Error{Code: ErrClosed}) {
 		t.Fatalf("Runtime after Close = %v, want SDK_CLOSED", err)
 	}
 
-	if err := c.RefreshCapabilities(ctx); !isCode(err, ErrClosed) {
+	if err := c.RefreshCapabilities(ctx); !errors.Is(err, &Error{Code: ErrClosed}) {
 		t.Fatalf("RefreshCapabilities after Close = %v, want SDK_CLOSED", err)
 	}
 }
@@ -235,15 +235,15 @@ func TestClosedConverter(t *testing.T) {
 
 	ctx := context.Background()
 
-	if _, err := c.Convert(ctx, &Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf"}); !isCode(err, ErrClosed) {
+	if _, err := c.Convert(ctx, &Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf"}); !errors.Is(err, &Error{Code: ErrClosed}) {
 		t.Fatalf("Convert after Close = %v, want SDK_CLOSED", err)
 	}
 
-	if err := c.HealthCheck(ctx); !isCode(err, ErrClosed) {
+	if err := c.HealthCheck(ctx); !errors.Is(err, &Error{Code: ErrClosed}) {
 		t.Fatalf("HealthCheck after Close = %v, want SDK_CLOSED", err)
 	}
 
-	if _, err := c.Capabilities(ctx); !isCode(err, ErrClosed) {
+	if _, err := c.Capabilities(ctx); !errors.Is(err, &Error{Code: ErrClosed}) {
 		t.Fatalf("Capabilities after Close = %v, want SDK_CLOSED", err)
 	}
 }
@@ -343,7 +343,7 @@ func TestConvertBatchClosed(t *testing.T) {
 	c := &Converter{}
 	c.closed.Store(true)
 
-	if _, err := c.ConvertBatch(context.Background(), nil); !isCode(err, ErrClosed) {
+	if _, err := c.ConvertBatch(context.Background(), nil); !errors.Is(err, &Error{Code: ErrClosed}) {
 		t.Fatalf("ConvertBatch after Close = %v, want SDK_CLOSED", err)
 	}
 }
@@ -384,7 +384,7 @@ func TestConvertBatchInvalidItems(t *testing.T) {
 	}
 
 	for i, res := range results {
-		if !isCode(res.Err, ErrInvalidConfig) {
+		if !errors.Is(res.Err, &Error{Code: ErrInvalidConfig}) {
 			t.Errorf("result %d Err = %v, want INVALID_CONFIG", i, res.Err)
 		}
 
@@ -405,7 +405,7 @@ func TestConvertStreamClosed(t *testing.T) {
 		t.Fatal("ConvertStream after Close yielded no result, want one SDK_CLOSED result")
 	}
 
-	if !isCode(res.Err, ErrClosed) {
+	if !errors.Is(res.Err, &Error{Code: ErrClosed}) {
 		t.Fatalf("ConvertStream after Close Err = %v, want SDK_CLOSED", res.Err)
 	}
 
@@ -508,26 +508,30 @@ func TestConvertStreamValidationErrorsVisible(t *testing.T) {
 // TestConvertStreamCancelReleasesPump checks that canceling ctx releases the
 // input pump even when the caller never closes the input channel (C-L4 leak).
 func TestConvertStreamCancelReleasesPump(t *testing.T) {
-	c := newFakeEngineConverter(t)
+	synctest.Test(t, func(t *testing.T) {
+		c := newFakeEngineConverter(t)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 
-	in := make(chan *Request)
-	out := c.ConvertStream(ctx, in)
+		in := make(chan *Request)
+		out := c.ConvertStream(ctx, in)
 
-	in <- &Request{InputPath: "in.docx", OutputPath: "out.pdf"} // invalid: no format
+		in <- &Request{InputPath: "in.docx", OutputPath: "out.pdf"} // invalid: no format
 
-	if res := <-out; res.Err == nil {
-		t.Fatal("invalid request yielded success")
-	}
+		if res := <-out; res.Err == nil {
+			t.Fatal("invalid request yielded success")
+		}
 
-	cancel()
+		cancel()
 
-	for range out {
-	}
+		for range out {
+		}
 
-	waitGoroutinesGone(t, "go-libreoffice-convert.(*Converter).ConvertStream.func1")
+		synctest.Wait()
+
+		assertNoGoroutines(t, "go-libreoffice-convert.(*Converter).ConvertStream.func1")
+	})
 }
 
 func TestConvertIterClosed(t *testing.T) {
@@ -538,7 +542,7 @@ func TestConvertIterClosed(t *testing.T) {
 	for _, err := range c.ConvertIter(context.Background(), func(yield func(*Request) bool) {}) {
 		count++
 
-		if !isCode(err, ErrClosed) {
+		if !errors.Is(err, &Error{Code: ErrClosed}) {
 			t.Errorf("ConvertIter after Close yielded %v, want SDK_CLOSED", err)
 		}
 	}
@@ -573,36 +577,40 @@ func TestConvertIterAllInvalid(t *testing.T) {
 // TestConvertIterBreakCancels checks that breaking out of the iter.Seq2 loop
 // cancels production and releases both the iter pump and the stream pump.
 func TestConvertIterBreakCancels(t *testing.T) {
-	c := newFakeEngineConverter(t)
+	synctest.Test(t, func(t *testing.T) {
+		c := newFakeEngineConverter(t)
 
-	seq := c.ConvertIter(context.Background(), func(yield func(*Request) bool) {
-		for range 5 {
-			if !yield(&Request{InputPath: "in.docx", OutputPath: "out.pdf", OutputFormat: "pdf"}) {
-				return
+		seq := c.ConvertIter(context.Background(), func(yield func(*Request) bool) {
+			for range 5 {
+				if !yield(&Request{InputPath: "in.docx", OutputPath: "out.pdf", OutputFormat: "pdf"}) {
+					return
+				}
 			}
+		})
+
+		seen := 0
+
+		for res, err := range seq {
+			if !errors.Is(err, res.Err) {
+				t.Fatalf("iter yielded error %v, want Result.Err %v", err, res.Err)
+			}
+
+			seen++
+
+			break
 		}
+
+		if seen != 1 {
+			t.Fatalf("consumed %d results, want 1", seen)
+		}
+
+		synctest.Wait()
+
+		assertNoGoroutines(t,
+			"go-libreoffice-convert.(*Converter).ConvertStream.func1",
+			"go-libreoffice-convert.(*Converter).ConvertIter.func1",
+		)
 	})
-
-	seen := 0
-
-	for res, err := range seq {
-		if !errors.Is(err, res.Err) {
-			t.Fatalf("iter yielded error %v, want Result.Err %v", err, res.Err)
-		}
-
-		seen++
-
-		break
-	}
-
-	if seen != 1 {
-		t.Fatalf("consumed %d results, want 1", seen)
-	}
-
-	waitGoroutinesGone(t,
-		"go-libreoffice-convert.(*Converter).ConvertStream.func1",
-		"go-libreoffice-convert.(*Converter).ConvertIter.func1",
-	)
 }
 
 // Helpers and test doubles
@@ -750,40 +758,18 @@ func newFakeEngineConverter(t *testing.T) *Converter {
 	return &Converter{engine: eng}
 }
 
-// waitGoroutinesGone polls the full goroutine dump until none of the named
-// functions appears, failing the test if they linger past the deadline.
-func waitGoroutinesGone(t *testing.T, names ...string) {
+// assertNoGoroutines verifies that none of the named functions appears in the
+// goroutine dump.
+func assertNoGoroutines(t *testing.T, names ...string) {
 	t.Helper()
 
-	deadline := time.Now().Add(5 * time.Second)
+	buf := make([]byte, 1<<20)
+	n := runtime.Stack(buf, true)
+	dump := string(buf[:n])
 
-	for {
-		buf := make([]byte, 1<<20)
-		n := runtime.Stack(buf, true)
-		dump := string(buf[:n])
-
-		lingering := false
-
-		for _, name := range names {
-			if strings.Contains(dump, name) {
-				lingering = true
-				break
-			}
-		}
-
-		if !lingering {
-			return
-		}
-
-		if time.Now().After(deadline) {
+	for _, name := range names {
+		if strings.Contains(dump, name) {
 			t.Fatalf("goroutines still running after cancel: %v", names)
 		}
-
-		time.Sleep(10 * time.Millisecond)
 	}
-}
-
-func isCode(err error, code ErrorCode) bool {
-	var e *Error
-	return errors.As(err, &e) && e.Code == code
 }

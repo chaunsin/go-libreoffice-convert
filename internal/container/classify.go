@@ -4,6 +4,7 @@
 package container
 
 import (
+	"bytes"
 	"io"
 	"os"
 	"strings"
@@ -121,13 +122,12 @@ func classFromMIMEType(data []byte) Class {
 }
 
 func classFromContentTypes(data []byte) Class {
-	s := string(data)
 	switch {
-	case strings.Contains(s, "wordprocessingml.document.main+xml"):
+	case bytes.Contains(data, []byte("wordprocessingml.document.main+xml")):
 		return ClassOOXMLWord
-	case strings.Contains(s, "spreadsheetml.sheet.main+xml"):
+	case bytes.Contains(data, []byte("spreadsheetml.sheet.main+xml")):
 		return ClassOOXMLExcel
-	case strings.Contains(s, "presentationml.presentation.main+xml"):
+	case bytes.Contains(data, []byte("presentationml.presentation.main+xml")):
 		return ClassOOXMLPPT
 	default:
 		return ClassUnknown

@@ -4,6 +4,7 @@
 package unotype
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -91,7 +92,7 @@ func (r *Registry) LookupMethod(ifaceName string, functionID uint16) (*Method, b
 
 // Register adds t and, recursively, its base, component and member types.
 func (r *Registry) Register(t *Type) {
-	if t == nil || t.Name == "" {
+	if r == nil || t == nil || t.Name == "" {
 		return
 	}
 
@@ -117,6 +118,10 @@ func (r *Registry) Register(t *Type) {
 // types map when deriving sequence types, so concurrent Lookup calls that
 // derive unregistered sequence types are not safe without external synchronization.
 func (r *Registry) Lookup(name string) (*Type, error) {
+	if r == nil {
+		return nil, errors.New("unotype: nil registry")
+	}
+
 	if len(name) > maxTypeNameLen {
 		return nil, fmt.Errorf("unotype: type name of %d bytes exceeds limit %d", len(name), maxTypeNameLen)
 	}

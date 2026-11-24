@@ -324,24 +324,11 @@ func cfbFixture(dirName string) []byte {
 	b.Write(fat)
 
 	dir := make([]byte, CFBHeaderSize)
-	name := utf16LE(dirName)
+	name := utf16LE(dirName + "\x00")
 	copy(dir, name)
 	binary.LittleEndian.PutUint16(dir[CFBNameLenOff:], uint16(len(name)))
 	b.Write(dir)
 	return b.Bytes()
-}
-
-func utf16LE(s string) []byte {
-	var out bytes.Buffer
-
-	for _, r := range s {
-		var b [2]byte
-		binary.LittleEndian.PutUint16(b[:], uint16(r))
-		out.Write(b[:])
-	}
-
-	out.Write([]byte{0, 0})
-	return out.Bytes()
 }
 
 // writeZip builds a zip file from name→content entries and returns its path.

@@ -46,10 +46,17 @@ type Interaction struct {
 	dropped   atomic.Uint64
 }
 
-// maxHandlerQueueLen bounds the interaction's dedicated-goroutine queue. It is
-// separate from urp's outbound write queue (1024) and inbound queue (64); a
-// single load raises only a handful of interactions (SPEC §8.2).
-const maxHandlerQueueLen = 64
+const (
+	// maxHandlerQueueLen bounds the interaction's dedicated-goroutine queue. It is
+	// separate from urp's outbound write queue (1024) and inbound queue (64); a
+	// single load raises only a handful of interactions (SPEC §8.2).
+	maxHandlerQueueLen = 64
+
+	// callbackTimeout bounds each callback's reverse calls so a stalled LO cannot
+	// hold the interaction worker forever. It participates in the engine's L2/L3 task
+	// deadline via the caller ctx where available (SPEC R5 / A9).
+	callbackTimeout = 30 * time.Second
+)
 
 // NewInteraction builds an Interaction over conn with the given policy. policy nil means
 // AbortAllHandler (v1.0 default). The interaction starts its worker lazily on the
@@ -420,8 +427,3 @@ func (i *Interaction) queryIface(ctx context.Context, ref unotype.Interface, ifa
 	}
 	return iface, true
 }
-
-// callbackTimeout bounds each callback's reverse calls so a stalled LO cannot
-// hold the interaction worker forever. It participates in the engine's L2/L3 task
-// deadline via the caller ctx where available (SPEC R5 / A9).
-const callbackTimeout = 30 * time.Second

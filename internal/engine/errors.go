@@ -296,5 +296,5 @@ func isNetworkFault(err error) bool {
 
 func isRemoteException(err error, typeName string) bool {
 	remote, ok := errors.AsType[*urp.RemoteError](err)
-	return ok && remote.Type.Name == typeName
+	return ok && remote.Type != nil && remote.Type.Name == typeName
 }

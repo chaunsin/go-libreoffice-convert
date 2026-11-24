@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	loconvert "github.com/chaunsin/go-libreoffice-convert"
@@ -122,7 +123,7 @@ func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option)
 		return exitUsage
 	}
 
-	files := fs.Args()
+	files := slices.Clone(fs.Args())
 	if len(files) == 0 {
 		return failUsage("batch requires at least one FILE; put flags before or after the paths, " +
 			"e.g. lo-convert batch --format pdf FILE...")

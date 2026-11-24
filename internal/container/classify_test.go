@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"unicode/utf16"
 )
 
 type classifyZipEntry struct {
@@ -378,13 +377,9 @@ func writeClassifyCFB(t *testing.T, path string, fx classifyCFBFixture) {
 	dir := make([]byte, CFBHeaderSize)
 	if fx.stream != "" {
 		entry := dir[CFBDirEntrySize : 2*CFBDirEntrySize]
-
-		units := utf16.Encode([]rune(fx.stream + "\x00"))
-		for i, u := range units {
-			binary.LittleEndian.PutUint16(entry[i*2:], u)
-		}
-
-		binary.LittleEndian.PutUint16(entry[CFBNameLenOff:], uint16(len(units)*2))
+		name := utf16LE(fx.stream + "\x00")
+		copy(entry, name)
+		binary.LittleEndian.PutUint16(entry[CFBNameLenOff:], uint16(len(name)))
 	}
 
 	// Sector 1 is the FAT: its first link terminates (or loops) the directory

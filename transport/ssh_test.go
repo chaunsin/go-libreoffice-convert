@@ -549,8 +549,11 @@ func TestSSHKeepAliveErrorShutdown(t *testing.T) {
 	_ = mc.client.Close()
 
 	// Wait past the keepalive interval; keepAlive must exit on SendRequest error without hanging.
-	// testing/synctest cannot wrap this test because of the real SSH client/server socket.
-	time.Sleep(30 * time.Millisecond)
+	select {
+	case <-mc.keepAliveDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("keepAlive loop did not exit after SendRequest error")
+	}
 
 	_ = conn.Close()
 }

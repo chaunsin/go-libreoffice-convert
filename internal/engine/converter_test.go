@@ -237,6 +237,41 @@ func TestRunTaskContextCanceledInQueue(t *testing.T) {
 	}
 }
 
+func TestRunTaskQueueSlotReleasedOnExecution(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &Converter{
+			opts:  defaultOptions(),
+			sem:   make(chan struct{}, 1),
+			queue: make(chan struct{}, 1),
+			log:   testLogger(),
+		}
+
+		c.sem <- struct{}{} // occupy the running slot
+
+		req := Request{Source: "in.docx", Destination: "out.pdf", Format: "pdf", AutoDetectFilter: true}
+
+		done := make(chan Result, 1)
+		go func() { done <- c.runTask(context.Background(), req) }()
+
+		synctest.Wait() // task is durably blocked waiting in queue
+
+		if len(c.queue) != 1 {
+			t.Fatalf("task did not enter queue, len=%d", len(c.queue))
+		}
+
+		// Release the running slot so the waiting task acquires it
+		<-c.sem
+
+		synctest.Wait() // task acquires sem, releases queue slot, and completes
+
+		if len(c.queue) != 0 {
+			t.Fatalf("queue slot was not released upon acquisition: len=%d", len(c.queue))
+		}
+
+		<-done
+	})
+}
+
 func TestConverterConvertClosed(t *testing.T) {
 	c := &Converter{opts: defaultOptions()}
 	c.closed.Store(true)

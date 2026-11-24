@@ -178,6 +178,13 @@ func TestSupportedServiceNamesProtocolErrors(t *testing.T) {
 	}
 }
 
+func TestObjectReleaseNil(t *testing.T) {
+	var o *Object
+	if err := o.Release(); err != nil {
+		t.Fatalf("(*Object)(nil).Release() = %v, want nil", err)
+	}
+}
+
 // serviceHandle answers XServiceInfo queries on top of the bootstrap sequence;
 // callers count the getSupportedServiceNames roundtrips in reply so tests can
 // assert how many authoritative queries a scenario issued.

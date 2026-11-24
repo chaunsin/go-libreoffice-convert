@@ -33,4 +33,12 @@ func TestGracefulSignalAndKillGroupWindows(t *testing.T) {
 	// Calling GracefulSignal or KillGroup on an already terminated process.
 	_ = GracefulSignal(cmd.Process)
 	_ = KillGroup(cmd.Process)
+
+	// Calling on nil process returns nil error without panicking.
+	if err := GracefulSignal(nil); err != nil {
+		t.Errorf("GracefulSignal(nil) = %v, want nil", err)
+	}
+	if err := KillGroup(nil); err != nil {
+		t.Errorf("KillGroup(nil) = %v, want nil", err)
+	}
 }

@@ -4,6 +4,7 @@
 package loconvert
 
 import (
+	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -53,7 +54,7 @@ func TestConfigValidate(t *testing.T) {
 	for i, cfg := range invalid {
 		if err := cfg.validate(); err == nil {
 			t.Errorf("invalid case %d accepted", i)
-		} else if !isCode(err, ErrInvalidConfig) {
+		} else if !errors.Is(err, &Error{Code: ErrInvalidConfig}) {
 			t.Errorf("invalid case %d code = %v, want INVALID_CONFIG", i, err)
 		}
 	}

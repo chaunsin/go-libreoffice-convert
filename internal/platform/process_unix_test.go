@@ -173,6 +173,14 @@ func TestKillGroup(t *testing.T) {
 }
 
 func TestSignalInvalidProcess(t *testing.T) {
+	if err := GracefulSignal(nil); err != nil {
+		t.Errorf("GracefulSignal(nil) = %v, want nil", err)
+	}
+
+	if err := KillGroup(nil); err != nil {
+		t.Errorf("KillGroup(nil) = %v, want nil", err)
+	}
+
 	// A fake process with an impossible or already dead PID.
 	fakeProc := &os.Process{Pid: 9999999}
 

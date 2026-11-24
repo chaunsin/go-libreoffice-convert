@@ -6,6 +6,7 @@ package interaction
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -56,7 +57,7 @@ func (h *ObserveHandler) Events() []Event {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	return append([]Event(nil), h.events...)
+	return slices.Clone(h.events)
 }
 
 // PasswordAwareHandler answers password requests with a configured password

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -225,45 +226,15 @@ func TestDefaultPathsForOS(t *testing.T) {
 
 	switch runtime.GOOS {
 	case "darwin":
-		found := false
-
-		for _, p := range paths {
-			if strings.Contains(p, "LibreOffice.app") {
-				found = true
-
-				break
-			}
-		}
-
-		if !found {
+		if !slices.ContainsFunc(paths, func(p string) bool { return strings.Contains(p, "LibreOffice.app") }) {
 			t.Errorf("defaultPaths() on darwin = %v, expected LibreOffice.app", paths)
 		}
 	case "windows":
-		found := false
-
-		for _, p := range paths {
-			if strings.Contains(p, "LibreOffice") {
-				found = true
-
-				break
-			}
-		}
-
-		if !found {
+		if !slices.ContainsFunc(paths, func(p string) bool { return strings.Contains(p, "LibreOffice") }) {
 			t.Errorf("defaultPaths() on windows = %v, expected LibreOffice", paths)
 		}
 	default:
-		found := false
-
-		for _, p := range paths {
-			if strings.HasSuffix(p, "/soffice") {
-				found = true
-
-				break
-			}
-		}
-
-		if !found {
+		if !slices.ContainsFunc(paths, func(p string) bool { return strings.HasSuffix(p, "/soffice") }) {
 			t.Errorf("defaultPaths() on unix/linux = %v, expected /soffice", paths)
 		}
 	}

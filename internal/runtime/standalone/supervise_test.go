@@ -233,6 +233,160 @@ func TestSuperviseLogsRestartNotReady(t *testing.T) {
 	assertAttr(t, &rec, "error")
 }
 
+func TestSuperviseNilProcess(t *testing.T) {
+	r, err := New(Config{Executable: fakeExecutable(t), RuntimeDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	r.wg.Add(1)
+	r.supervise(&worker{id: "w1", port: 12345, proc: nil})
+}
+
+func TestSuperviseClosingOrStopCh(t *testing.T) {
+	r, err := New(Config{Executable: fakeExecutable(t), RuntimeDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	done := make(chan struct{})
+	close(done)
+	w := &worker{
+		id:   "w1",
+		port: 12345,
+		proc: &process{done: done},
+	}
+
+	r.closing = true
+	r.wg.Add(1)
+	r.supervise(w)
+	_ = r.Close()
+}
+
+func TestSuperviseRestartLimitReachedWithoutLoopback(t *testing.T) {
+	r, err := New(Config{
+		Executable:   fakeExecutable(t),
+		RuntimeDir:   t.TempDir(),
+		RestartLimit: 1,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	done := make(chan struct{})
+	close(done)
+	w := &worker{
+		id:       "w1",
+		port:     12345,
+		proc:     &process{done: done},
+		restarts: 1,
+	}
+
+	r.wg.Add(1)
+	r.supervise(w)
+}
+
+func TestSuperviseRestartFailureWithoutLoopback(t *testing.T) {
+	r, err := New(Config{
+		Executable:     fakeExecutable(t),
+		RuntimeDir:     t.TempDir(),
+		RestartLimit:   2,
+		RestartBackoff: 1 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	r.exe = t.TempDir() // invalid exe causes startProcess to fail
+
+	done := make(chan struct{})
+	close(done)
+	w := &worker{
+		id:   "w1",
+		port: 12345,
+		proc: &process{done: done},
+		dirs: workerDirs{profile: t.TempDir(), tmp: t.TempDir(), logs: t.TempDir()},
+	}
+
+	r.wg.Add(1)
+	r.supervise(w)
+}
+
+func TestSuperviseRestartNotReadyWithoutLoopback(t *testing.T) {
+	r, err := New(Config{
+		Executable:     fakeExecutable(t),
+		RuntimeDir:     t.TempDir(),
+		RestartLimit:   2,
+		RestartBackoff: 1 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	done := make(chan struct{})
+	close(done)
+	w := &worker{
+		id:   "w1",
+		port: 12345,
+		proc: &process{done: done},
+		dirs: workerDirs{profile: t.TempDir(), tmp: t.TempDir(), logs: t.TempDir()},
+	}
+
+	r.wg.Add(1)
+	r.supervise(w)
+}
+
+func TestSuperviseStopChInterruptsProcWait(t *testing.T) {
+	r, err := New(Config{Executable: fakeExecutable(t), RuntimeDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	w := &worker{
+		id:   "w1",
+		port: 12345,
+		proc: &process{done: make(chan struct{})},
+	}
+
+	r.wg.Add(1)
+	go r.supervise(w)
+
+	time.Sleep(10 * time.Millisecond)
+
+	_ = r.Close()
+}
+
+func TestSuperviseStopChInterruptsBackoff(t *testing.T) {
+	r, err := New(Config{
+		Executable:     fakeExecutable(t),
+		RuntimeDir:     t.TempDir(),
+		RestartLimit:   5,
+		RestartBackoff: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	done := make(chan struct{})
+	close(done)
+	w := &worker{
+		id:   "w1",
+		port: 12345,
+		proc: &process{done: done},
+	}
+
+	r.wg.Add(1)
+	go r.supervise(w)
+
+	time.Sleep(10 * time.Millisecond)
+
+	_ = r.Close()
+}
+
 // recordHandler forwards log records to a channel so tests can assert on
 // supervision logging without parsing text output.
 type recordHandler struct {

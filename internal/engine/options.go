@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -463,7 +464,7 @@ func setupTempDir(path string) (string, bool, error) {
 		return "", false, fmt.Errorf("converter: temp dir %q is not a directory", path)
 	}
 
-	if info.Mode().Perm() != 0o700 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
 		return "", false, fmt.Errorf("converter: temp dir %q must have 0700 permissions, has %o", path, info.Mode().Perm())
 	}
 

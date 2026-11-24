@@ -19,11 +19,19 @@ func SetProcessGroup(_ *exec.Cmd) {}
 // for a detached headless process, so Kill is the graceful path here; the
 // caller still waits for exit before cleaning up (design.md §6.7).
 func GracefulSignal(p *os.Process) error {
+	if p == nil {
+		return nil
+	}
+
 	return p.Kill()
 }
 
 // KillGroup mirrors GracefulSignal on Windows: without process groups only the
 // direct child can be signaled, so grandchildren (if any) are not reaped.
 func KillGroup(p *os.Process) error {
+	if p == nil {
+		return nil
+	}
+
 	return p.Kill()
 }
