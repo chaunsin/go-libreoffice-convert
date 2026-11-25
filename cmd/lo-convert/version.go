@@ -5,8 +5,6 @@ package main
 
 import (
 	"context"
-	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"time"
@@ -51,20 +49,9 @@ Notes:
 // cmdVersion implements `version`: build identity (version / build time /
 // commit hash) plus the connected Runtime version when a local or --remote
 // Runtime is available (FR-11). The probe is optional; failures are not fatal.
-// cfgFor builds the SDK options; callers own config construction.
-func cmdVersion(ctx context.Context, args []string, cfgFor func(time.Duration) []loconvert.Option, timeout time.Duration) int {
-	fs := flag.NewFlagSet("version", flag.ContinueOnError)
-	fs.Usage = versionUsage
-
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return exitOK
-		}
-		return exitUsage
-	}
-
-	if len(fs.Args()) > 0 {
-		return failUsage("version accepts no arguments, got %q", fs.Args()[0])
+func cmdVersion(ctx context.Context, args []string, cfg func() []loconvert.Option, timeout time.Duration) int {
+	if code, ok := parseNoArgCommand("version", args, versionUsage); !ok {
+		return code
 	}
 
 	_, _ = fmt.Fprintln(os.Stdout, buildInfo())
@@ -76,14 +63,14 @@ func cmdVersion(ctx context.Context, args []string, cfgFor func(time.Duration) [
 		probeTimeout = timeout
 	}
 
-	c, err := newConverter(cfgFor(probeTimeout)...)
+	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+
+	c, err := newConverter(probeCtx, cfg()...)
 	if err != nil {
 		return exitOK // Runtime probe is optional here
 	}
 	defer func() { _ = c.Close() }()
-
-	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
 
 	rt, err := c.Runtime(probeCtx)
 	if err != nil {

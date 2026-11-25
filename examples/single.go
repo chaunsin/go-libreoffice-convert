@@ -89,7 +89,7 @@ func sceneStreamIO(ctx context.Context, args []string) error {
 // parameters). FilterData is a name→value map encoded as a
 // sequence<PropertyValue>; the Go value type selects the UNO type (string,
 // int32=long, bool=boolean here). The root SDK offers loconvert.PDFExportOptions
-// as a typed, validated helper for the common PDF case.
+// as a typed helper for the common PDF case.
 func sceneFilterData(ctx context.Context, args []string) error {
 	src, err := firstSource(args)
 	if err != nil {
@@ -138,6 +138,7 @@ func sceneErrors(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = os.RemoveAll(dir) }()
 
 	c, err := newConverter()
 	if err != nil {

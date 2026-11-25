@@ -5,8 +5,6 @@ package main
 
 import (
 	"context"
-	"errors"
-	"flag"
 	"fmt"
 	"os"
 
@@ -35,29 +33,19 @@ Notes:
 // cmdHealth implements `health`: probe capabilities and require a non-empty
 // filter table (FR-11). Exit 0 healthy, 4 unhealthy (1 remains usage error).
 func cmdHealth(ctx context.Context, args []string, cfg func() []loconvert.Option) int {
-	fs := flag.NewFlagSet("health", flag.ContinueOnError)
-	fs.Usage = healthUsage
-
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return exitOK
-		}
-		return exitUsage
+	if code, ok := parseNoArgCommand("health", args, healthUsage); !ok {
+		return code
 	}
 
-	if len(fs.Args()) > 0 {
-		return failUsage("health accepts no arguments, got %q", fs.Args()[0])
-	}
+	cmdCtx, cancel := defaultCtx(ctx)
+	defer cancel()
 
-	c, err := newConverter(cfg()...)
+	c, err := newConverter(cmdCtx, cfg()...)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: health: %v\n", err)
 		return exitUnhealth
 	}
 	defer func() { _ = c.Close() }()
-
-	cmdCtx, cancel := defaultCtx(ctx)
-	defer cancel()
 
 	caps, err := c.Capabilities(cmdCtx)
 	if err != nil || len(caps.Filters) == 0 {

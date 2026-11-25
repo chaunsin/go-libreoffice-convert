@@ -84,8 +84,8 @@ func (e *Error) Is(target error) bool {
 		return false
 	}
 
-	var other *Error
-	return errors.As(target, &other) && other != nil && other.Code == e.Code
+	other, ok := errors.AsType[*Error](target)
+	return ok && other != nil && other.Code == e.Code
 }
 
 func newError(code ErrorCode, op, workerID string, cause error) *Error {
@@ -157,7 +157,7 @@ func connectionCode(cause error) ErrorCode {
 		return code
 	}
 
-	if _, ok := errors.AsType[*net.OpError](cause); ok {
+	if opErr, ok := errors.AsType[*net.OpError](cause); ok && opErr.Op == "dial" {
 		return ErrTransportDial
 	}
 	return ErrUNOConnect
@@ -206,6 +206,9 @@ func mapRuntimeError(mode Mode, err error) *Error {
 		return newError(ErrLibreOfficeNotFound, "runtime", "", err)
 	}
 
+	// TODO: map standalone.ErrProcessExited to ErrProcessExit (PROCESS_EXITED)
+	// once internal/runtime/standalone exports that sentinel (coordinated with
+	// worker-runtime-fixer).
 	if mode == ModeStandalone {
 		return newError(ErrProcessStart, "runtime", "", err)
 	}

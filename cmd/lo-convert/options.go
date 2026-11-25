@@ -5,7 +5,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 )
@@ -31,6 +33,14 @@ func parseOptionMap(spec string) (map[string]any, error) {
 
 	if err := dec.Decode(&raw); err != nil {
 		return nil, fmt.Errorf("option map must be a JSON object: %w", err)
+	}
+
+	if raw == nil {
+		return nil, errors.New("option map must be a JSON object, got null")
+	}
+
+	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return nil, errors.New("option map must contain a single JSON object")
 	}
 
 	out := make(map[string]any, len(raw))

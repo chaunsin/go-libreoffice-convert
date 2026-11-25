@@ -5,8 +5,6 @@ package main
 
 import (
 	"context"
-	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"strings"
@@ -37,28 +35,18 @@ Notes:
 // cmdFilters implements `filters` (alias `capabilities`): Runtime information
 // plus the Filter table (FR-11 / AC-005, AC-011).
 func cmdFilters(ctx context.Context, args []string, cfg func() []loconvert.Option) int {
-	fs := flag.NewFlagSet("filters", flag.ContinueOnError)
-	fs.Usage = filtersUsage
-
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return exitOK
-		}
-		return exitUsage
+	if code, ok := parseNoArgCommand("filters", args, filtersUsage); !ok {
+		return code
 	}
 
-	if len(fs.Args()) > 0 {
-		return failUsage("filters accepts no arguments, got %q", fs.Args()[0])
-	}
+	cmdCtx, cancel := defaultCtx(ctx)
+	defer cancel()
 
-	c, err := newConverter(cfg()...)
+	c, err := newConverter(cmdCtx, cfg()...)
 	if err != nil {
 		return failUsage("configuration error: %v", err)
 	}
 	defer func() { _ = c.Close() }()
-
-	cmdCtx, cancel := defaultCtx(ctx)
-	defer cancel()
 
 	caps, err := c.Capabilities(cmdCtx)
 	if err != nil {

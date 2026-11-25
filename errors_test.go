@@ -65,6 +65,8 @@ func TestConnectionCodeSplit(t *testing.T) {
 		{transport.ErrSSHHostKey, ErrSSHHostKey},
 		{transport.ErrSSHForward, ErrSSHForward},
 		{&net.OpError{Op: "dial"}, ErrTransportDial},
+		{&net.OpError{Op: "read"}, ErrUNOConnect},
+		{&net.OpError{Op: "write"}, ErrUNOConnect},
 		{errors.New("bridge broke"), ErrUNOConnect},
 	}
 	for _, tc := range cases {

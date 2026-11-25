@@ -71,14 +71,6 @@ type Request struct {
 	LoadOptions map[string]any
 }
 
-func (r *Request) inputPathOf() string {
-	if r == nil {
-		return ""
-	}
-
-	return r.InputPath
-}
-
 // TaskStatus is the terminal outcome of one conversion task (design.md §11.3).
 // Only terminal states are exposed: queued/running are not observable through
 // the synchronous Convert/Batch/Stream API. Unknown is the zero value so an
@@ -153,32 +145,36 @@ type Result struct {
 
 // toConverterRequest validates the public request and maps it onto the engine
 // request. Validation failures are INVALID_CONFIG (design.md §13).
-func (req *Request) toConverterRequest() (engine.Request, error) {
-	if req == nil {
+func (r *Request) toConverterRequest() (engine.Request, error) {
+	if r == nil {
 		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("nil request"))
 	}
 
-	if (req.InputPath == "") == (req.SourceReader == nil) {
+	if (r.InputPath == "") == (r.SourceReader == nil) {
 		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("exactly one of InputPath or SourceReader is required"))
 	}
 
-	if (req.OutputPath == "") == (req.DestinationWriter == nil) {
+	if (r.OutputPath == "") == (r.DestinationWriter == nil) {
 		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("exactly one of OutputPath or DestinationWriter is required"))
 	}
 
-	out := engine.Request{
-		Source:            req.InputPath,
-		SourceReader:      req.SourceReader,
-		Destination:       req.OutputPath,
-		DestinationWriter: req.DestinationWriter,
-		Format:            req.OutputFormat,
-		AutoDetectFilter:  true,
-		Overwrite:         true,
-		FilterData:        req.FilterData,
-		LoadOptions:       req.LoadOptions,
+	if r.Timeout < 0 {
+		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", fmt.Errorf("timeout must be >= 0, got %v", r.Timeout))
 	}
 
-	for key, value := range req.Options {
+	out := engine.Request{
+		Source:            r.InputPath,
+		SourceReader:      r.SourceReader,
+		Destination:       r.OutputPath,
+		DestinationWriter: r.DestinationWriter,
+		Format:            r.OutputFormat,
+		AutoDetectFilter:  true,
+		Overwrite:         true,
+		FilterData:        r.FilterData,
+		LoadOptions:       r.LoadOptions,
+	}
+
+	for key, value := range r.Options {
 		if err := applyOption(&out, key, value); err != nil {
 			return engine.Request{}, newError(ErrInvalidConfig, "validate", "", err)
 		}
@@ -186,32 +182,32 @@ func (req *Request) toConverterRequest() (engine.Request, error) {
 
 	// Typed fields are applied last so they override the map. Unknown keys
 	// were already rejected above by applyOption.
-	if req.Password != "" {
-		out.Password = req.Password
+	if r.Password != "" {
+		out.Password = r.Password
 	}
 
-	if req.FilterName != "" {
-		out.FilterName = req.FilterName
+	if r.FilterName != "" {
+		out.FilterName = r.FilterName
 	}
 
-	if req.Timeout > 0 {
-		out.Timeout = req.Timeout
+	if r.Timeout > 0 {
+		out.Timeout = r.Timeout
 	}
 
-	if req.ReadOnly != nil {
-		out.ReadOnly = *req.ReadOnly
+	if r.ReadOnly != nil {
+		out.ReadOnly = *r.ReadOnly
 	}
 
-	if req.Overwrite != nil {
-		out.Overwrite = *req.Overwrite
+	if r.Overwrite != nil {
+		out.Overwrite = *r.Overwrite
 	}
 
-	if req.InteractionHandler != nil {
-		out.InteractionHandler = toInternalPolicy(req.InteractionHandler)
+	if r.InteractionHandler != nil {
+		out.InteractionHandler = toInternalPolicy(r.InteractionHandler)
 	}
 
 	if out.Format == "" && out.FilterName == "" {
-		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("OutputFormat or Options[\"filter\"] is required"))
+		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("OutputFormat, FilterName, or Options[\"filter\"] is required"))
 	}
 	return out, nil
 }
@@ -250,6 +246,10 @@ func applyOption(out *engine.Request, key string, value any) error {
 		d, ok := value.(time.Duration)
 		if !ok {
 			return fmt.Errorf("option %q must be a time.Duration, got %T", key, value)
+		}
+
+		if d < 0 {
+			return fmt.Errorf("option %q must be >= 0, got %v", key, d)
 		}
 
 		out.Timeout = d

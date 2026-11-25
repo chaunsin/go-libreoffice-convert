@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -88,7 +90,7 @@ func NewWithContext(ctx context.Context, opts ...Option) (*Converter, error) {
 
 	rt, err := buildRuntime(&cfg)
 	if err != nil {
-		return nil, mapRuntimeError(cfg.Mode, err)
+		return nil, mapRuntimeBuildError(cfg.Mode, err)
 	}
 
 	if startErr := rt.Start(ctx); startErr != nil {
@@ -99,7 +101,7 @@ func NewWithContext(ctx context.Context, opts ...Option) (*Converter, error) {
 	eng, err := buildEngine(ctx, &cfg, rt)
 	if err != nil {
 		_ = rt.Close()
-		return nil, mapRuntimeError(cfg.Mode, err)
+		return nil, mapEngineBuildError(cfg.Mode, err)
 	}
 
 	caps, err := eng.Capabilities(ctx)
@@ -132,8 +134,13 @@ func (c *Converter) Convert(ctx context.Context, req *Request) (*Result, error) 
 	cres, cerr := c.engine.Convert(ctx, creq)
 
 	res := c.mapResult(req, cres)
+	if res.Err != nil {
+		return res, res.Err
+	}
+
 	if cerr != nil {
-		return res, mapConverterError(cerr, "convert", cres.Worker)
+		res.Err = mapConverterError(cerr, "convert", cres.Worker)
+		return res, res.Err
 	}
 	return res, nil
 }
@@ -160,7 +167,7 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []*Request) ([]*R
 	for i, req := range requests {
 		creq, err := req.toConverterRequest()
 		if err != nil {
-			results[i] = &Result{InputPath: req.inputPathOf(), Err: err, Status: TaskFailed}
+			results[i] = c.invalidResult(req, err)
 
 			continue
 		}
@@ -190,10 +197,10 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []*Request) ([]*R
 // ConvertStream consumes requests from in and emits one Result per request in
 // input order, applying backpressure. A failing item carries its error in
 // Result.Err and never interrupts the stream; a request rejected by root
-// validation keeps that original error. Canceling ctx stops production and
-// releases the input pump; closing in ends the stream. The result channel is
-// closed when production ends. A closed Converter yields exactly one Result
-// carrying SDK_CLOSED, then closes the channel.
+// validation is returned directly without entering the engine. Canceling ctx
+// stops production and releases the input pump; closing in ends the stream. The
+// result channel is closed when production ends. A closed Converter yields
+// exactly one Result carrying SDK_CLOSED, then closes the channel.
 func (c *Converter) ConvertStream(ctx context.Context, in <-chan *Request) <-chan *Result {
 	if c.closed.Load() {
 		out := make(chan *Result, 1)
@@ -205,15 +212,17 @@ func (c *Converter) ConvertStream(ctx context.Context, in <-chan *Request) <-cha
 	}
 
 	var (
-		out   = make(chan *Result)
-		creqs = make(chan engine.Request)
-		slots = &streamSlots{}
+		out       = make(chan *Result)
+		creqs     = make(chan engine.Request)
+		invalidCh = make(chan taggedStreamResult)
+		slots     = &streamSlots{}
 	)
 
 	go func() {
 		defer close(creqs)
+		defer close(invalidCh)
 
-		for {
+		for seq := 0; ; seq++ {
 			select {
 			case <-ctx.Done():
 				return
@@ -223,19 +232,20 @@ func (c *Converter) ConvertStream(ctx context.Context, in <-chan *Request) <-cha
 				}
 
 				creq, err := req.toConverterRequest()
-				// Every input slot occupies one engine result so output order
-				// matches input order. Invalid requests still go through the
-				// engine (which rejects the empty format/filter); the slot
-				// queue restores the original validation error below.
-				slots.push(streamSlot{req: req, err: err})
-
 				if err != nil {
-					creq = engine.Request{}
-					if req != nil {
-						creq.Source = req.InputPath
-						creq.Destination = req.OutputPath
+					select {
+					case invalidCh <- taggedStreamResult{seq: seq, res: c.invalidResult(req, err)}:
+					case <-ctx.Done():
+						return
 					}
+
+					continue
 				}
+
+				// Record the slot before sending to creqs so the consumer
+				// always finds the matching request even if the engine finishes
+				// concurrently.
+				slots.push(streamSlot{seq: seq, req: req})
 
 				select {
 				case creqs <- creq:
@@ -246,22 +256,73 @@ func (c *Converter) ConvertStream(ctx context.Context, in <-chan *Request) <-cha
 		}
 	}()
 
+	engOut := c.engine.ConvertStream(ctx, creqs)
+
 	go func() {
 		defer close(out)
 
-		for cres := range c.engine.ConvertStream(ctx, creqs) {
-			slot := slots.pop()
+		var (
+			next     = 0
+			buf      = make(map[int]*Result)
+			canceled = false
+			invOpen  = true
+			engOpen  = true
+		)
 
-			res := c.mapResult(slot.req, cres)
-			if slot.err != nil {
-				res.Err = slot.err
-				res.Status = TaskFailed
+		for invOpen || engOpen {
+			var (
+				invCh <-chan taggedStreamResult
+				engCh <-chan engine.Result
+			)
+
+			if invOpen {
+				invCh = invalidCh
+			}
+
+			if engOpen {
+				engCh = engOut
 			}
 
 			select {
-			case out <- res:
-			case <-ctx.Done():
-				return
+			case item, ok := <-invCh:
+				if !ok {
+					invOpen = false
+					continue
+				}
+
+				if !canceled {
+					buf[item.seq] = item.res
+				}
+			case cres, ok := <-engCh:
+				if !ok {
+					engOpen = false
+					continue
+				}
+
+				slot := slots.pop()
+				if !canceled {
+					buf[slot.seq] = c.mapResult(slot.req, cres)
+				}
+			}
+
+			for !canceled {
+				res, ok := buf[next]
+				if !ok {
+					break
+				}
+
+				delete(buf, next)
+				next++
+
+				select {
+				case out <- res:
+				case <-ctx.Done():
+					// Keep draining invalidCh and engOut until closed so the
+					// upstream engine stream never blocks on an unread channel.
+					canceled = true
+
+					clear(buf)
+				}
 			}
 		}
 	}()
@@ -375,17 +436,60 @@ func (c *Converter) RefreshCapabilities(ctx context.Context) error {
 
 // Metrics returns the cumulative counter snapshot (AC-030). It remains
 // readable after Close so callers can report final resource usage.
-func (c *Converter) Metrics() Metrics { return c.engine.Metrics() }
+func (c *Converter) Metrics() Metrics {
+	if c == nil || c.engine == nil {
+		return Metrics{}
+	}
+	return c.engine.Metrics()
+}
 
 // Close releases the engine and the runtime. It is idempotent: the first
 // error, if any, is returned by every call. Standalone stops only the
 // processes it started; Remote closes connections only.
 func (c *Converter) Close() error {
+	if c == nil {
+		return nil
+	}
+
 	c.closeOnce.Do(func() {
 		c.closed.Store(true)
-		c.closeErr = errors.Join(c.engine.Close(), c.rt.Close())
+
+		var engErr, rtErr error
+		if c.engine != nil {
+			engErr = c.engine.Close()
+		}
+
+		if c.rt != nil {
+			rtErr = c.rt.Close()
+		}
+
+		c.closeErr = errors.Join(engErr, rtErr)
 	})
 	return c.closeErr
+}
+
+// invalidResult builds a failed Result for a request rejected by root-level
+// validation before reaching the engine, preserving request metadata.
+func (c *Converter) invalidResult(req *Request, err error) *Result {
+	res := &Result{
+		LibreOfficeVersion: c.Version(),
+		Err:                err,
+		Status:             TaskFailed,
+	}
+	if req != nil {
+		res.InputPath = req.InputPath
+		res.OutputPath = req.OutputPath
+		res.InputFormat = req.InputFormat
+		res.OutputFormat = req.OutputFormat
+		res.FilterName = req.FilterName
+
+		if res.FilterName == "" {
+			if f, ok := req.Options["filter"].(string); ok {
+				res.FilterName = f
+			}
+		}
+	}
+	return res
 }
 
 // mapResult builds a public Result from an engine result, classifying any
@@ -549,11 +653,50 @@ func buildEngine(ctx context.Context, cfg *Config, rt runtime.Runtime) (*engine.
 	return engine.NewWithContext(ctx, opts...)
 }
 
-// streamSlot records one input request and its root validation error so the
-// stream consumer can restore the original error on the matching result.
+func mapRuntimeBuildError(mode Mode, err error) *Error {
+	if code, ok := startupCode(err); ok {
+		return newError(code, "runtime", "", err)
+	}
+
+	if mode == ModeRemote && strings.HasPrefix(err.Error(), "remote: ") {
+		return newError(ErrInvalidConfig, "config", "", err)
+	}
+
+	return mapRuntimeError(mode, err)
+}
+
+func mapEngineBuildError(mode Mode, err error) *Error {
+	if code, ok := startupCode(err); ok {
+		return newError(code, "runtime", "", err)
+	}
+
+	if errors.Is(err, engine.ErrInvalidRequest) || isEngineConfigError(err) {
+		return newError(ErrInvalidConfig, "config", "", err)
+	}
+
+	return mapRuntimeError(mode, err)
+}
+
+func isEngineConfigError(err error) bool {
+	if _, ok := errors.AsType[*net.OpError](err); ok {
+		return false
+	}
+
+	msg := err.Error()
+	return !strings.Contains(msg, "pool: dial ") && !strings.HasPrefix(msg, "converter: create temp dir:")
+}
+
+type taggedStreamResult struct {
+	seq int
+	res *Result
+}
+
+// streamSlot records one valid input request and its monotonic sequence number
+// so the stream consumer can match the engine's FIFO results back to their
+// original sequence position.
 type streamSlot struct {
+	seq int
 	req *Request
-	err error
 }
 
 // streamSlots is the FIFO of input slots. The producer pushes before

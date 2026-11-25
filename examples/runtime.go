@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -110,8 +111,8 @@ func sceneOptions(ctx context.Context, args []string) error {
 		loconvert.WithMaxTempFileSize(16 << 20),
 		loconvert.WithTempFileQuota(64 << 20),
 		loconvert.WithTempDir(tempDir),
-		// StreamPrefetch is capped at MaxWorkers (= endpoint count). With one
-		// endpoint the only legal value is 1; add endpoints to raise it.
+		// StreamPrefetch sets the stream result buffering depth (independent of
+		// MaxWorkers; zero uses the engine default of 2).
 		loconvert.WithStreamPrefetch(1),
 	}
 
@@ -199,7 +200,13 @@ func sceneMultiWorker(ctx context.Context, args []string) error {
 		endpoints = make([]string, 0, strings.Count(raw, ",")+1)
 
 		for ep := range strings.SplitSeq(raw, ",") {
-			endpoints = append(endpoints, strings.TrimSpace(ep))
+			if trimmed := strings.TrimSpace(ep); trimmed != "" {
+				endpoints = append(endpoints, trimmed)
+			}
+		}
+
+		if len(endpoints) == 0 {
+			return errors.New("EXAMPLE_ENDPOINTS must contain at least one non-empty endpoint")
 		}
 	} else {
 		_, _ = fmt.Fprintln(os.Stdout, "EXAMPLE_ENDPOINTS not set: using a single endpoint (start two runtimes for real concurrency)")

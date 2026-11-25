@@ -4,10 +4,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -321,10 +323,8 @@ func TestResolvePasswords(t *testing.T) {
 	}
 
 	want := []string{"alpha", "", "gamma"}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("password[%d] = %q, want %q", i, got[i], want[i])
-		}
+	if !slices.Equal(got, want) {
+		t.Fatalf("resolvePasswords = %v, want %v", got, want)
 	}
 
 	plain, err := resolvePasswords("", "", 2)
@@ -353,10 +353,8 @@ func TestResolvePasswordsFile(t *testing.T) {
 	}
 
 	want := []string{"alpha,with,commas", "", "beta"}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("password[%d] = %q, want %q", i, got[i], want[i])
-		}
+	if !slices.Equal(got, want) {
+		t.Fatalf("resolvePasswords = %v, want %v", got, want)
 	}
 
 	if _, err := resolvePasswords("", path, 2); err == nil {
@@ -460,10 +458,8 @@ func TestResolvePasswordsStdin(t *testing.T) {
 	}
 
 	want := []string{"alpha,with,commas", "", "gamma"}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("password[%d] = %q, want %q", i, got[i], want[i])
-		}
+	if !slices.Equal(got, want) {
+		t.Fatalf("resolvePasswords = %v, want %v", got, want)
 	}
 }
 
@@ -569,28 +565,223 @@ func TestCmdBatchValidations(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
+	subDir := filepath.Join(dir, "sub")
+	if err := os.Mkdir(subDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	dup := filepath.Join(subDir, "input.docx")
+	if err := os.WriteFile(dup, []byte("data"), 0o600); err != nil {
+		t.Fatalf("write dup: %v", err)
+	}
+
+	outDir := filepath.Join(dir, "out")
+	if err := os.Mkdir(outDir, 0o700); err != nil {
+		t.Fatalf("mkdir out: %v", err)
+	}
+
+	pwFile := writePasswordFile(t, "pw\n", 0o600)
+
+	// Guard against false-positive passes from invalidConfig: validation failures
+	// must trigger before newConverter is ever called.
+	withMockConverter(t, &fakeConverterClient{})
+
 	cases := []struct {
-		name string
-		args []string
-		want int
+		name    string
+		args    []string
+		want    int
+		wantErr string
 	}{
-		{"help flag", []string{"--help"}, exitOK},
-		{"invalid flag", []string{"--invalid-flag"}, exitUsage},
-		{"no files", []string{"--format", "pdf"}, exitUsage},
-		{"missing format and filter", []string{src}, exitUsage},
-		{"batch-size <= 0", []string{"--format", "pdf", "--batch-size", "0", src}, exitUsage},
-		{"timeout <= 0", []string{"--format", "pdf", "--timeout", "-1s", src}, exitUsage},
-		{"poll-interval <= 0", []string{"--format", "pdf", "--poll-interval", "-1s", src}, exitUsage},
-		{"missing password file", []string{"--format", "pdf", "--password-file", filepath.Join(dir, "no-pw"), src}, exitUsage},
-		{"bad passwords flag", []string{"--format", "pdf", "--passwords", "bad-format", src}, exitUsage},
-		{"invalid interaction policy", []string{"--format", "pdf", "--interaction-policy", "invalid", src}, exitUsage},
+		{"help flag", []string{"--help"}, exitOK, ""},
+		{"invalid flag", []string{"--invalid-flag"}, exitUsage, "flag provided but not defined"},
+		{"no files", []string{"--format", "pdf"}, exitUsage, "requires at least one FILE"},
+		{"missing format and filter", []string{src}, exitUsage, "requires --format or --filter"},
+		{"format traversal", []string{"--format", "../pdf", src}, exitUsage, "path separators"},
+		{"outdir missing", []string{"--format", "pdf", "--outdir", filepath.Join(dir, "missing-out"), src}, exitUsage, "is not a directory"},
+		{"missing password file", []string{"--format", "pdf", "--password-file", filepath.Join(dir, "no-pw"), src}, exitUsage, "open password file"},
+		{"mismatched passwords count", []string{"--format", "pdf", "--passwords", "p1,p2", src}, exitUsage, "--passwords has 2 entries, want 1"},
+		{"mutually exclusive passwords", []string{"--format", "pdf", "--passwords", "p1", "-P", pwFile, src}, exitUsage, "mutually exclusive"},
+		{"destination collision", []string{"--format", "pdf", "--outdir", outDir, src, dup}, exitUsage, "map to the same output path"},
+		{"invalid interaction policy", []string{"--format", "pdf", "--interaction-policy", "invalid", src}, exitUsage, "unknown interaction policy"},
+		{"invalid filter-data json", []string{"--format", "pdf", "--filter-data", "null", src}, exitUsage, "--filter-data"},
+		{"forbidden interaction log tilde", []string{"--format", "pdf", "--interaction-log", "~root/out.log", src}, exitUsage, "--interaction-log"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := cmdBatch(ctx, tc.args, invalidConfig); got != tc.want {
-				t.Fatalf("cmdBatch(%v) = %d, want %d", tc.args, got, tc.want)
+			var got int
+
+			stderr := captureStderr(t, func() {
+				got = cmdBatch(ctx, tc.args, invalidConfig)
+			})
+			if got != tc.want {
+				t.Fatalf("cmdBatch(%v) = %d, want %d (stderr=%q)", tc.args, got, tc.want, stderr)
+			}
+
+			if tc.wantErr != "" && !strings.Contains(stderr, tc.wantErr) {
+				t.Fatalf("stderr = %q, want substring %q", stderr, tc.wantErr)
 			}
 		})
 	}
+}
+
+func TestCmdBatchExecutionAndExitCodes(t *testing.T) {
+	dir := t.TempDir()
+	srcA := filepath.Join(dir, "a.docx")
+	srcB := filepath.Join(dir, "b.docx")
+	outDir := filepath.Join(dir, "out")
+
+	if err := os.Mkdir(outDir, 0o700); err != nil {
+		t.Fatalf("mkdir out: %v", err)
+	}
+
+	t.Run("all succeed", func(t *testing.T) {
+		withMockConverter(t, &fakeConverterClient{})
+
+		code := cmdBatch(t.Context(), []string{"--format", "pdf", "--outdir", outDir, srcA, srcB}, invalidConfig)
+		if code != exitOK {
+			t.Fatalf("exit = %d, want %d", code, exitOK)
+		}
+	})
+
+	t.Run("partial failure returns exitPartial", func(t *testing.T) {
+		withMockConverter(t, &fakeConverterClient{
+			convertStreamFn: func(_ context.Context, in <-chan *loconvert.Request) <-chan *loconvert.Result {
+				out := make(chan *loconvert.Result)
+				go func() {
+					defer close(out)
+
+					idx := 0
+
+					for req := range in {
+						var err error
+
+						status := loconvert.TaskSucceeded
+
+						if idx == 1 {
+							err = &loconvert.Error{Code: loconvert.ErrWrongPassword, Op: "load", Message: "bad pw"}
+							status = loconvert.TaskFailed
+						}
+
+						out <- &loconvert.Result{
+							InputPath:  req.InputPath,
+							OutputPath: req.OutputPath,
+							FilterName: "writer_pdf_Export",
+							Status:     status,
+							Err:        err,
+						}
+
+						idx++
+					}
+				}()
+				return out
+			},
+		})
+
+		code := cmdBatch(t.Context(), []string{"--format", "pdf", "--outdir", outDir, srcA, srcB}, invalidConfig)
+		if code != exitPartial {
+			t.Fatalf("exit = %d, want %d", code, exitPartial)
+		}
+	})
+
+	t.Run("all fail returns exitFailed", func(t *testing.T) {
+		withMockConverter(t, &fakeConverterClient{
+			convertStreamFn: func(_ context.Context, in <-chan *loconvert.Request) <-chan *loconvert.Result {
+				out := make(chan *loconvert.Result)
+				go func() {
+					defer close(out)
+
+					for req := range in {
+						out <- &loconvert.Result{
+							InputPath:  req.InputPath,
+							OutputPath: req.OutputPath,
+							Status:     loconvert.TaskFailed,
+							Err:        errors.New("boom"),
+						}
+					}
+				}()
+				return out
+			},
+		})
+
+		code := cmdBatch(t.Context(), []string{"--format", "pdf", "--outdir", outDir, srcA, srcB}, invalidConfig)
+		if code != exitFailed {
+			t.Fatalf("exit = %d, want %d", code, exitFailed)
+		}
+	})
+
+	t.Run("interaction log home expansion and failure upgrades exitOK", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+
+		withMockConverter(t, &fakeConverterClient{
+			convertStreamFn: func(ctx context.Context, in <-chan *loconvert.Request) <-chan *loconvert.Result {
+				out := make(chan *loconvert.Result)
+				go func() {
+					defer close(out)
+
+					for req := range in {
+						req.InteractionHandler.Handle(ctx, loconvert.InteractionEvent{
+							Type:     "com.sun.star.task.DocumentPasswordRequest2",
+							Document: req.InputPath,
+							Mode:     "PASSWORD_ENTER",
+						})
+
+						out <- &loconvert.Result{
+							InputPath:  req.InputPath,
+							OutputPath: req.OutputPath,
+							FilterName: "writer_pdf_Export",
+							Status:     loconvert.TaskSucceeded,
+						}
+					}
+				}()
+				return out
+			},
+		})
+
+		if code := cmdBatch(
+			t.Context(),
+			[]string{"--format", "pdf", "--outdir", outDir, "--interaction-policy", "observe", "--interaction-log", "~/batch.log", srcA, srcB},
+			invalidConfig,
+		); code != exitOK {
+			t.Fatalf("exit = %d, want %d", code, exitOK)
+		}
+
+		data, err := os.ReadFile(filepath.Join(home, "batch.log")) //nolint:gosec // test-controlled temp home
+		if err != nil || !strings.Contains(string(data), "PASSWORD_ENTER") {
+			t.Fatalf("interaction log = %q, err = %v", string(data), err)
+		}
+
+		badLog := t.TempDir()
+		if code := cmdBatch(
+			t.Context(),
+			[]string{"--format", "pdf", "--outdir", outDir, "--interaction-policy", "observe", "--interaction-log", badLog, srcA, srcB},
+			invalidConfig,
+		); code != exitFailed {
+			t.Fatalf("exit with unwritable log = %d, want %d", code, exitFailed)
+		}
+	})
+
+	t.Run("interrupted stream returns exitFailed", func(t *testing.T) {
+		withMockConverter(t, &fakeConverterClient{
+			convertStreamFn: func(_ context.Context, in <-chan *loconvert.Request) <-chan *loconvert.Result {
+				out := make(chan *loconvert.Result)
+				go func() {
+					defer close(out)
+
+					for range in {
+						break
+					}
+
+					for range in {
+					}
+				}()
+				return out
+			},
+		})
+
+		if code := cmdBatch(t.Context(), []string{"--format", "pdf", "--outdir", outDir, srcA, srcB}, invalidConfig); code != exitFailed {
+			t.Fatalf("exit = %d, want %d", code, exitFailed)
+		}
+	})
 }

@@ -4,7 +4,8 @@
 package main
 
 import (
-	"reflect"
+	"io"
+	"slices"
 	"testing"
 )
 
@@ -84,7 +85,7 @@ func TestReorderArgsConvert(t *testing.T) {
 			var flags convertFlags
 
 			fs := newConvertFlagSet(&flags)
-			fs.SetOutput(flagOutputDiscard{})
+			fs.SetOutput(io.Discard)
 
 			reordered, err := reorderArgs(fs, tc.args)
 			if err != nil {
@@ -107,7 +108,7 @@ func TestReorderArgsConvert(t *testing.T) {
 				t.Errorf("readOnly = %v, want %v", flags.readOnly, tc.wantReadOnly)
 			}
 
-			if got := fs.Args(); !reflect.DeepEqual(got, tc.wantPositional) {
+			if got := fs.Args(); !slices.Equal(got, tc.wantPositional) {
 				t.Errorf("positional = %q, want %q", got, tc.wantPositional)
 			}
 		})
@@ -118,7 +119,7 @@ func TestReorderArgsBatch(t *testing.T) {
 	var flags batchFlags
 
 	fs := newBatchFlagSet(&flags)
-	fs.SetOutput(flagOutputDiscard{})
+	fs.SetOutput(io.Discard)
 
 	args := []string{"a.docx", "b.docx", "--format", "md", "-o", "out"}
 
@@ -135,7 +136,7 @@ func TestReorderArgsBatch(t *testing.T) {
 		t.Fatalf("format = %q, outdir = %q; want md / out", flags.format, flags.outdir)
 	}
 
-	if got := fs.Args(); !reflect.DeepEqual(got, []string{"a.docx", "b.docx"}) {
+	if got := fs.Args(); !slices.Equal(got, []string{"a.docx", "b.docx"}) {
 		t.Fatalf("positional = %q, want [a.docx b.docx]", got)
 	}
 }
@@ -144,7 +145,7 @@ func TestReorderArgsUnknownFlagStillErrors(t *testing.T) {
 	var flags convertFlags
 
 	fs := newConvertFlagSet(&flags)
-	fs.SetOutput(flagOutputDiscard{})
+	fs.SetOutput(io.Discard)
 
 	reordered, err := reorderArgs(fs, []string{"src.docx", "--bogus", "out.md"})
 	if err != nil {
@@ -162,7 +163,7 @@ func TestReorderArgsTerminatorKeepsDashPath(t *testing.T) {
 	var flags convertFlags
 
 	fs := newConvertFlagSet(&flags)
-	fs.SetOutput(flagOutputDiscard{})
+	fs.SetOutput(io.Discard)
 
 	reordered, err := reorderArgs(fs, []string{"--format", "md", "--", "-weird-name.md", "out.md"})
 	if err != nil {
@@ -178,7 +179,7 @@ func TestReorderArgsTerminatorKeepsDashPath(t *testing.T) {
 	}
 
 	want := []string{"-weird-name.md", "out.md"}
-	if got := fs.Args(); !reflect.DeepEqual(got, want) {
+	if got := fs.Args(); !slices.Equal(got, want) {
 		t.Fatalf("positional = %q, want %q", got, want)
 	}
 }
@@ -192,7 +193,7 @@ func TestReorderArgsTrailingValueFlag(t *testing.T) {
 		var flags convertFlags
 
 		fs := newConvertFlagSet(&flags)
-		fs.SetOutput(flagOutputDiscard{})
+		fs.SetOutput(io.Discard)
 
 		_, err := reorderArgs(fs, []string{"a.docx", "b.docx", name})
 		if err == nil {
@@ -200,8 +201,3 @@ func TestReorderArgsTrailingValueFlag(t *testing.T) {
 		}
 	}
 }
-
-// flagOutputDiscard keeps flag package diagnostics out of test output.
-type flagOutputDiscard struct{}
-
-func (flagOutputDiscard) Write(p []byte) (int, error) { return len(p), nil }

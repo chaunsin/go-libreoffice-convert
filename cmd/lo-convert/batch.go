@@ -9,10 +9,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	loconvert "github.com/chaunsin/go-libreoffice-convert"
@@ -39,60 +37,37 @@ Flags:
 Notes:
   Flags may appear before or after FILE... (e.g. "batch FILE... --format md"
   and "batch --format md FILE..." are equivalent). Use "--" to end flag parsing.
-  Path arguments (FILE..., -o/--outdir, -P/--password-file) support absolute,
+  Path arguments (FILE..., -o/--outdir, -P/--password-file, --interaction-log) support absolute,
   relative, and home-relative (~/...) paths. Specifying ~<username> is rejected for user security.
 
   Passwords: -P/--password-file reads one password per line from F ('-' for stdin);
   F must be mode 0600 (group/other bits rejected; '-' is exempt).
-  passwords may also be passed via --passwords as a comma-separated list.
+  Passwords may also be passed via --passwords as a comma-separated list.
 
   -r/--read-only defaults to true (the safe load mode). Because it is a boolean flag,
   use -r=false or --read-only=false to load editable.
 
-Exit Codes: 0 success, 1 usage error, 2 conversion failure, 3 partial batch failure, 4 unhealthy (health only).
+Exit Codes: 0 success, 1 usage error, 2 conversion failure, 3 partial batch failure.
 `)
 }
 
 type batchFlags struct {
-	format            string
-	filterName        string
-	outdir            string
-	readOnly          bool
-	passwords         string
-	passwordFile      string
-	filterData        string
-	loadOptions       string
-	interactionPolicy string
-	interactionLog    string
+	commonConvertFlags
+
+	outdir    string
+	passwords string
 }
 
 func newBatchFlagSet(flags *batchFlags) *flag.FlagSet {
 	fs := flag.NewFlagSet("batch", flag.ContinueOnError)
 	fs.Usage = batchUsage
 
-	fs.StringVar(&flags.format, "format", "", "target format (e.g. pdf)")
-	fs.StringVar(&flags.format, "f", "", "target format (shorthand)")
-
-	fs.StringVar(&flags.filterName, "filter", "", "explicit internal Filter name")
-	fs.StringVar(&flags.filterName, "n", "", "explicit internal Filter name (shorthand)")
+	flags.register(fs, "file with one password per line, in FILE order (mode 0600 required; '-' for stdin)", " applied to every FILE")
 
 	fs.StringVar(&flags.outdir, "outdir", "", "output directory (default: each file's own directory)")
 	fs.StringVar(&flags.outdir, "o", "", "output directory (shorthand)")
 
-	fs.BoolVar(&flags.readOnly, "read-only", true, "load the source read-only (CLI default true; the SDK Request zero value is false)")
-	fs.BoolVar(&flags.readOnly, "r", true, "load the source read-only (shorthand)")
-
 	fs.StringVar(&flags.passwords, "passwords", "", "comma-separated passwords, one per FILE (empty entry = no password)")
-
-	fs.StringVar(&flags.passwordFile, "password-file", "", "file with one password per line, in FILE order (mode 0600 required; '-' for stdin)")
-	fs.StringVar(&flags.passwordFile, "P", "", "file with one password per line (shorthand)")
-
-	fs.StringVar(&flags.filterData, "filter-data", "", "JSON object of per-filter export options applied to every FILE")
-
-	fs.StringVar(&flags.loadOptions, "load-options", "", "JSON object of MediaDescriptor load properties applied to every FILE")
-
-	fs.StringVar(&flags.interactionPolicy, "interaction-policy", "password", "interaction policy: observe|abort|password")
-	fs.StringVar(&flags.interactionLog, "interaction-log", "", "write de-identified interaction events to this file (only with --interaction-policy=observe)")
 
 	return fs
 }
@@ -123,17 +98,22 @@ func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option)
 		return exitUsage
 	}
 
-	files := slices.Clone(fs.Args())
+	files := fs.Args()
 	if len(files) == 0 {
 		return failUsage("batch requires at least one FILE; put flags before or after the paths, " +
 			"e.g. lo-convert batch --format pdf FILE...")
 	}
 
+	common, err := flags.validate("batch")
+	if err != nil {
+		return failUsage("%v", err)
+	}
+
 	expandedFiles := make([]string, len(files))
 	for i, file := range files {
-		exp, err := expandPath(file)
-		if err != nil {
-			return failUsage("input file: %v", err)
+		exp, expErr := expandPath(file)
+		if expErr != nil {
+			return failUsage("input file: %v", expErr)
 		}
 
 		expandedFiles[i] = exp
@@ -141,9 +121,9 @@ func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option)
 
 	outdir := flags.outdir
 	if outdir != "" {
-		exp, err := expandPath(outdir)
-		if err != nil {
-			return failUsage("--outdir: %v", err)
+		exp, expErr := expandPath(outdir)
+		if expErr != nil {
+			return failUsage("--outdir: %v", expErr)
 		}
 
 		outdir = exp
@@ -158,19 +138,22 @@ func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option)
 		return failUsage("%v", err)
 	}
 
-	if strings.TrimSpace(flags.format) == "" && strings.TrimSpace(flags.filterName) == "" {
-		return failUsage("batch requires --format or --filter")
-	}
+	destinations := make([]string, len(expandedFiles))
+	seenDest := make(map[string]string, len(expandedFiles))
 
-	if strings.ContainsAny(flags.format, "/\\") || strings.Contains(flags.format, "..") {
-		return failUsage("invalid format %q: format cannot contain path separators", flags.format)
-	}
-
-	for _, file := range expandedFiles {
+	for i, file := range expandedFiles {
 		dest := batchDestination(file, outdir, flags.format)
 		if sameFile(file, dest) {
 			return failUsage("output path would overwrite source file %q; specify --outdir or --format", file)
 		}
+
+		loc := resolveLocation(dest)
+		if prev, dup := seenDest[loc]; dup {
+			return failUsage("multiple inputs (%q and %q) map to the same output path %q", prev, file, dest)
+		}
+
+		seenDest[loc] = file
+		destinations[i] = dest
 	}
 
 	if outdir != "" {
@@ -179,30 +162,13 @@ func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option)
 		}
 	}
 
-	fdata, err := parseOptionMap(flags.filterData)
+	cmdCtx, cancel := defaultCtx(ctx)
+
+	c, err := newConverter(cmdCtx, cfg()...)
 	if err != nil {
-		return failUsage("--filter-data: %v", err)
-	}
-
-	lopts, err := parseOptionMap(flags.loadOptions)
-	if err != nil {
-		return failUsage("--load-options: %v", err)
-	}
-
-	if _, perr := interactionPolicy(flags.interactionPolicy, ""); perr != nil {
-		return failUsage("%v", perr)
-	}
-
-	warnUnusedInteractionLog(flags.interactionLog, flags.interactionPolicy)
-
-	c, err := loconvert.New(cfg()...)
-	if err != nil {
+		cancel()
 		return failUsage("configuration error: %v", err)
 	}
-	defer func() { _ = c.Close() }()
-
-	cmdCtx, cancel := defaultCtx(ctx)
-	defer cancel()
 
 	// A single observer accumulates events across files for --interaction-log;
 	// other policies are built per file so each gets its own password.
@@ -210,19 +176,13 @@ func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option)
 	if flags.interactionPolicy == "observe" {
 		sharedObserver = loconvert.NewObserveInteractionHandler()
 	}
-	defer func() {
-		if sharedObserver == nil {
-			return
-		}
 
-		if logErr := writeInteractionLog(flags.interactionLog, sharedObserver); logErr != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "lo-convert: interaction log: %v\n", logErr)
+	var observer loconvert.InteractionHandler
+	if sharedObserver != nil {
+		observer = sharedObserver
+	}
 
-			if flags.interactionLog != "" && code == exitOK {
-				code = exitFailed
-			}
-		}
-	}()
+	defer finishConvertCommand(c, cancel, common.interactionLog, observer, &code)
 
 	requests := make(chan *loconvert.Request)
 	go func() {
@@ -245,14 +205,14 @@ func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option)
 
 			req := &loconvert.Request{
 				InputPath:          file,
-				OutputPath:         batchDestination(file, outdir, flags.format),
+				OutputPath:         destinations[i],
 				OutputFormat:       flags.format,
 				FilterName:         flags.filterName,
 				ReadOnly:           &flags.readOnly,
 				Password:           resolved[i],
 				InteractionHandler: policy,
-				FilterData:         fdata,
-				LoadOptions:        lopts,
+				FilterData:         common.filterData,
+				LoadOptions:        common.loadOptions,
 			}
 
 			select {
@@ -328,19 +288,11 @@ func resolvePasswords(spec, path string, count int) ([]string, error) {
 		return out, nil
 	}
 
-	var src io.Reader
-	if path == "-" {
-		src = os.Stdin
-	} else {
-		f, err := openPasswordFile(path)
-		if err != nil {
-			return nil, err
-		}
-
-		defer func() { _ = f.Close() }()
-
-		src = f
+	src, closeSrc, err := openPasswordSource(path)
+	if err != nil {
+		return nil, err
 	}
+	defer closeSrc()
 
 	out := make([]string, 0, count)
 

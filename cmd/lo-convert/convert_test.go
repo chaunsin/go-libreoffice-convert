@@ -395,17 +395,13 @@ func TestConvertRejectsInvalidPolicyBeforeStartup(t *testing.T) {
 		t.Fatalf("write source: %v", err)
 	}
 
-	badConfig := func() []loconvert.Option {
-		return []loconvert.Option{loconvert.WithConfig(loconvert.Config{Mode: loconvert.Mode(99)})}
-	}
-
 	var code int
 
 	stderr := captureStderr(t, func() {
 		code = cmdConvert(
-			context.Background(),
+			t.Context(),
 			[]string{"--format", "pdf", "--interaction-policy", "bogus", src, dst},
-			badConfig)
+			invalidConfig)
 	})
 
 	if code != exitUsage {
@@ -427,30 +423,157 @@ func TestCmdConvertValidations(t *testing.T) {
 	}
 
 	dst := filepath.Join(dir, "output.pdf")
+	pwFile := writePasswordFile(t, "pw\n", 0o600)
+
+	// Guard against false-positive passes from invalidConfig: validation failures
+	// must trigger before newConverter is ever called.
+	withMockConverter(t, &fakeConverterClient{})
 
 	cases := []struct {
-		name string
-		args []string
-		want int
+		name    string
+		args    []string
+		want    int
+		wantErr string
 	}{
-		{"help flag", []string{"--help"}, exitOK},
-		{"invalid flag", []string{"--invalid-flag"}, exitUsage},
-		{"missing args", []string{"--format", "pdf", src}, exitUsage},
-		{"too many args", []string{"--format", "pdf", src, dst, "extra"}, exitUsage},
-		{"same source and dest", []string{"--format", "pdf", src, src}, exitUsage},
-		{"missing format and filter", []string{src, dst}, exitUsage},
-		{"negative timeout", []string{"--format", "pdf", "--timeout", "-1s", src, dst}, exitUsage},
-		{"missing input file", []string{"--format", "pdf", filepath.Join(dir, "nonexistent.docx"), dst}, exitUsage},
-		{"missing password file", []string{"--format", "pdf", "--password-file", filepath.Join(dir, "no-pw"), src, dst}, exitUsage},
+		{"help flag", []string{"--help"}, exitOK, ""},
+		{"invalid flag", []string{"--invalid-flag"}, exitUsage, "flag provided but not defined"},
+		{"missing args", []string{"--format", "pdf", src}, exitUsage, "requires exactly 2 arguments"},
+		{"too many args", []string{"--format", "pdf", src, dst, "extra"}, exitUsage, "requires exactly 2 arguments"},
+		{"same source and dest", []string{"--format", "pdf", src, src}, exitUsage, "would overwrite source file"},
+		{"missing format and filter", []string{src, dst}, exitUsage, "requires --format or --filter"},
+		{"format traversal", []string{"--format", "../pdf", src, dst}, exitUsage, "path separators"},
+		{"mutually exclusive passwords", []string{"--format", "pdf", "-p", "secret", "-P", pwFile, src, dst}, exitUsage, "mutually exclusive"},
+		{"missing password file", []string{"--format", "pdf", "--password-file", filepath.Join(dir, "no-pw"), src, dst}, exitUsage, "open password file"},
+		{"invalid filter-data json", []string{"--format", "pdf", "--filter-data", "null", src, dst}, exitUsage, "--filter-data"},
+		{"invalid load-options json", []string{"--format", "pdf", "--load-options", "{bad", src, dst}, exitUsage, "--load-options"},
+		{"invalid interaction policy", []string{"--format", "pdf", "--interaction-policy", "bogus", src, dst}, exitUsage, "unknown interaction policy"},
+		{"forbidden interaction log tilde", []string{"--format", "pdf", "--interaction-log", "~root/out.log", src, dst}, exitUsage, "--interaction-log"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := cmdConvert(ctx, tc.args, invalidConfig); got != tc.want {
-				t.Fatalf("cmdConvert(%v) = %d, want %d", tc.args, got, tc.want)
+			var got int
+
+			stderr := captureStderr(t, func() {
+				got = cmdConvert(ctx, tc.args, invalidConfig)
+			})
+			if got != tc.want {
+				t.Fatalf("cmdConvert(%v) = %d, want %d (stderr=%q)", tc.args, got, tc.want, stderr)
+			}
+
+			if tc.wantErr != "" && !strings.Contains(stderr, tc.wantErr) {
+				t.Fatalf("stderr = %q, want substring %q", stderr, tc.wantErr)
 			}
 		})
 	}
+}
+
+func TestCmdConvertExecutionAndExitCodes(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "in.docx")
+	dst := filepath.Join(dir, "out.pdf")
+
+	t.Run("success", func(t *testing.T) {
+		var gotReq *loconvert.Request
+
+		withMockConverter(t, &fakeConverterClient{
+			convertFn: func(_ context.Context, req *loconvert.Request) (*loconvert.Result, error) {
+				gotReq = req
+				return &loconvert.Result{
+					InputPath:  req.InputPath,
+					OutputPath: req.OutputPath,
+					FilterName: "writer_pdf_Export",
+					Size:       128,
+					Status:     loconvert.TaskSucceeded,
+				}, nil
+			},
+		})
+
+		code := cmdConvert(t.Context(), []string{"--format", "pdf", "--filter-data", `{"Quality":90}`, src, dst}, invalidConfig)
+		if code != exitOK {
+			t.Fatalf("exit = %d, want %d", code, exitOK)
+		}
+
+		if gotReq == nil || gotReq.FilterData["Quality"] != int32(90) {
+			t.Fatalf("captured request = %+v", gotReq)
+		}
+	})
+
+	t.Run("conversion failure returns exitFailed", func(t *testing.T) {
+		withMockConverter(t, &fakeConverterClient{
+			convertFn: func(_ context.Context, req *loconvert.Request) (*loconvert.Result, error) {
+				err := &loconvert.Error{Code: loconvert.ErrDocumentExport, Op: "export", Message: "boom"}
+				return &loconvert.Result{Status: loconvert.TaskUnknown, Err: err}, err
+			},
+		})
+
+		var code int
+
+		stderr := captureStderr(t, func() {
+			code = cmdConvert(t.Context(), []string{"--format", "pdf", src, dst}, invalidConfig)
+		})
+		if code != exitFailed {
+			t.Fatalf("exit = %d, want %d", code, exitFailed)
+		}
+
+		if !strings.Contains(stderr, "status=unknown") {
+			t.Fatalf("stderr = %q, want status=unknown", stderr)
+		}
+	})
+
+	t.Run("invalid config error from converter returns exitUsage", func(t *testing.T) {
+		withMockConverter(t, &fakeConverterClient{
+			convertFn: func(_ context.Context, _ *loconvert.Request) (*loconvert.Result, error) {
+				err := &loconvert.Error{Code: loconvert.ErrInvalidConfig, Op: "validate", Message: "bad"}
+				return &loconvert.Result{Status: loconvert.TaskFailed, Err: err}, err
+			},
+		})
+
+		if code := cmdConvert(t.Context(), []string{"--format", "pdf", src, dst}, invalidConfig); code != exitUsage {
+			t.Fatalf("exit = %d, want %d", code, exitUsage)
+		}
+	})
+
+	t.Run("interaction log home expansion and failure upgrades exitOK", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+
+		withMockConverter(t, &fakeConverterClient{
+			convertFn: func(ctx context.Context, req *loconvert.Request) (*loconvert.Result, error) {
+				req.InteractionHandler.Handle(ctx, loconvert.InteractionEvent{
+					Type: "com.sun.star.task.DocumentPasswordRequest2",
+					Mode: "PASSWORD_ENTER",
+				})
+				return &loconvert.Result{InputPath: req.InputPath, OutputPath: req.OutputPath, FilterName: "writer_pdf_Export"}, nil
+			},
+		})
+
+		if code := cmdConvert(t.Context(), []string{"--format", "pdf", "--interaction-policy", "observe", "--interaction-log", "~/events.log", src, dst}, invalidConfig); code != exitOK {
+			t.Fatalf("exit = %d, want %d", code, exitOK)
+		}
+
+		data, err := os.ReadFile(filepath.Join(home, "events.log")) //nolint:gosec // test-controlled temp home
+		if err != nil || !strings.Contains(string(data), "PASSWORD_ENTER") {
+			t.Fatalf("interaction log = %q, err = %v", string(data), err)
+		}
+
+		// Writing log to an existing directory must upgrade exitOK -> exitFailed.
+		badLog := t.TempDir()
+		if code := cmdConvert(t.Context(), []string{"--format", "pdf", "--interaction-policy", "observe", "--interaction-log", badLog, src, dst}, invalidConfig); code != exitFailed {
+			t.Fatalf("exit with unwritable log = %d, want %d", code, exitFailed)
+		}
+	})
+
+	t.Run("global negative timeout rejected", func(t *testing.T) {
+		stderr := captureStderr(t, func() {
+			if code := run([]string{"-t", "-1s", "convert", "--format", "pdf", src, dst}); code != exitUsage {
+				t.Fatalf("exit = %d, want %d", code, exitUsage)
+			}
+		})
+		if !strings.Contains(stderr, "configuration error") {
+			t.Fatalf("stderr = %q, want configuration error", stderr)
+		}
+	})
 }
 
 // writePasswordFile creates a password file with exactly the requested mode;

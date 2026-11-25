@@ -99,6 +99,8 @@ func TestToConverterRequestValidation(t *testing.T) {
 		{"path and writer", &Request{InputPath: "in", OutputPath: "out", DestinationWriter: io.Discard, OutputFormat: "pdf"}},
 		{"reader without output", &Request{SourceReader: strings.NewReader("x"), OutputFormat: "pdf"}},
 		{"writer without input", &Request{DestinationWriter: io.Discard, OutputFormat: "pdf"}},
+		{"negative typed timeout", &Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf", Timeout: -time.Second}},
+		{"negative option timeout", &Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf", Options: map[string]any{"timeout": -time.Second}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

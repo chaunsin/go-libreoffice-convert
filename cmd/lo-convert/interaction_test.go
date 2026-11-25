@@ -4,7 +4,6 @@
 package main
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +33,7 @@ func TestInteractionPolicyValues(t *testing.T) {
 			t.Fatalf("%q: %v", tc.name, err)
 		}
 
-		if got := h.Handle(context.Background(), ev); got.Choice != tc.want {
+		if got := h.Handle(t.Context(), ev); got.Choice != tc.want {
 			t.Fatalf("%q: choice = %v, want %v", tc.name, got.Choice, tc.want)
 		}
 	}
@@ -48,7 +47,7 @@ func TestWriteInteractionLogRedactsPasswords(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "interaction.log")
 
 	observer := &loconvert.ObserveInteractionHandler{}
-	observer.Handle(context.Background(), loconvert.InteractionEvent{
+	observer.Handle(t.Context(), loconvert.InteractionEvent{
 		Type:          "com.sun.star.task.DocumentPasswordRequest2",
 		Document:      "file:///secret.odt",
 		Mode:          "PASSWORD_ENTER",
@@ -98,7 +97,7 @@ func TestWriteInteractionLogPermissionsAndErrors(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "interaction.log")
 
 	observer := &loconvert.ObserveInteractionHandler{}
-	observer.Handle(context.Background(), loconvert.InteractionEvent{
+	observer.Handle(t.Context(), loconvert.InteractionEvent{
 		Type: "com.sun.star.task.DocumentPasswordRequest2",
 		Mode: "PASSWORD_ENTER",
 	})
@@ -149,7 +148,7 @@ func TestWriteInteractionLogTightensExistingPermissions(t *testing.T) {
 	}
 
 	observer := &loconvert.ObserveInteractionHandler{}
-	observer.Handle(context.Background(), loconvert.InteractionEvent{
+	observer.Handle(t.Context(), loconvert.InteractionEvent{
 		Type: "com.sun.star.task.DocumentPasswordRequest2",
 		Mode: "PASSWORD_ENTER",
 	})

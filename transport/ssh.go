@@ -97,7 +97,7 @@ func NewSSH(cfg SSHConfig) (*SSHTransport, error) {
 
 	key, err := os.ReadFile(cfg.PrivateKeyPath)
 	if err != nil {
-		return nil, fmt.Errorf("transport: read ssh private key: %w", err)
+		return nil, chain{ErrConfig, fmt.Errorf("read ssh private key: %w", err)}
 	}
 
 	var signer ssh.Signer
@@ -108,12 +108,12 @@ func NewSSH(cfg SSHConfig) (*SSHTransport, error) {
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("transport: parse ssh private key: %w", err)
+		return nil, chain{ErrConfig, fmt.Errorf("parse ssh private key: %w", err)}
 	}
 
 	hostKey, err := knownhosts.New(cfg.KnownHostsPath)
 	if err != nil {
-		return nil, fmt.Errorf("transport: load known_hosts: %w", err)
+		return nil, chain{ErrConfig, fmt.Errorf("load known_hosts: %w", err)}
 	}
 
 	return &SSHTransport{cfg: cfg, signer: signer, hostKey: hostKey}, nil
@@ -141,7 +141,12 @@ func (t *SSHTransport) DialContext(ctx context.Context, network, address string)
 	conn, err := client.DialContext(ctx, network, address)
 	if err != nil {
 		_ = client.Close()
-		return nil, chain{ErrSSHForward, fmt.Errorf("forward %s: %w", address, err)}
+
+		cause := fmt.Errorf("forward %s: %w", address, err)
+		if cerr := ctx.Err(); cerr != nil && !errors.Is(err, cerr) {
+			cause = errors.Join(cause, cerr)
+		}
+		return nil, chain{ErrSSHForward, cause}
 	}
 
 	mc := &managedConn{Conn: conn, client: client, tcp: tcp, stop: make(chan struct{})}
@@ -176,20 +181,18 @@ func (t *SSHTransport) handshake(ctx context.Context, tcp net.Conn) (*ssh.Client
 		_ = tcp.SetDeadline(dl)
 	}
 
-	done := make(chan struct{})
-	defer close(done)
-
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = tcp.Close()
-		case <-done:
-		}
-	}()
+	stop := context.AfterFunc(ctx, func() {
+		_ = tcp.Close()
+	})
+	defer stop()
 
 	conn, chans, reqs, err := ssh.NewClientConn(tcp, t.cfg.Address, cfg)
 	if err != nil {
-		return nil, classifySSH(err)
+		classified := classifySSH(err)
+		if cerr := ctx.Err(); cerr != nil && !errors.Is(classified, cerr) {
+			return nil, errors.Join(classified, cerr)
+		}
+		return nil, classified
 	}
 
 	// The handshake deadline must not leak into the forwarded channel.
@@ -226,17 +229,30 @@ type managedConn struct {
 	closeErr  error
 }
 
-// Close releases the channel, the client and the TCP connection. It is
-// idempotent and safe to call concurrently.
+// Close releases the channel, the client and the TCP connection, and waits
+// for the keepalive goroutine to exit. It is idempotent and safe to call
+// concurrently.
 func (m *managedConn) Close() error {
 	m.closeOnce.Do(func() {
 		close(m.stop)
 
-		errChannel := m.Conn.Close()
-		errClient := m.client.Close()
+		var errChannel, errClient error
+		if m.Conn != nil {
+			errChannel = m.Conn.Close()
+		}
+
+		if m.client != nil {
+			errClient = m.client.Close()
+		}
 		// client.Close already closed the TCP connection; a duplicate close
 		// error here is expected and must not surface to the caller.
-		_ = m.tcp.Close()
+		if m.tcp != nil {
+			_ = m.tcp.Close()
+		}
+
+		if m.keepAliveDone != nil {
+			<-m.keepAliveDone
+		}
 
 		m.closeErr = errors.Join(errChannel, errClient)
 	})

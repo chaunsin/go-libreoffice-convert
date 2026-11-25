@@ -163,7 +163,7 @@ func TestRefreshCapabilitiesUpdatesVersion(t *testing.T) {
 		engine.WithPoolDial(func(context.Context, string, *slog.Logger) (worker.Session, error) {
 			return session, nil
 		}),
-		engine.WithLogger(slog.New(slog.NewTextHandler(&discardWriter{}, nil))),
+		engine.WithLogger(slog.New(slog.DiscardHandler)),
 	)
 	if err != nil {
 		t.Fatalf("engine.NewWithContext: %v", err)
@@ -492,11 +492,11 @@ func TestConvertStreamValidationErrorsVisible(t *testing.T) {
 		}
 	}
 
-	if !strings.Contains(results[0].Err.Error(), "OutputFormat or Options") {
+	if !strings.Contains(results[0].Err.Error(), "OutputFormat, FilterName, or Options") {
 		t.Errorf("result 0 lost the original validation error: %v", results[0].Err)
 	}
 
-	if strings.Contains(results[1].Err.Error(), "OutputFormat or Options") {
+	if strings.Contains(results[1].Err.Error(), "OutputFormat, FilterName, or Options") {
 		t.Errorf("result 1 carries a validation error, want the engine failure: %v", results[1].Err)
 	}
 
@@ -613,6 +613,229 @@ func TestConvertIterBreakCancels(t *testing.T) {
 	})
 }
 
+func TestNewBuildConfigErrorsReturnInvalidConfig(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  Config
+	}{
+		{
+			name: "missing ssh key file",
+			cfg: Config{
+				Mode: ModeRemote,
+				Remote: RemoteConfig{
+					Endpoints: []Endpoint{{ID: "w1", Address: "127.0.0.1:2002"}},
+					SSH: transport.SSHConfig{
+						Address:        "ssh.example.com:22",
+						User:           "uno",
+						PrivateKeyPath: filepath.Join(t.TempDir(), "missing-key"),
+						KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+					},
+				},
+			},
+		},
+		{
+			name: "invalid remote endpoint syntax",
+			cfg: Config{
+				Mode: ModeRemote,
+				Remote: RemoteConfig{
+					Endpoints: []Endpoint{{ID: "w1", Address: "not-a-host-port"}},
+					Transport: failingTransport{err: errors.New("should not dial")},
+				},
+			},
+		},
+		{
+			name: "duplicate remote endpoints",
+			cfg: Config{
+				Mode: ModeRemote,
+				Remote: RemoteConfig{
+					Endpoints: []Endpoint{
+						{ID: "w1", Address: "127.0.0.1:2002"},
+						{ID: "w2", Address: "127.0.0.1:2002"},
+					},
+					Transport: failingTransport{err: errors.New("should not dial")},
+				},
+			},
+		},
+		{
+			name: "missing stream temp dir",
+			cfg: Config{
+				Mode: ModeRemote,
+				Remote: RemoteConfig{
+					Endpoints: []Endpoint{{ID: "w1", Address: "127.0.0.1:2002"}},
+					Transport: failingTransport{err: errors.New("should not dial")},
+				},
+				Stream: StreamConfig{
+					TempDir: filepath.Join(t.TempDir(), "nonexistent-dir"),
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NewWithContext(t.Context(), WithConfig(tc.cfg))
+			if !errors.Is(err, &Error{Code: ErrInvalidConfig}) {
+				t.Fatalf("NewWithContext err = %v, want INVALID_CONFIG", err)
+			}
+		})
+	}
+}
+
+func TestConvertErrorSameInstance(t *testing.T) {
+	c := newFakeEngineConverter(t)
+
+	res, err := c.Convert(t.Context(), &Request{
+		InputPath:    filepath.Join(t.TempDir(), "missing.docx"),
+		OutputPath:   filepath.Join(t.TempDir(), "out.pdf"),
+		OutputFormat: "pdf",
+	})
+	if err == nil {
+		t.Fatal("Convert succeeded for missing input, want error")
+	}
+
+	if res == nil || res.Err == nil {
+		t.Fatalf("Convert Result = %+v, want non-nil Result.Err", res)
+	}
+
+	if !errors.Is(err, res.Err) {
+		t.Fatalf("Convert returned err (%p) != res.Err (%p)", err, res.Err)
+	}
+}
+
+func TestConvertBatchInvalidItemsMetadata(t *testing.T) {
+	c := &Converter{version: VersionInfo{Major: 26, Minor: 8, Raw: "26.8"}}
+
+	results, err := c.ConvertBatch(t.Context(), []*Request{
+		{
+			InputPath:    "in.docx",
+			OutputPath:   "out.pdf",
+			InputFormat:  "docx",
+			OutputFormat: "pdf",
+			FilterName:   "writer_pdf_Export",
+			Options:      map[string]any{"bogus": true},
+		},
+		nil,
+	})
+	if err != nil {
+		t.Fatalf("ConvertBatch aggregate err = %v, want nil", err)
+	}
+
+	r0 := results[0]
+	if r0.InputPath != "in.docx" || r0.OutputPath != "out.pdf" ||
+		r0.InputFormat != "docx" || r0.OutputFormat != "pdf" ||
+		r0.FilterName != "writer_pdf_Export" || r0.LibreOfficeVersion.Raw != "26.8" {
+		t.Fatalf("invalid result metadata incomplete: %+v", r0)
+	}
+}
+
+func TestConvertStreamInvalidRequestsBypassEngineMetrics(t *testing.T) {
+	c := newFakeEngineConverter(t)
+	dir := t.TempDir()
+	src := filepath.Join(dir, "in.docx")
+
+	if err := os.WriteFile(src, []byte("not really a docx"), 0o600); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	in := make(chan *Request)
+	out := c.ConvertStream(t.Context(), in)
+
+	reqs := []*Request{
+		{InputPath: src, OutputPath: filepath.Join(dir, "0.pdf")},                      // invalid
+		{InputPath: src, OutputPath: filepath.Join(dir, "1.pdf"), OutputFormat: "pdf"}, // valid -> engine
+		nil, // invalid
+		{InputPath: src, OutputPath: filepath.Join(dir, "3.pdf"), Options: map[string]any{"filter": "f"}}, // valid -> engine
+		{InputPath: src, OutputPath: filepath.Join(dir, "4.pdf"), OutputFormat: "pdf", Timeout: -1},       // invalid
+	}
+
+	go func() {
+		defer close(in)
+
+		for _, r := range reqs {
+			in <- r
+		}
+	}()
+
+	var got []*Result
+	for res := range out {
+		got = append(got, res)
+	}
+
+	if len(got) != len(reqs) {
+		t.Fatalf("got %d results, want %d", len(got), len(reqs))
+	}
+
+	if m := c.Metrics(); m.TasksStarted != 2 {
+		t.Fatalf("TasksStarted = %d, want 2 (root-invalid requests must bypass engine)", m.TasksStarted)
+	}
+
+	if got[0].OutputPath != reqs[0].OutputPath || !errors.Is(got[0].Err, &Error{Code: ErrInvalidConfig}) {
+		t.Errorf("result[0] = %+v", got[0])
+	}
+
+	if got[2].Err == nil || !errors.Is(got[2].Err, &Error{Code: ErrInvalidConfig}) {
+		t.Errorf("result[2] = %+v", got[2])
+	}
+
+	if got[4].OutputPath != reqs[4].OutputPath || !errors.Is(got[4].Err, &Error{Code: ErrInvalidConfig}) {
+		t.Errorf("result[4] = %+v", got[4])
+	}
+}
+
+func TestConvertStreamCancelDrainsUpstream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newFakeEngineConverter(t)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		in := make(chan *Request)
+		out := c.ConvertStream(ctx, in)
+
+		// Send several valid and invalid requests, then cancel without reading
+		// all results from out to ensure the merger drains engOut and exits.
+		in <- &Request{InputPath: "in.docx", OutputPath: "out1.pdf", OutputFormat: "pdf"}
+
+		in <- &Request{InputPath: "in.docx", OutputPath: "out2.pdf"}
+
+		in <- &Request{InputPath: "in.docx", OutputPath: "out3.pdf", OutputFormat: "pdf"}
+
+		<-out
+		cancel()
+		close(in)
+
+		for range out {
+		}
+
+		synctest.Wait()
+
+		assertNoGoroutines(t,
+			"go-libreoffice-convert.(*Converter).ConvertStream.func1",
+			"go-libreoffice-convert.(*Converter).ConvertStream.func2",
+		)
+	})
+}
+
+func TestNilAndZeroConverterCloseMetrics(t *testing.T) {
+	var nilConv *Converter
+	if err := nilConv.Close(); err != nil {
+		t.Fatalf("(*Converter)(nil).Close() = %v", err)
+	}
+
+	if m := nilConv.Metrics(); m.TasksStarted != 0 || len(m.Workers) != 0 {
+		t.Fatalf("(*Converter)(nil).Metrics() = %+v, want zero", m)
+	}
+
+	zero := &Converter{}
+	if err := zero.Close(); err != nil {
+		t.Fatalf("(&Converter{}).Close() = %v", err)
+	}
+
+	if m := zero.Metrics(); m.TasksStarted != 0 || len(m.Workers) != 0 {
+		t.Fatalf("(&Converter{}).Metrics() = %+v, want zero", m)
+	}
+}
+
 // Helpers and test doubles
 
 // failingTransport stands in for a tunnel that cannot reach the remote UNO
@@ -707,10 +930,6 @@ func (fakeSession) RefreshCapabilities(context.Context) (*uno.Capabilities, erro
 
 func (fakeSession) Close() error { return nil }
 
-type discardWriter struct{}
-
-func (discardWriter) Write(p []byte) (int, error) { return len(p), nil }
-
 func newAccessorConverter(t *testing.T) (*Converter, *stubRuntime) {
 	t.Helper()
 
@@ -724,7 +943,7 @@ func newAccessorConverter(t *testing.T) (*Converter, *stubRuntime) {
 		engine.WithPoolDial(func(context.Context, string, *slog.Logger) (worker.Session, error) {
 			return &stubSession{caps: caps}, nil
 		}),
-		engine.WithLogger(slog.New(slog.NewTextHandler(&discardWriter{}, nil))),
+		engine.WithLogger(slog.New(slog.DiscardHandler)),
 	)
 	if err != nil {
 		t.Fatalf("engine.NewWithContext: %v", err)

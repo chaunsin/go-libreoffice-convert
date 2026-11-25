@@ -48,7 +48,7 @@ func scenePasswords(ctx context.Context, args []string) error {
 			InputPath: src, OutputPath: filepath.Join(dir, fmt.Sprintf("password-%d.pdf", i/2)),
 			OutputFormat: "pdf",
 			Password:     password,
-			ReadOnly:     new(bool(true)),
+			ReadOnly:     new(true),
 		})
 	}
 

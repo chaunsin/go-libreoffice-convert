@@ -47,13 +47,15 @@ const (
 )
 
 type cmdConverter interface {
+	Convert(ctx context.Context, req *loconvert.Request) (*loconvert.Result, error)
+	ConvertStream(ctx context.Context, in <-chan *loconvert.Request) <-chan *loconvert.Result
 	Capabilities(ctx context.Context) (*loconvert.Capabilities, error)
 	Runtime(ctx context.Context) (*loconvert.RuntimeInfo, error)
 	Close() error
 }
 
-var newConverter = func(opts ...loconvert.Option) (cmdConverter, error) {
-	return loconvert.New(opts...)
+var newConverter = func(ctx context.Context, opts ...loconvert.Option) (cmdConverter, error) {
+	return loconvert.NewWithContext(ctx, opts...)
 }
 
 type globalFlags struct {
@@ -103,7 +105,7 @@ Commands:
 Convert Flags:
   -f, --format F             target format (e.g. pdf)
   -n, --filter N             explicit internal filter name
-  -r, --read-only            load the source read-only (default true; pass -r=false to disable)
+  -r, --read-only            load the source read-only (default true; pass -r=false or --read-only=false to disable)
   -p, --password P           source password (visible in process list; prefer --password-file)
   -P, --password-file F      read password from first line of F (mode 0600 required; '-' for stdin)
       --filter-data JSON     per-filter export options (e.g. '{"Quality":90}')
@@ -116,7 +118,7 @@ Batch Flags:
   -f, --format F             target format (e.g. pdf)
   -n, --filter N             explicit internal filter name
   -o, --outdir D             output directory (default: each file's own directory)
-  -r, --read-only            load sources read-only (default true; pass -r=false to disable)
+  -r, --read-only            load sources read-only (default true; pass -r=false or --read-only=false to disable)
       --passwords P          comma-separated passwords, one per FILE
   -P, --password-file F      file with one password per line, in FILE order (mode 0600 required; '-' for stdin)
       --filter-data JSON     per-filter export options applied to every FILE
@@ -130,10 +132,11 @@ Notes:
   Pass --remote to connect to an already-running instance: -e/--endpoint (or
   LO_ENDPOINT) then selects its URP address; those settings are ignored otherwise.
 
-  Passwords: -P/--password-file reads the first line of F ('-' for stdin);
-  F must be mode 0600 (group/other bits rejected; '-' is exempt).
-  LO_PASSWORD is the environment fallback. Prefer these over -p/--password,
-  which is visible in the process list and shell history.
+  Passwords: for convert, -P/--password-file reads the first line of F ('-' for stdin)
+  with LO_PASSWORD as the environment fallback; prefer these over -p/--password, which
+  is visible in the process list and shell history. For batch, -P/--password-file reads
+  one password per line in FILE order, or use --passwords. F must be mode 0600
+  (group/other bits rejected; '-' is exempt).
 
   -r/--read-only defaults to true (the safe load mode); the SDK Request zero
   value is false. Because it is a boolean flag, use -r=false or --read-only=false to load editable.
@@ -194,6 +197,70 @@ func errorCode(err error) string {
 	return string(loconvert.ErrInternal)
 }
 
+// parseNoArgCommand parses flags for a subcommand that accepts no positional
+// arguments, returning the exit code and whether execution should proceed.
+func parseNoArgCommand(name string, args []string, usageFn func()) (int, bool) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.Usage = usageFn
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK, false
+		}
+		return exitUsage, false
+	}
+
+	if len(fs.Args()) > 0 {
+		return failUsage("%s accepts no arguments, got %q", name, fs.Args()[0]), false
+	}
+	return exitOK, true
+}
+
+// helpUsage renders the structured help for the help subcommand.
+func helpUsage() {
+	fmt.Fprint(os.Stderr, `Usage:
+  lo-convert help [command]
+
+Flags:
+  -h, --help                 help for help
+
+Display help for a command.
+`)
+}
+
+// cmdHelp implements `help [command]`.
+func cmdHelp(args []string) int {
+	if len(args) == 0 {
+		usage()
+		return exitOK
+	}
+
+	switch args[0] {
+	case "convert":
+		convertUsage()
+		return exitOK
+	case "batch":
+		batchUsage()
+		return exitOK
+	case "filters", "capabilities":
+		filtersUsage()
+		return exitOK
+	case "health":
+		healthUsage()
+		return exitOK
+	case "version":
+		versionUsage()
+		return exitOK
+	case "help", "-h", "--help":
+		helpUsage()
+		return exitOK
+	default:
+		fmt.Fprintf(os.Stderr, "lo-convert: unknown command %q\n", args[0])
+		usage()
+		return exitUsage
+	}
+}
+
 func run(args []string) int {
 	var (
 		flags globalFlags
@@ -225,10 +292,9 @@ func run(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	cfgFor := func(timeout time.Duration) []loconvert.Option {
-		return []loconvert.Option{loconvert.WithConfig(cliConfig(flags.endpoint, timeout, flags.remote))}
+	cfg := func() []loconvert.Option {
+		return []loconvert.Option{loconvert.WithConfig(cliConfig(flags.endpoint, flags.timeout, flags.remote))}
 	}
-	cfg := func() []loconvert.Option { return cfgFor(flags.timeout) }
 
 	switch rest[0] {
 	case "convert":
@@ -240,7 +306,7 @@ func run(args []string) int {
 	case "health":
 		return cmdHealth(ctx, rest[1:], cfg)
 	case "version":
-		return cmdVersion(ctx, rest[1:], cfgFor, flags.timeout)
+		return cmdVersion(ctx, rest[1:], cfg, flags.timeout)
 	case "help":
 		return cmdHelp(rest[1:])
 	default:

@@ -57,8 +57,36 @@ type Config struct {
 }
 
 func (c *Config) validate() error {
+	var effectiveWorkers int
+
 	switch c.Mode {
-	case ModeStandalone, ModeRemote:
+	case ModeStandalone:
+		effectiveWorkers = max(1, c.Standalone.WorkerCount)
+	case ModeRemote:
+		if len(c.Remote.Endpoints) == 0 {
+			return newError(ErrInvalidConfig, "config", "", errors.New("remote mode requires at least one endpoint"))
+		}
+
+		for _, ep := range c.Remote.Endpoints {
+			if strings.TrimSpace(ep.Address) == "" {
+				return newError(ErrInvalidConfig, "config", "", fmt.Errorf("remote endpoint %q requires an address", ep.ID))
+			}
+		}
+
+		hasSSH := hasSSHConfig(c.Remote.SSH)
+		if hasSSH && c.Remote.Transport != nil {
+			return newError(ErrInvalidConfig, "config", "", errors.New("remote SSH and custom Transport are mutually exclusive"))
+		}
+
+		if !hasSSH && c.Remote.Transport == nil {
+			return newError(ErrInvalidConfig, "config", "", errors.New("remote mode requires SSH or a custom Transport"))
+		}
+
+		if hasSSH && strings.TrimSpace(c.Remote.SSH.Address) == "" {
+			return newError(ErrInvalidConfig, "config", "", errors.New("remote SSH address is required"))
+		}
+
+		effectiveWorkers = len(c.Remote.Endpoints)
 	default:
 		return newError(ErrInvalidConfig, "config", "", fmt.Errorf("unknown mode %d", c.Mode))
 	}
@@ -66,6 +94,10 @@ func (c *Config) validate() error {
 	if c.Standalone.WorkerCount < 0 || c.Pool.MaxWorkers < 0 || c.Pool.QueueSize < 0 ||
 		c.Pool.MaxTasksPerWorker < 0 || c.Pool.MaxWorkerLifetime < 0 || c.Timeout.TaskTimeout < 0 {
 		return newError(ErrInvalidConfig, "config", "", errors.New("worker counts, queue size, recycling thresholds and timeouts must be >= 0"))
+	}
+
+	if c.Pool.MaxWorkers > effectiveWorkers {
+		return newError(ErrInvalidConfig, "config", "", fmt.Errorf("pool max workers (%d) exceeds effective worker count (%d)", c.Pool.MaxWorkers, effectiveWorkers))
 	}
 
 	if err := c.validateTuning(); err != nil {
@@ -174,10 +206,10 @@ type Endpoint struct {
 	Address string
 }
 
-// PoolConfig bounds concurrency and queueing (design.md §10.4). QueueSize must
-// be positive; the pool never queues without bound. MaxTasksPerWorker and
-// MaxWorkerLifetime are optional recycling thresholds (design.md §19); zero
-// disables them.
+// PoolConfig bounds concurrency and queueing (design.md §10.4). Zero QueueSize
+// keeps the engine default (1024); positive values set the queue bound (the pool
+// never queues without bound). MaxTasksPerWorker and MaxWorkerLifetime are
+// optional recycling thresholds (design.md §19); zero disables them.
 type PoolConfig struct {
 	MaxWorkers        int
 	QueueSize         int
@@ -194,10 +226,10 @@ type TimeoutConfig struct {
 
 // StreamConfig tunes byte-stream staging and backpressure (FR-19 / FR-20).
 // Every zero field keeps the engine default: BufferSize 64KiB, SpillThreshold
-// 8MiB, MaxTempFileSize 256MiB, TempFileQuota 1GiB, Prefetch min(MaxWorkers,2).
-// TempDir selects a private staging directory (must exist, be writable and
-// have 0700 permissions); empty creates and owns one. Prefetch is queue depth,
-// independent of MaxWorkers; zero uses the engine default of 2.
+// 8MiB, MaxTempFileSize 256MiB, TempFileQuota 1GiB, Prefetch 2. TempDir selects
+// a private staging directory (must exist, be writable and have 0700
+// permissions); empty creates and owns one. Prefetch is queue depth, independent
+// of MaxWorkers; zero uses the engine default of 2.
 type StreamConfig struct {
 	BufferSize      int
 	SpillThreshold  int64
@@ -234,8 +266,9 @@ type ReconnectPolicy struct {
 // Option mutates Config.
 type Option func(*Config)
 
-// WithConfig replaces the configuration. A logger set with WithLogger is
-// preserved so option order does not silently drop it.
+// WithConfig replaces the configuration. A logger set with WithLogger and an
+// interaction handler set with WithInteractionHandler are preserved so option
+// order does not silently drop them.
 func WithConfig(cfg Config) Option { //nolint:gocritic // hugeParam: Config is a value-type option argument (design.md §8.3).
 	return func(c *Config) {
 		logger := c.logger
@@ -325,4 +358,15 @@ func WithTaskTimeout(d time.Duration) Option {
 // v1.0 (AC-036).
 func WithInteractionHandler(h InteractionHandler) Option {
 	return func(c *Config) { c.interactionHandler = h }
+}
+
+func hasSSHConfig(cfg transport.SSHConfig) bool {
+	return cfg.Address != "" ||
+		cfg.User != "" ||
+		cfg.PrivateKeyPath != "" ||
+		len(cfg.PrivateKeyPassphrase) > 0 ||
+		cfg.KnownHostsPath != "" ||
+		cfg.ConnectTimeout != 0 ||
+		cfg.HandshakeTimeout != 0 ||
+		cfg.KeepAliveInterval != 0
 }

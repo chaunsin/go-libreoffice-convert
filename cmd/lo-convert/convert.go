@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
 
 	loconvert "github.com/chaunsin/go-libreoffice-convert"
@@ -37,8 +36,8 @@ Flags:
 Notes:
   Flags may appear before or after SRC/DST (e.g. "convert SRC DST --format md"
   and "convert --format md SRC DST" are equivalent). Use "--" to end flag parsing.
-  Path arguments (SRC, DST, -P/--password-file) support absolute, relative,
-  and home-relative (~/...) paths. Specifying ~<username> is rejected for user security.
+  Path arguments (SRC, DST, -P/--password-file, --interaction-log) support absolute,
+  relative, and home-relative (~/...) paths. Specifying ~<username> is rejected for user security.
 
   Passwords: -P/--password-file reads the first line of F ('-' for stdin);
   F must be mode 0600 (group/other bits rejected; '-' is exempt).
@@ -48,15 +47,14 @@ Notes:
   -r/--read-only defaults to true (the safe load mode). Because it is a boolean flag,
   use -r=false or --read-only=false to load editable.
 
-Exit Codes: 0 success, 1 usage error, 2 conversion failure, 4 unhealthy (health only).
+Exit Codes: 0 success, 1 usage error, 2 conversion failure.
 `)
 }
 
-type convertFlags struct {
+type commonConvertFlags struct {
 	format            string
 	filterName        string
 	readOnly          bool
-	password          string
 	passwordFile      string
 	filterData        string
 	loadOptions       string
@@ -64,31 +62,110 @@ type convertFlags struct {
 	interactionLog    string
 }
 
+func (f *commonConvertFlags) register(fs *flag.FlagSet, pwFileUsage, optionSuffix string) {
+	fs.StringVar(&f.format, "format", "", "target format (e.g. pdf)")
+	fs.StringVar(&f.format, "f", "", "target format (shorthand)")
+
+	fs.StringVar(&f.filterName, "filter", "", "explicit internal Filter name")
+	fs.StringVar(&f.filterName, "n", "", "explicit internal Filter name (shorthand)")
+
+	fs.BoolVar(&f.readOnly, "read-only", true, "load the source read-only (CLI default true; the SDK Request zero value is false)")
+	fs.BoolVar(&f.readOnly, "r", true, "load the source read-only (shorthand)")
+
+	fs.StringVar(&f.passwordFile, "password-file", "", pwFileUsage)
+	fs.StringVar(&f.passwordFile, "P", "", pwFileUsage+" (shorthand)")
+
+	fs.StringVar(&f.filterData, "filter-data", "", "JSON object of per-filter export options"+optionSuffix+" (e.g. '{\"Quality\":90}')")
+	fs.StringVar(&f.loadOptions, "load-options", "", "JSON object of MediaDescriptor load properties"+optionSuffix)
+
+	fs.StringVar(&f.interactionPolicy, "interaction-policy", "password", "interaction policy: observe|abort|password")
+	fs.StringVar(&f.interactionLog, "interaction-log", "", "write de-identified interaction events to this file (only with --interaction-policy=observe)")
+}
+
+type parsedCommonConvert struct {
+	filterData     map[string]any
+	loadOptions    map[string]any
+	interactionLog string
+}
+
+func (f *commonConvertFlags) validate(cmd string) (parsedCommonConvert, error) {
+	if strings.TrimSpace(f.format) == "" && strings.TrimSpace(f.filterName) == "" {
+		return parsedCommonConvert{}, fmt.Errorf("%s requires --format or --filter", cmd)
+	}
+
+	if strings.ContainsAny(f.format, "/\\") || strings.Contains(f.format, "..") {
+		return parsedCommonConvert{}, fmt.Errorf("invalid format %q: format cannot contain path separators", f.format)
+	}
+
+	fdata, err := parseOptionMap(f.filterData)
+	if err != nil {
+		return parsedCommonConvert{}, fmt.Errorf("--filter-data: %w", err)
+	}
+
+	lopts, err := parseOptionMap(f.loadOptions)
+	if err != nil {
+		return parsedCommonConvert{}, fmt.Errorf("--load-options: %w", err)
+	}
+
+	if _, err := interactionPolicy(f.interactionPolicy, ""); err != nil {
+		return parsedCommonConvert{}, err
+	}
+
+	logPath := ""
+
+	if f.interactionLog != "" {
+		exp, err := expandPath(f.interactionLog)
+		if err != nil {
+			return parsedCommonConvert{}, fmt.Errorf("--interaction-log: %w", err)
+		}
+
+		logPath = exp
+	}
+
+	warnUnusedInteractionLog(logPath, f.interactionPolicy)
+
+	return parsedCommonConvert{
+		filterData:     fdata,
+		loadOptions:    lopts,
+		interactionLog: logPath,
+	}, nil
+}
+
+// finishConvertCommand closes the converter, cancels the command context, and
+// writes any requested interaction log. Log write failures upgrade exitOK to
+// exitFailed so callers never silently lose audit output.
+func finishConvertCommand(c cmdConverter, cancel context.CancelFunc, logPath string, observer loconvert.InteractionHandler, code *int) {
+	_ = c.Close()
+
+	cancel()
+
+	if observer == nil {
+		return
+	}
+
+	if logErr := writeInteractionLog(logPath, observer); logErr != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: interaction log: %v\n", logErr)
+
+		if logPath != "" && *code == exitOK {
+			*code = exitFailed
+		}
+	}
+}
+
+type convertFlags struct {
+	commonConvertFlags
+
+	password string
+}
+
 func newConvertFlagSet(flags *convertFlags) *flag.FlagSet {
 	fs := flag.NewFlagSet("convert", flag.ContinueOnError)
 	fs.Usage = convertUsage
 
-	fs.StringVar(&flags.format, "format", "", "target format (e.g. pdf)")
-	fs.StringVar(&flags.format, "f", "", "target format (shorthand)")
-
-	fs.StringVar(&flags.filterName, "filter", "", "explicit internal Filter name")
-	fs.StringVar(&flags.filterName, "n", "", "explicit internal Filter name (shorthand)")
-
-	fs.BoolVar(&flags.readOnly, "read-only", true, "load the source read-only (CLI default true; the SDK Request zero value is false)")
-	fs.BoolVar(&flags.readOnly, "r", true, "load the source read-only (shorthand)")
+	flags.register(fs, "read the password from the first line of this file (mode 0600 required; '-' for stdin)", "")
 
 	fs.StringVar(&flags.password, "password", "", "password for an encrypted source (visible in the process list; prefer --password-file or LO_PASSWORD)")
 	fs.StringVar(&flags.password, "p", "", "password for an encrypted source (shorthand)")
-
-	fs.StringVar(&flags.passwordFile, "password-file", "", "read the password from the first line of this file (mode 0600 required; '-' for stdin)")
-	fs.StringVar(&flags.passwordFile, "P", "", "read the password from the first line of this file (shorthand)")
-
-	fs.StringVar(&flags.filterData, "filter-data", "", "JSON object of per-filter export options (e.g. '{\"Quality\":90}')")
-
-	fs.StringVar(&flags.loadOptions, "load-options", "", "JSON object of MediaDescriptor load properties")
-
-	fs.StringVar(&flags.interactionPolicy, "interaction-policy", "password", "interaction policy: observe|abort|password")
-	fs.StringVar(&flags.interactionLog, "interaction-log", "", "write de-identified interaction events to this file (only with --interaction-policy=observe)")
 
 	return fs
 }
@@ -114,35 +191,23 @@ func cmdConvert(ctx context.Context, args []string, cfg func() []loconvert.Optio
 		return exitUsage
 	}
 
-	rest := slices.Clone(fs.Args())
+	rest := fs.Args()
 	if len(rest) != 2 {
 		return failUsage("convert requires exactly 2 arguments: SRC DST (got %d: %q); "+
 			"put flags before or after the paths, e.g. lo-convert convert --format md SRC DST", len(rest), rest)
 	}
 
-	if strings.TrimSpace(flags.format) == "" && strings.TrimSpace(flags.filterName) == "" {
-		return failUsage("convert requires --format or --filter")
+	common, err := flags.validate("convert")
+	if err != nil {
+		return failUsage("%v", err)
 	}
 
-	if strings.ContainsAny(flags.format, "/\\") || strings.Contains(flags.format, "..") {
-		return failUsage("invalid format %q: format cannot contain path separators", flags.format)
-	}
-
-	var (
-		src, dst string
-		pw       string
-		fdata    map[string]any
-		lopts    map[string]any
-		policy   loconvert.InteractionHandler
-		err      error
-	)
-
-	src, err = expandPath(rest[0])
+	src, err := expandPath(rest[0])
 	if err != nil {
 		return failUsage("input path: %v", err)
 	}
 
-	dst, err = expandPath(rest[1])
+	dst, err := expandPath(rest[1])
 	if err != nil {
 		return failUsage("output path: %v", err)
 	}
@@ -151,48 +216,25 @@ func cmdConvert(ctx context.Context, args []string, cfg func() []loconvert.Optio
 		return failUsage("output path would overwrite source file %q; choose a different destination", src)
 	}
 
-	pw, err = resolveConvertPassword(flags.password, flags.passwordFile)
+	pw, err := resolveConvertPassword(flags.password, flags.passwordFile)
 	if err != nil {
 		return failUsage("%v", err)
 	}
 
-	fdata, err = parseOptionMap(flags.filterData)
-	if err != nil {
-		return failUsage("--filter-data: %v", err)
-	}
-
-	lopts, err = parseOptionMap(flags.loadOptions)
-	if err != nil {
-		return failUsage("--load-options: %v", err)
-	}
-
-	policy, err = interactionPolicy(flags.interactionPolicy, pw)
+	policy, err := interactionPolicy(flags.interactionPolicy, pw)
 	if err != nil {
 		return failUsage("%v", err)
-	}
-
-	warnUnusedInteractionLog(flags.interactionLog, flags.interactionPolicy)
-
-	c, err := loconvert.New(cfg()...)
-	if err != nil {
-		return failUsage("configuration error: %v", err)
 	}
 
 	cmdCtx, cancel := defaultCtx(ctx)
 
-	defer func() {
-		_ = c.Close()
-
+	c, err := newConverter(cmdCtx, cfg()...)
+	if err != nil {
 		cancel()
+		return failUsage("configuration error: %v", err)
+	}
 
-		if logErr := writeInteractionLog(flags.interactionLog, policy); logErr != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "lo-convert: interaction log: %v\n", logErr)
-
-			if flags.interactionLog != "" && code == exitOK {
-				code = exitFailed
-			}
-		}
-	}()
+	defer finishConvertCommand(c, cancel, common.interactionLog, policy, &code)
 
 	res, err := c.Convert(cmdCtx, &loconvert.Request{
 		InputPath:          src,
@@ -202,8 +244,8 @@ func cmdConvert(ctx context.Context, args []string, cfg func() []loconvert.Optio
 		ReadOnly:           &flags.readOnly,
 		Password:           pw,
 		InteractionHandler: policy,
-		FilterData:         fdata,
-		LoadOptions:        lopts,
+		FilterData:         common.filterData,
+		LoadOptions:        common.loadOptions,
 	})
 	if err != nil {
 		_, _ = fmt.Fprint(os.Stderr, convertFailureLine(src, res, err))
@@ -234,19 +276,11 @@ func resolveConvertPassword(flagValue, filePath string) (string, error) {
 		return os.Getenv("LO_PASSWORD"), nil
 	}
 
-	var src io.Reader
-	if filePath == "-" {
-		src = os.Stdin
-	} else {
-		f, err := openPasswordFile(filePath)
-		if err != nil {
-			return "", err
-		}
-
-		defer func() { _ = f.Close() }()
-
-		src = f
+	src, closeSrc, err := openPasswordSource(filePath)
+	if err != nil {
+		return "", err
 	}
+	defer closeSrc()
 
 	line, err := bufio.NewReader(src).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {

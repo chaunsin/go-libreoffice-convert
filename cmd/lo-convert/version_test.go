@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -81,15 +82,13 @@ func TestVersionRejectsPositionalArguments(t *testing.T) {
 }
 
 func TestCmdVersionHelp(t *testing.T) {
-	dummyCfgFor := func(d time.Duration) []loconvert.Option { return invalidConfig() }
-	if code := cmdVersion(t.Context(), []string{"--help"}, dummyCfgFor, 0); code != exitOK {
+	if code := cmdVersion(t.Context(), []string{"--help"}, invalidConfig, 0); code != exitOK {
 		t.Errorf("cmdVersion(--help) = %d, want %d", code, exitOK)
 	}
 }
 
 func TestCmdVersionInvalidFlags(t *testing.T) {
-	dummyCfgFor := func(d time.Duration) []loconvert.Option { return invalidConfig() }
-	if code := cmdVersion(t.Context(), []string{"--invalid-flag"}, dummyCfgFor, 0); code != exitUsage {
+	if code := cmdVersion(t.Context(), []string{"--invalid-flag"}, invalidConfig, 0); code != exitUsage {
 		t.Errorf("cmdVersion(--invalid-flag) = %d, want %d", code, exitUsage)
 	}
 }
@@ -103,10 +102,46 @@ func TestCmdVersionSuccess(t *testing.T) {
 	}
 	withMockConverter(t, &fakeConverterClient{runtime: info})
 
-	dummyCfgFor := func(d time.Duration) []loconvert.Option { return invalidConfig() }
-
-	code := cmdVersion(t.Context(), nil, dummyCfgFor, 0)
+	code := cmdVersion(t.Context(), nil, invalidConfig, 0)
 	if code != exitOK {
 		t.Errorf("cmdVersion success = %d, want %d", code, exitOK)
+	}
+}
+
+func TestCmdVersionProbeTimeoutBound(t *testing.T) {
+	orig := newConverter
+
+	t.Cleanup(func() { newConverter = orig })
+
+	var capturedDeadline time.Time
+
+	newConverter = func(ctx context.Context, _ ...loconvert.Option) (cmdConverter, error) {
+		var ok bool
+
+		capturedDeadline, ok = ctx.Deadline()
+		if !ok {
+			t.Fatal("probe context missing deadline")
+		}
+		return &fakeConverterClient{runtime: &loconvert.RuntimeInfo{ProductName: "LO", Version: "26.8"}}, nil
+	}
+
+	start := time.Now()
+
+	if code := cmdVersion(t.Context(), nil, invalidConfig, 10*time.Second); code != exitOK {
+		t.Fatalf("cmdVersion exit = %d, want %d", code, exitOK)
+	}
+
+	if got := capturedDeadline.Sub(start); got > 4*time.Second || got <= 0 {
+		t.Fatalf("probe timeout = %v, want capped near 3s", got)
+	}
+
+	start = time.Now()
+
+	if code := cmdVersion(t.Context(), nil, invalidConfig, 200*time.Millisecond); code != exitOK {
+		t.Fatalf("cmdVersion exit = %d, want %d", code, exitOK)
+	}
+
+	if got := capturedDeadline.Sub(start); got > time.Second || got <= 0 {
+		t.Fatalf("probe timeout with 200ms arg = %v, want <= 1s", got)
 	}
 }

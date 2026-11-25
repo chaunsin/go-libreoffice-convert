@@ -8,13 +8,33 @@ import (
 	"log/slog"
 	"testing"
 	"time"
+
+	"github.com/chaunsin/go-libreoffice-convert/transport"
 )
 
 func TestConfigValidate(t *testing.T) {
 	valid := []Config{
 		{Mode: ModeStandalone},
-		{Mode: ModeRemote},
-		{Mode: ModeStandalone, Pool: PoolConfig{MaxWorkers: 2, QueueSize: 8, MaxTasksPerWorker: 10, MaxWorkerLifetime: time.Minute}},
+		{
+			Mode: ModeRemote,
+			Remote: RemoteConfig{
+				Endpoints: []Endpoint{{Address: "127.0.0.1:2002"}},
+				Transport: transport.NewTCP(),
+			},
+		},
+		{
+			Mode:       ModeStandalone,
+			Standalone: StandaloneConfig{WorkerCount: 2},
+			Pool:       PoolConfig{MaxWorkers: 2, QueueSize: 8, MaxTasksPerWorker: 10, MaxWorkerLifetime: time.Minute},
+		},
+		{
+			Mode: ModeRemote,
+			Remote: RemoteConfig{
+				Endpoints: []Endpoint{{Address: "127.0.0.1:2002"}, {Address: "127.0.0.1:2003"}},
+				SSH:       transport.SSHConfig{Address: "ssh.example.com:22"},
+			},
+			Pool: PoolConfig{MaxWorkers: 2},
+		},
 	}
 	for i, cfg := range valid {
 		if err := cfg.validate(); err != nil {
@@ -24,6 +44,25 @@ func TestConfigValidate(t *testing.T) {
 
 	invalid := []Config{
 		{Mode: Mode(99)},
+		{Mode: ModeRemote},
+		{Mode: ModeRemote, Remote: RemoteConfig{Transport: transport.NewTCP()}},
+		{Mode: ModeRemote, Remote: RemoteConfig{Endpoints: []Endpoint{{Address: "  "}}, Transport: transport.NewTCP()}},
+		{Mode: ModeRemote, Remote: RemoteConfig{Endpoints: []Endpoint{{Address: "127.0.0.1:2002"}}}},
+		{Mode: ModeRemote, Remote: RemoteConfig{
+			Endpoints: []Endpoint{{Address: "127.0.0.1:2002"}},
+			SSH:       transport.SSHConfig{Address: "ssh.example.com:22"},
+			Transport: transport.NewTCP(),
+		}},
+		{Mode: ModeRemote, Remote: RemoteConfig{
+			Endpoints: []Endpoint{{Address: "127.0.0.1:2002"}},
+			SSH:       transport.SSHConfig{User: "uno"},
+		}},
+		{Mode: ModeStandalone, Pool: PoolConfig{MaxWorkers: 2}},
+		{Mode: ModeStandalone, Standalone: StandaloneConfig{WorkerCount: 2}, Pool: PoolConfig{MaxWorkers: 3}},
+		{Mode: ModeRemote, Remote: RemoteConfig{
+			Endpoints: []Endpoint{{Address: "127.0.0.1:2002"}},
+			Transport: transport.NewTCP(),
+		}, Pool: PoolConfig{MaxWorkers: 2}},
 		{Mode: ModeStandalone, Standalone: StandaloneConfig{WorkerCount: -1}},
 		{Mode: ModeStandalone, Pool: PoolConfig{MaxWorkers: -1}},
 		{Mode: ModeStandalone, Pool: PoolConfig{QueueSize: -1}},
@@ -68,7 +107,7 @@ func TestConfigValidateTuningAccepts(t *testing.T) {
 		{Mode: ModeStandalone, Stream: StreamConfig{Prefetch: 2}},
 		{Mode: ModeStandalone, Stream: StreamConfig{ExportWatchInterval: time.Second}},
 		{Mode: ModeStandalone, Stream: StreamConfig{BufferSize: 1 << 20, SpillThreshold: 1 << 20, MaxTempFileSize: 1 << 20, TempFileQuota: 1 << 20, Prefetch: 1}},
-		{Mode: ModeRemote, Remote: RemoteConfig{Endpoints: []Endpoint{{Address: "a:1"}, {Address: "b:2"}}}, Stream: StreamConfig{Prefetch: 2}},
+		{Mode: ModeRemote, Remote: RemoteConfig{Endpoints: []Endpoint{{Address: "a:1"}, {Address: "b:2"}}, Transport: transport.NewTCP()}, Stream: StreamConfig{Prefetch: 2}},
 		{Mode: ModeStandalone, Health: HealthConfig{Interval: 5 * time.Second, Timeout: 2 * time.Second, Failures: 3}},
 		{Mode: ModeStandalone, Reconnect: ReconnectPolicy{MaxAttempts: 5, InitialInterval: 200 * time.Millisecond, BackoffFactor: 2, MaxInterval: 5 * time.Second, TotalWindow: 30 * time.Second}},
 	}

@@ -6,6 +6,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -151,4 +152,19 @@ func openPasswordFile(path string) (*os.File, error) {
 	}
 
 	return f, nil
+}
+
+// openPasswordSource opens a password input stream from either "-" (stdin) or
+// a 0600-protected file path, returning a closer for the opened resource.
+func openPasswordSource(path string) (io.Reader, func(), error) {
+	if path == "-" {
+		return os.Stdin, func() {}, nil
+	}
+
+	f, err := openPasswordFile(path)
+	if err != nil {
+		return nil, func() {}, err
+	}
+
+	return f, func() { _ = f.Close() }, nil
 }
