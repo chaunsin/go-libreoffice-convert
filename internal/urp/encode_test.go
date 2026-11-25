@@ -492,6 +492,36 @@ func TestSequenceManyEmptyStrings(t *testing.T) {
 	}
 }
 
+func TestEncodeRejectsAnyOfAnyAndEmptyIDs(t *testing.T) {
+	e := newEncoder()
+	if err := e.writeValue(unotype.TypeAny, unotype.Any{Type: unotype.TypeAny, Value: int32(1)}); err == nil {
+		t.Fatal("encode any<any> accepted, want error")
+	}
+
+	if err := e.writeTid(""); err == nil {
+		t.Fatal("writeTid(\"\") accepted, want error")
+	}
+
+	w := newWriter()
+	if err := w.writeRequest(&Request{
+		TID: "", OID: "oid-1", Iface: unotype.TypeXInterface, Method: unotype.MethodRelease,
+	}); err == nil {
+		t.Fatal("writeRequest with empty TID accepted, want error")
+	}
+
+	if err := w.writeRequest(&Request{
+		TID: "tid-1", OID: "", Iface: unotype.TypeXInterface, Method: unotype.MethodRelease,
+	}); err == nil {
+		t.Fatal("writeRequest with empty OID accepted, want error")
+	}
+
+	if err := w.writeReply(&Reply{
+		TID: "", Method: MethodRequestChange, Return: int32(1),
+	}); err == nil {
+		t.Fatal("writeReply with empty TID accepted, want error")
+	}
+}
+
 func testRegistry() *unotype.Registry {
 	r := NewRegistry()
 	r.Register(testPoint)

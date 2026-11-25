@@ -272,6 +272,111 @@ func TestFailedRequestRollsBackEviction(t *testing.T) {
 	}
 }
 
+func TestWriterRollbackAfterMultiCacheEvictionAndHit(t *testing.T) {
+	w := newWriter()
+	reg := testRegistry()
+
+	// Fill TID and OID caches completely, and add a custom type to types cache.
+	for i := range cacheSize {
+		writeRequestBytes(t, w, &Request{
+			TID:    fmt.Sprintf("tid-%d", i),
+			OID:    fmt.Sprintf("oid-%d", i),
+			Iface:  unotype.TypeXInterface,
+			Method: unotype.MethodQueryInterface,
+			Args:   []any{unotype.TypeXInterface},
+		})
+	}
+
+	// Cause a hit (moves tid-0/oid-0 to MRU), an eviction (tid-evict/oid-evict
+	// evicts tid-1/oid-1), and a new type insertion (TypeXCurrentContext), then
+	// fail argument encoding with any<any>.
+	bad := &Request{
+		TID:    "tid-evict",
+		OID:    "oid-evict",
+		Iface:  TypeXCurrentContext,
+		Method: unotype.MethodQueryInterface,
+		Args:   []any{unotype.TypeXInterface},
+	}
+	// First succeed with a type hit+move on a different method that takes Any.
+	anyMethod := &unotype.Method{
+		Name:       "takeTwo",
+		FunctionID: 3,
+		In:         []*unotype.Type{unotype.TypeXInterface, unotype.TypeAny},
+		Return:     unotype.TypeVoid,
+	}
+	bad.Method = anyMethod
+	bad.Args = []any{
+		unotype.Interface{OID: "oid-0", Type: unotype.TypeXInterface}, // hit on oid-0
+		unotype.Any{Type: unotype.TypeAny, Value: int32(1)},           // fails!
+	}
+
+	if err := w.writeRequest(bad); err == nil {
+		t.Fatal("writeRequest with any<any> accepted, want error")
+	}
+
+	// Verify both tid-1 and oid-1 are still cached at their original slots by
+	// issuing a valid request with them and decoding via a clean reader.
+	r := newReader(reg)
+
+	for i := range cacheSize {
+		buf := writeRequestBytes(t, newWriter(), &Request{
+			TID:    fmt.Sprintf("tid-%d", i),
+			OID:    fmt.Sprintf("oid-%d", i),
+			Iface:  unotype.TypeXInterface,
+			Method: unotype.MethodQueryInterface,
+			Args:   []any{unotype.TypeXInterface},
+		})
+		r.startBlock(buf)
+
+		if _, err := r.readMessage(nil, false); err != nil {
+			t.Fatalf("seed reader %d: %v", i, err)
+		}
+	}
+
+	// Now send a request referencing tid-1 and oid-1 on w; because the failed
+	// request rolled back the eviction of tid-1/oid-1, w emits cached indices
+	// that r already knows, and TypeXCurrentContext must still be sent as new.
+	follow := writeRequestBytes(t, w, &Request{
+		TID:    "tid-1",
+		OID:    "oid-1",
+		Iface:  TypeXCurrentContext,
+		Method: unotype.MethodQueryInterface,
+		Args:   []any{unotype.TypeXInterface},
+	})
+
+	if follow[0]&flagNewType == 0 || !bytes.Contains(follow, []byte(TypeXCurrentContext.Name)) {
+		t.Fatalf("TypeXCurrentContext remained cached after failed encode")
+	}
+
+	// tid-1/oid-1 must be cached hits (zero length byte + index, not full string).
+	if bytes.Contains(follow, []byte("tid-1")) || bytes.Contains(follow, []byte("oid-1")) {
+		t.Fatalf("tid-1 or oid-1 was evicted despite failed encode rollback: %v", follow)
+	}
+}
+
+func BenchmarkWriterWriteRequest(b *testing.B) {
+	w := newWriter()
+
+	req := &Request{
+		TID:    "tid-1",
+		OID:    "oid-1",
+		Iface:  unotype.TypeXInterface,
+		Method: unotype.MethodQueryInterface,
+		Args:   []any{unotype.TypeXInterface},
+	}
+	if err := w.writeRequest(req); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if err := w.writeRequest(req); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func badArgMethod() *unotype.Method {
 	return &unotype.Method{Name: "bad", FunctionID: 3, In: []*unotype.Type{unotype.TypeLong}, Return: unotype.TypeVoid}
 }

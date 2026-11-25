@@ -5,6 +5,7 @@ package uno
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -23,6 +24,7 @@ const maxServiceCacheEntries = 16
 // hand-built Session literals in tests need no special setup.
 type serviceCache struct {
 	mu    sync.RWMutex
+	epoch uint64
 	names map[string][]string // hint → first authoritative service-name list
 
 	hits   atomic.Uint64
@@ -50,8 +52,19 @@ type serviceCache struct {
 // cannot mutate cached state. Errors from the authoritative query are never
 // swallowed or cached: a later call with a fresh context can retry.
 func (s *Session) ServiceNames(ctx context.Context, doc *Object, hint string) ([]string, bool, error) {
+	if s == nil {
+		return nil, false, errors.New("uno: nil session")
+	}
+
+	if doc == nil {
+		return nil, false, errors.New("uno: nil document")
+	}
+
+	var readEpoch uint64
+
 	if hint != "" {
 		s.serviceCache.mu.RLock()
+		readEpoch = s.serviceCache.epoch
 		cached, ok := s.serviceCache.names[hint]
 		s.serviceCache.mu.RUnlock()
 
@@ -72,14 +85,16 @@ func (s *Session) ServiceNames(ctx context.Context, doc *Object, hint string) ([
 		s.serviceCache.misses.Add(1)
 
 		s.serviceCache.mu.Lock()
-		if s.serviceCache.names == nil {
-			s.serviceCache.names = make(map[string][]string)
-		}
-		// First authoritative answer for a hint wins; concurrent callers that
-		// missed together cannot overwrite it. The cap keeps unrelated hints
-		// from growing the map without bound.
-		if _, exists := s.serviceCache.names[hint]; !exists && len(s.serviceCache.names) < maxServiceCacheEntries {
-			s.serviceCache.names[hint] = slices.Clone(names)
+		if s.serviceCache.epoch == readEpoch {
+			if s.serviceCache.names == nil {
+				s.serviceCache.names = make(map[string][]string)
+			}
+			// First authoritative answer for a hint wins; concurrent callers that
+			// missed together cannot overwrite it. The cap keeps unrelated hints
+			// from growing the map without bound.
+			if _, exists := s.serviceCache.names[hint]; !exists && len(s.serviceCache.names) < maxServiceCacheEntries {
+				s.serviceCache.names[hint] = slices.Clone(names)
+			}
 		}
 		s.serviceCache.mu.Unlock()
 	}
@@ -92,6 +107,10 @@ func (s *Session) ServiceNames(ctx context.Context, doc *Object, hint string) ([
 // the same coarse class key used with ServiceNames; an empty hint is a no-op
 // because empty hints are never cached.
 func (s *Session) InvalidateServiceCache(hint string) {
+	if s == nil {
+		return
+	}
+
 	s.serviceCache.mu.Lock()
 	delete(s.serviceCache.names, hint)
 	s.serviceCache.mu.Unlock()
@@ -104,6 +123,9 @@ func (s *Session) InvalidateServiceCache(hint string) {
 //
 //nolint:nonamedreturns // named results document the hit/miss order in the contract.
 func (s *Session) ServiceCacheStats() (hits, misses uint64) {
+	if s == nil {
+		return 0, 0
+	}
 	return s.serviceCache.hits.Load(), s.serviceCache.misses.Load()
 }
 
@@ -111,7 +133,12 @@ func (s *Session) ServiceCacheStats() (hits, misses uint64) {
 // capability epoch changes (DiscoverCapabilities) and on Close, so no stale
 // class-to-services mapping survives either event.
 func (s *Session) resetServiceCache() {
+	if s == nil {
+		return
+	}
+
 	s.serviceCache.mu.Lock()
+	s.serviceCache.epoch++
 	clear(s.serviceCache.names)
 	s.serviceCache.mu.Unlock()
 }

@@ -5,11 +5,13 @@ package uno
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"testing"
 	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
+	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 )
 
 // TestM2ConfigAccess verifies the XMultiServiceFactory.createInstanceWithArguments
@@ -108,6 +110,59 @@ func TestProbeProductConfig(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestConfigProtocolErrors(t *testing.T) {
+	t.Run("ConfigNode non-interface", func(t *testing.T) {
+		tr := newFakeTransport()
+		tr.handle = func(c fakeCall) (any, []any, error) {
+			if c.method == CreateInstanceWithArguments {
+				return "not-an-iface", nil, nil
+			}
+			return discoverHandle(c)
+		}
+
+		s := testSession(t, tr)
+		defer func() { _ = s.Close() }()
+
+		_, err := s.ConfigNode(context.Background(), productNode)
+		if !errors.Is(err, urp.ErrProtocol) {
+			t.Fatalf("ConfigNode err = %v, want urp.ErrProtocol", err)
+		}
+	})
+
+	t.Run("readConfigString non-any and non-string", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			reply any
+		}{
+			{"non-any", "plain-string"},
+			{"non-string value", unotype.Any{Type: unotype.TypeLong, Value: int32(42)}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tr := newFakeTransport()
+				tr.handle = func(c fakeCall) (any, []any, error) {
+					if c.method == GetByName {
+						return tc.reply, nil, nil
+					}
+					return discoverHandle(c)
+				}
+
+				s := testSession(t, tr)
+				defer func() { _ = s.Close() }()
+
+				node, err := s.ConfigNode(context.Background(), productNode)
+				if err != nil {
+					t.Fatalf("ConfigNode: %v", err)
+				}
+				defer func() { _ = node.Release() }()
+
+				if _, err := readConfigString(context.Background(), node, "ooName"); !errors.Is(err, urp.ErrProtocol) {
+					t.Fatalf("readConfigString err = %v, want urp.ErrProtocol", err)
+				}
+			})
+		}
+	})
 }
 
 func configString(t *testing.T, v any) (string, bool) {

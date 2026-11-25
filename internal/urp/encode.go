@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
@@ -37,10 +38,12 @@ func simpleClass(c unotype.TypeClass) bool { return c <= unotype.ClassAny }
 //	struct/except   *unotype.Struct
 //	interface       unotype.Interface
 type encoder struct {
-	buf   []byte
-	types *lruCache[string]
-	oids  *lruCache[string]
-	tids  *lruCache[string]
+	buf       []byte
+	types     *lruCache[string]
+	oids      *lruCache[string]
+	tids      *lruCache[string]
+	undo      []cacheUndo[string]
+	recording bool
 }
 
 func newEncoder() *encoder {
@@ -48,23 +51,37 @@ func newEncoder() *encoder {
 		types: newLRUCache[string](cacheSize),
 		oids:  newLRUCache[string](cacheSize),
 		tids:  newLRUCache[string](cacheSize),
+		undo:  make([]cacheUndo[string], 0, 16),
 	}
 }
 
-// encoderSnapshot captures the writer caches at a message boundary so a
-// failed encoding can be rolled back (see writer.writeRequest).
-type encoderSnapshot struct {
-	types *lruCache[string]
-	oids  *lruCache[string]
-	tids  *lruCache[string]
+func (e *encoder) beginTx() {
+	clear(e.undo)
+	e.undo = e.undo[:0]
+	e.recording = true
 }
 
-func (e *encoder) snapshot() encoderSnapshot {
-	return encoderSnapshot{types: e.types.clone(), oids: e.oids.clone(), tids: e.tids.clone()}
+func (e *encoder) commit() {
+	clear(e.undo)
+	e.undo = e.undo[:0]
+	e.recording = false
 }
 
-func (e *encoder) restore(s encoderSnapshot) {
-	e.types, e.oids, e.tids = s.types, s.oids, s.tids
+func (e *encoder) rollback() {
+	for _, v := range slices.Backward(e.undo) {
+		v.target.applyUndo(v)
+	}
+
+	clear(e.undo)
+	e.undo = e.undo[:0]
+	e.recording = false
+}
+
+func (e *encoder) undoLog() *[]cacheUndo[string] {
+	if !e.recording {
+		return nil
+	}
+	return &e.undo
 }
 
 func (e *encoder) write8(v uint8) { e.buf = append(e.buf, v) }
@@ -92,6 +109,10 @@ func (e *encoder) writeString(s string) error {
 		return errors.New("urp: string is not valid UTF-8")
 	}
 
+	if uint64(len(s)) > math.MaxUint32 {
+		return fmt.Errorf("urp: string length %d exceeds uint32", len(s))
+	}
+
 	e.writeCompressed(uint32(len(s)))
 	e.buf = append(e.buf, s...)
 	return nil
@@ -108,7 +129,7 @@ func (e *encoder) writeType(t *unotype.Type) error {
 		return nil
 	}
 
-	idx, found := e.types.add(t.Name)
+	idx, found := e.types.addUndo(t.Name, e.undoLog())
 	if found {
 		e.write8(uint8(t.Class))
 	} else {
@@ -132,7 +153,7 @@ func (e *encoder) writeOid(oid string) error {
 		return nil
 	}
 
-	idx, found := e.oids.add(oid)
+	idx, found := e.oids.addUndo(oid, e.undoLog())
 	if found {
 		e.write8(0)
 	} else if err := e.writeString(oid); err != nil {
@@ -145,7 +166,15 @@ func (e *encoder) writeOid(oid string) error {
 
 // writeTid encodes a thread ID (marshal.cxx:167-182).
 func (e *encoder) writeTid(tid string) error {
-	idx, found := e.tids.add(tid)
+	if tid == "" {
+		return errors.New("urp: empty TID")
+	}
+
+	if uint64(len(tid)) > math.MaxUint32 {
+		return fmt.Errorf("urp: TID length %d exceeds uint32", len(tid))
+	}
+
+	idx, found := e.tids.addUndo(tid, e.undoLog())
 	if found {
 		e.write8(0)
 	} else {
@@ -287,6 +316,10 @@ func (e *encoder) writeValue(t *unotype.Type, v any) error {
 			return errors.New("urp: any without a type")
 		}
 
+		if a.Type.Class == unotype.ClassAny {
+			return errors.New("urp: any of type any")
+		}
+
 		if err := e.writeType(a.Type); err != nil {
 			return err
 		}
@@ -332,6 +365,10 @@ func (e *encoder) writeSequence(t *unotype.Type, v any) error {
 			return typeMismatch(t, v)
 		}
 
+		if uint64(len(b)) > math.MaxUint32 {
+			return fmt.Errorf("urp: byte sequence length %d exceeds uint32", len(b))
+		}
+
 		e.writeCompressed(uint32(len(b)))
 		e.buf = append(e.buf, b...)
 		return nil
@@ -340,6 +377,10 @@ func (e *encoder) writeSequence(t *unotype.Type, v any) error {
 	items, ok := v.([]any)
 	if !ok {
 		return typeMismatch(t, v)
+	}
+
+	if uint64(len(items)) > math.MaxUint32 {
+		return fmt.Errorf("urp: sequence length %d exceeds uint32", len(items))
 	}
 
 	e.writeCompressed(uint32(len(items)))

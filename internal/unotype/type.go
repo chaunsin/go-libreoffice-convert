@@ -23,6 +23,10 @@ type Field struct {
 // MemberTypes returns the member types in wire order: base members first, then
 // own members (marshal.cxx:272-296, unmarshal.cxx:463-484).
 func (t *Type) MemberTypes() []*Type {
+	if t == nil {
+		return nil
+	}
+
 	var out []*Type
 	if t.Base != nil {
 		out = append(out, t.Base.MemberTypes()...)
@@ -71,7 +75,11 @@ type Interface struct {
 }
 
 // SequenceOf builds a sequence type. Names follow the UNO convention "[]elem".
+// Returns nil when elem is nil.
 func SequenceOf(elem *Type) *Type {
+	if elem == nil {
+		return nil
+	}
 	return &Type{Class: ClassSequence, Name: "[]" + elem.Name, Elem: elem}
 }
 

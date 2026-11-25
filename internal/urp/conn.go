@@ -34,13 +34,6 @@ import (
 	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
-// ErrClosed reports that the connection is no longer usable.
-var ErrClosed = errors.New("urp: connection closed")
-
-// ErrQueueFull reports that the outbound queue is full because the peer is not
-// draining it. The connection stays usable; retry once the queue drains.
-var ErrQueueFull = errors.New("urp: write queue full")
-
 // maxBlockSize caps one block body. The wire format allows up to 2^32-1 bytes;
 // a client that loads documents through URLs never needs more than this.
 const maxBlockSize = 64 << 20
@@ -152,13 +145,7 @@ func dial(ctx context.Context, addr string, reg *unotype.Registry, timeout time.
 	if err != nil {
 		return nil, fmt.Errorf("urp: dial %s: %w", addr, err)
 	}
-
-	c := NewConn(nc, reg)
-	if err := c.Handshake(ctx); err != nil {
-		_ = c.Close()
-		return nil, err
-	}
-	return c, nil
+	return DialConn(ctx, nc, reg)
 }
 
 // newConn is NewConn with an injectable expiry sweep interval for tests. The
@@ -253,6 +240,10 @@ func (c *Conn) Unexport(oid string) {
 // Handshake negotiates protocol properties (bridge.cxx:619-809). It must be
 // called once, before any Call.
 func (c *Conn) Handshake(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	c.mu.Lock()
 	if c.err != nil {
 		err := c.err
@@ -262,10 +253,15 @@ func (c *Conn) Handshake(ctx context.Context) error {
 
 	err := c.hs.start(c)
 	done := c.hs.done
+	finished := c.hs.finished
 	c.mu.Unlock()
 
 	if err != nil {
 		return err
+	}
+
+	if finished {
+		return nil
 	}
 
 	select {
@@ -281,6 +277,10 @@ func (c *Conn) Handshake(ctx context.Context) error {
 // Call invokes a remote method and waits for its reply. The returned values are
 // the method return value followed by its out arguments.
 func (c *Conn) Call(ctx context.Context, oid string, iface *unotype.Type, m *unotype.Method, args []any) (any, []any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+
 	tid := rand.Text()
 	req := &Request{TID: tid, OID: oid, Iface: iface, Method: m, Args: args}
 	ch := make(chan *incomingReply, 1)
@@ -666,7 +666,6 @@ func (c *Conn) sendRequest(req *Request) error {
 		return err
 	}
 
-	c.w.enc.buf = c.w.enc.buf[:0]
 	if err := c.w.writeRequest(req); err != nil {
 		return err
 	}
@@ -678,7 +677,6 @@ func (c *Conn) sendReply(r *Reply) error {
 		return err
 	}
 
-	c.w.enc.buf = c.w.enc.buf[:0]
 	if err := c.w.writeReply(r); err != nil {
 		return err
 	}
@@ -690,11 +688,29 @@ func (c *Conn) sendReply(r *Reply) error {
 // drain; a closed connection fails fast. The final error is returned rather
 // than silently dropped, so the capability layer can log/degrade (SPEC §5.4).
 func (c *Conn) sendReplyWithRetry(r *Reply) error {
-	var err error
+	var (
+		err   error
+		timer *time.Timer
+	)
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 
 	for attempt := range replyRetryLimit {
 		if attempt > 0 {
-			time.Sleep(replyRetryInterval)
+			if timer == nil {
+				timer = time.NewTimer(replyRetryInterval)
+			} else {
+				timer.Reset(replyRetryInterval)
+			}
+
+			select {
+			case <-timer.C:
+			case <-c.done:
+				return c.failure()
+			}
 		}
 
 		c.mu.Lock()
@@ -727,13 +743,15 @@ func (c *Conn) queueSpaceLocked() error {
 	return nil
 }
 
-// queueBody hands the encoded message to writeLoop. Called with mu held.
+// queueBody hands the encoded message to writeLoop. Called with mu held after
+// queueSpaceLocked has already verified capacity and connection state.
 func (c *Conn) queueBody() error {
-	if err := c.queueSpaceLocked(); err != nil {
+	f, err := frame(c.w.enc.buf)
+	if err != nil {
 		return err
 	}
 
-	c.queue = append(c.queue, frame(c.w.enc.buf))
+	c.queue = append(c.queue, f)
 	c.outCond.Broadcast()
 	return nil
 }
@@ -788,36 +806,4 @@ func replyResult(r *incomingReply) (any, []any, error) {
 		return nil, nil, remoteException(r.Return)
 	}
 	return r.Return, r.OutArgs, nil
-}
-
-func remoteException(v any) error {
-	a, ok := v.(unotype.Any)
-	if !ok {
-		return fmt.Errorf("urp: exception reply carries %T, want any", v)
-	}
-
-	e := &RemoteError{Type: a.Type}
-	if s, ok := a.Value.(*unotype.Struct); ok {
-		e.Value = s
-		// com.sun.star.uno.Exception.Message is the first member of every
-		// exception, including derived ones.
-		if len(s.Values) > 0 {
-			e.Message, _ = s.Values[0].(string)
-		}
-	}
-	return e
-}
-
-// RemoteError is a UNO exception raised by the peer.
-type RemoteError struct {
-	Type    *unotype.Type
-	Message string
-	Value   *unotype.Struct
-}
-
-func (e *RemoteError) Error() string {
-	if e.Message == "" {
-		return "urp: remote " + e.Type.Name
-	}
-	return "urp: remote " + e.Type.Name + ": " + e.Message
 }

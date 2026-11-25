@@ -29,13 +29,27 @@ type Object struct {
 }
 
 // OID returns the remote object identifier.
-func (o *Object) OID() string { return o.oid }
+func (o *Object) OID() string {
+	if o == nil {
+		return ""
+	}
+	return o.oid
+}
 
 // Interface returns the interface this reference was queried for.
-func (o *Object) Interface() *unotype.Type { return o.iface }
+func (o *Object) Interface() *unotype.Type {
+	if o == nil {
+		return nil
+	}
+	return o.iface
+}
 
 // Call invokes a method on the object.
 func (o *Object) Call(ctx context.Context, m *unotype.Method, args ...any) (any, []any, error) {
+	if o == nil || o.session == nil || o.session.conn == nil {
+		return nil, nil, errors.New("uno: nil object")
+	}
+
 	ret, out, err := o.session.conn.Call(ctx, o.oid, o.iface, m, args)
 	if err != nil {
 		return nil, nil, urp.MarkProtocol(err)
@@ -46,6 +60,14 @@ func (o *Object) Call(ctx context.Context, m *unotype.Method, args ...any) (any,
 // QueryInterface asks the object for another interface. A void any means the
 // object does not support it (XInterface.idl).
 func (o *Object) QueryInterface(ctx context.Context, iface *unotype.Type) (*Object, error) {
+	if o == nil {
+		return nil, errors.New("uno: nil object")
+	}
+
+	if iface == nil {
+		return nil, errors.New("uno: nil interface type")
+	}
+
 	ret, _, err := o.Call(ctx, unotype.MethodQueryInterface, iface)
 	if err != nil {
 		return nil, err
@@ -64,6 +86,10 @@ func (o *Object) QueryInterface(ctx context.Context, iface *unotype.Type) (*Obje
 // for the connection-scoped cache). The returned slice is freshly allocated,
 // so callers may mutate it without affecting later queries.
 func (o *Object) SupportedServiceNames(ctx context.Context) ([]string, error) {
+	if o == nil {
+		return nil, errors.New("uno: nil object")
+	}
+
 	si, err := o.QueryInterface(ctx, XServiceInfo)
 	if err != nil {
 		return nil, fmt.Errorf("uno: query XServiceInfo: %w", err)
@@ -76,21 +102,10 @@ func (o *Object) SupportedServiceNames(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("uno: getSupportedServiceNames: %w", err)
 	}
 
-	seq, ok := ret.([]any)
-	if !ok {
-		return nil, urp.MarkProtocol(fmt.Errorf("uno: getSupportedServiceNames returned %T, want a sequence", ret))
+	names, err := stringsFromSequence(ret)
+	if err != nil {
+		return nil, urp.MarkProtocol(fmt.Errorf("uno: getSupportedServiceNames: %w", err))
 	}
-
-	names := make([]string, 0, len(seq))
-	for _, v := range seq {
-		s, ok := v.(string)
-		if !ok {
-			return nil, urp.MarkProtocol(fmt.Errorf("uno: service names contain %T, want string", v))
-		}
-
-		names = append(names, s)
-	}
-
 	return names, nil
 }
 
@@ -107,7 +122,15 @@ func (o *Object) Release() error {
 		return nil
 	}
 
+	if o.session == nil {
+		return nil
+	}
+
 	o.session.untrack(o)
+
+	if o.session.conn == nil {
+		return nil
+	}
 	return o.session.conn.Release(o.oid, o.iface)
 }
 

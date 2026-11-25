@@ -309,6 +309,13 @@ func TestConfigNodeReleasesIntermediateInterface(t *testing.T) {
 	}
 }
 
+func TestDiscoverCapabilitiesNilSession(t *testing.T) {
+	var s *Session
+	if _, err := s.DiscoverCapabilities(context.Background()); err == nil {
+		t.Fatal("(*Session)(nil).DiscoverCapabilities succeeded, want error")
+	}
+}
+
 // discoverHandle scripts the full DiscoverCapabilities chain: the bootstrap,
 // the FilterFactory/TypeDetection/ConfigurationProvider services and the
 // product configuration node. Every service instance gets a distinct OID so

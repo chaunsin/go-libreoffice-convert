@@ -180,3 +180,18 @@ func TestCapabilitiesAccessorsReturnDeepCopies(t *testing.T) {
 		t.Fatalf("Runtime() = %+v", got)
 	}
 }
+
+func TestCapabilitiesAndFilterNilGuards(t *testing.T) {
+	var nilCaps *Capabilities
+	if got := nilCaps.Runtime(); got != (RuntimeInfo{}) {
+		t.Fatalf("(*Capabilities)(nil).Runtime() = %+v, want zero", got)
+	}
+
+	if got := nilCaps.Filters(); got != nil {
+		t.Fatalf("(*Capabilities)(nil).Filters() = %v, want nil", got)
+	}
+
+	if _, err := nilCaps.ResolveFilter([]string{textDocumentService}, "pdf", "", true); err == nil {
+		t.Fatal("(*Capabilities)(nil).ResolveFilter succeeded, want error")
+	}
+}

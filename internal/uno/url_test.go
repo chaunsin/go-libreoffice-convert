@@ -478,3 +478,10 @@ func TestFileURLSymlink(t *testing.T) {
 		t.Errorf("path = %q, want the symlink path %q", u.Path, filepath.ToSlash(link))
 	}
 }
+
+func TestURLSocketAddrNilReceiver(t *testing.T) {
+	var u *URL
+	if _, err := u.SocketAddr(); err == nil {
+		t.Fatal("(*URL)(nil).SocketAddr() succeeded, want error")
+	}
+}

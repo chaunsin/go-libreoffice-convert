@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
+	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 )
 
 // Official service names and the product configuration node used for runtime
@@ -48,7 +49,7 @@ func (s *Session) ConfigNode(ctx context.Context, path string) (*Object, error) 
 
 	ref, ok := ret.(unotype.Interface)
 	if !ok || ref.OID == "" {
-		return nil, fmt.Errorf("uno: configuration node %q returned %T, want an interface", path, ret)
+		return nil, urp.MarkProtocol(fmt.Errorf("uno: configuration node %q returned %T, want an interface", path, ret))
 	}
 
 	node := s.track(&Object{session: s, oid: ref.OID, iface: XInterface})
@@ -102,12 +103,12 @@ func readConfigString(ctx context.Context, node *Object, name string) (string, e
 
 	value, ok := ret.(unotype.Any)
 	if !ok {
-		return "", fmt.Errorf("uno: configuration property %q is %T, want any", name, ret)
+		return "", urp.MarkProtocol(fmt.Errorf("uno: configuration property %q is %T, want any", name, ret))
 	}
 
 	text, ok := value.Value.(string)
 	if !ok {
-		return "", fmt.Errorf("uno: configuration property %q contains %T, want string", name, value.Value)
+		return "", urp.MarkProtocol(fmt.Errorf("uno: configuration property %q contains %T, want string", name, value.Value))
 	}
 	return text, nil
 }

@@ -28,12 +28,20 @@ func newWriter() *writer { return &writer{enc: newEncoder()} }
 // writer caches, but a failed message must leave them untouched because the
 // peer never sees it and resolves cache indices positionally.
 func (w *writer) writeRequest(r *Request) error {
-	snap := w.enc.snapshot()
+	w.enc.buf = w.enc.buf[:0]
+	w.enc.beginTx()
+
 	if err := w.encodeRequest(r); err != nil {
-		w.enc.restore(snap)
+		w.enc.rollback()
 		return err
 	}
 
+	if len(w.enc.buf) > maxBlockSize {
+		w.enc.rollback()
+		return fmt.Errorf("urp: message size %d exceeds %d", len(w.enc.buf), maxBlockSize)
+	}
+
+	w.enc.commit()
 	w.lastType = r.Iface.Name
 	w.lastOID = r.OID
 	w.lastTID = r.TID
@@ -41,8 +49,16 @@ func (w *writer) writeRequest(r *Request) error {
 }
 
 func (w *writer) encodeRequest(r *Request) error {
-	if r.Method == nil || r.Iface == nil {
+	if r == nil || r.Method == nil || r.Iface == nil {
 		return errors.New("urp: request without interface or method")
+	}
+
+	if r.OID == "" {
+		return errors.New("urp: request without OID")
+	}
+
+	if r.TID == "" {
+		return errors.New("urp: request without TID")
 	}
 
 	if len(r.Args) != len(r.Method.In) {
@@ -134,17 +150,33 @@ func (w *writer) encodeRequest(r *Request) error {
 // writeReply encodes one reply as a transaction, for the same reason as
 // writeRequest.
 func (w *writer) writeReply(r *Reply) error {
-	snap := w.enc.snapshot()
+	w.enc.buf = w.enc.buf[:0]
+	w.enc.beginTx()
+
 	if err := w.encodeReply(r); err != nil {
-		w.enc.restore(snap)
+		w.enc.rollback()
 		return err
 	}
 
+	if len(w.enc.buf) > maxBlockSize {
+		w.enc.rollback()
+		return fmt.Errorf("urp: message size %d exceeds %d", len(w.enc.buf), maxBlockSize)
+	}
+
+	w.enc.commit()
 	w.lastTID = r.TID
 	return nil
 }
 
 func (w *writer) encodeReply(r *Reply) error {
+	if r == nil {
+		return errors.New("urp: nil reply")
+	}
+
+	if r.TID == "" {
+		return errors.New("urp: reply without TID")
+	}
+
 	newTID := r.TID != w.lastTID
 
 	flags := flagLongHeader
@@ -193,6 +225,10 @@ func (w *writer) encodeReply(r *Reply) error {
 // frameHeaderSize is the URP block header prepended by frame (writer.cxx:409).
 const frameHeaderSize = 8
 
+// maxPooledFrameCap caps recycled frame buffers so a single large message
+// never pins an oversized slice in sync.Pool indefinitely.
+const maxPooledFrameCap = 64 << 10
+
 // frameBuf is one framed outgoing message. It is held behind a pointer so the
 // pool stores a pointer-like value and recycling costs no interface boxing.
 type frameBuf struct {
@@ -201,9 +237,9 @@ type frameBuf struct {
 
 // frameBufPool recycles framed message buffers. Each frame is queued, written
 // once by writeLoop, then has no owner; returning it here reuses the buffer
-// (which can be as large as maxBlockSize) instead of reallocating it per
-// message. sync.Pool is safe for concurrent use and may drop entries at GC, so
-// reuse is an optimization, never a correctness requirement.
+// instead of reallocating it per message. sync.Pool is safe for concurrent use
+// and may drop entries at GC, so reuse is an optimization, never a correctness
+// requirement.
 var frameBufPool = sync.Pool{
 	New: func() any { return &frameBuf{data: make([]byte, 0, 256)} },
 }
@@ -212,7 +248,11 @@ var frameBufPool = sync.Pool{
 // followed by message count (writer.cxx:409-416). The returned buffer is owned
 // by the caller and must be handed to releaseFrame after its bytes are written;
 // it must not be retained past that point.
-func frame(body []byte) *frameBuf {
+func frame(body []byte) (*frameBuf, error) {
+	if len(body) > maxBlockSize {
+		return nil, fmt.Errorf("urp: message size %d exceeds %d", len(body), maxBlockSize)
+	}
+
 	b, ok := frameBufPool.Get().(*frameBuf)
 	if !ok {
 		// Defensive only: this pool is populated exclusively by this file.
@@ -229,11 +269,15 @@ func frame(body []byte) *frameBuf {
 	binary.BigEndian.PutUint32(b.data[0:4], uint32(len(body)))
 	binary.BigEndian.PutUint32(b.data[4:8], 1)
 	copy(b.data[frameHeaderSize:], body)
-	return b
+	return b, nil
 }
 
 // releaseFrame returns a framed buffer to the pool. It must be called exactly
 // once for every frame() result after the bytes have been consumed.
 func releaseFrame(b *frameBuf) {
+	if b == nil || cap(b.data) > maxPooledFrameCap {
+		return
+	}
+
 	frameBufPool.Put(b)
 }

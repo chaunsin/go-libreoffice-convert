@@ -93,6 +93,10 @@ func FileURL(path string) (string, error) {
 // defaults to localhost, as the official connector does
 // (io/source/connector/connector.cxx:100-103).
 func (u *URL) SocketAddr() (string, error) {
+	if u == nil {
+		return "", errors.New("uno: nil URL")
+	}
+
 	if u.Connection.Name != "socket" {
 		return "", fmt.Errorf("uno: connection %q is not socket", u.Connection.Name)
 	}

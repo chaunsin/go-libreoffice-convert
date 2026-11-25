@@ -62,53 +62,6 @@ func (o *recordingObject) snapshot() []*IncomingCall {
 	return append([]*IncomingCall(nil), o.calls...)
 }
 
-func exportRegistry() *unotype.Registry { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
-	r := NewRegistry()
-	r.Register(testExportIface)
-	r.RegisterMethod(testExportIface, methodHandle)
-	r.RegisterMethod(testExportIface, methodEcho)
-	return r
-}
-
-// newExportPeer builds a fake peer that shares the export-aware registry so it
-// can decode the replies our dispatcher writes back.
-func newExportPeer(nc net.Conn) *fakePeer { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
-	p := &fakePeer{
-		nc:       nc,
-		w:        newWriter(),
-		pending:  make(map[string]*Request),
-		rd:       newReader(exportRegistry()),
-		incoming: make(chan any, 32),
-		failed:   make(chan error, 1),
-	}
-	go p.loop()
-	return p
-}
-
-// negotiatedExportPair returns a negotiated Conn and peer, both using the
-// export-aware registry.
-func negotiatedExportPair(t *testing.T) (*Conn, *fakePeer) { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
-	t.Helper()
-
-	client, server := net.Pipe()
-	p := newExportPeer(server)
-	c := NewConn(client, exportRegistry())
-
-	t.Cleanup(func() {
-		_ = c.Close()
-		_ = server.Close()
-	})
-
-	done := handshakeAsync(c)
-	req := p.nextRequest(t)
-	p.reply(t, &Reply{TID: req.TID, Method: MethodRequestChange, Return: int32(1)})
-	commit := p.nextRequest(t)
-	p.reply(t, &Reply{TID: commit.TID, Method: MethodCommitChange})
-	waitHandshake(t, done)
-	p.setCurrentContext()
-	return c, p
-}
-
 // TestExportCallRoundTrip proves a registered incoming method is decoded from
 // the method table, dispatched to the exported object off the read loop, and
 // its reply written back to the peer with the original TID and return value.
@@ -510,4 +463,51 @@ func TestExportTableBounded(t *testing.T) {
 	if live != 0 {
 		t.Fatalf("live exports after unexport = %d, want 0", live)
 	}
+}
+
+func exportRegistry() *unotype.Registry {
+	r := NewRegistry()
+	r.Register(testExportIface)
+	r.RegisterMethod(testExportIface, methodHandle)
+	r.RegisterMethod(testExportIface, methodEcho)
+	return r
+}
+
+// newExportPeer builds a fake peer that shares the export-aware registry so it
+// can decode the replies our dispatcher writes back.
+func newExportPeer(nc net.Conn) *fakePeer {
+	p := &fakePeer{
+		nc:       nc,
+		w:        newWriter(),
+		pending:  make(map[string]*Request),
+		rd:       newReader(exportRegistry()),
+		incoming: make(chan any, 32),
+		failed:   make(chan error, 1),
+	}
+	go p.loop()
+	return p
+}
+
+// negotiatedExportPair returns a negotiated Conn and peer, both using the
+// export-aware registry.
+func negotiatedExportPair(t *testing.T) (*Conn, *fakePeer) {
+	t.Helper()
+
+	client, server := net.Pipe()
+	p := newExportPeer(server)
+	c := NewConn(client, exportRegistry())
+
+	t.Cleanup(func() {
+		_ = c.Close()
+		_ = server.Close()
+	})
+
+	done := handshakeAsync(c)
+	req := p.nextRequest(t)
+	p.reply(t, &Reply{TID: req.TID, Method: MethodRequestChange, Return: int32(1)})
+	commit := p.nextRequest(t)
+	p.reply(t, &Reply{TID: commit.TID, Method: MethodCommitChange})
+	waitHandshake(t, done)
+	p.setCurrentContext()
+	return c, p
 }

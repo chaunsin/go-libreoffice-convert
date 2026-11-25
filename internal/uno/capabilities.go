@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
@@ -56,10 +57,19 @@ func NewCapabilities(runtime RuntimeInfo, filters []Filter) *Capabilities {
 }
 
 // Runtime returns the Runtime identity captured with this snapshot.
-func (c *Capabilities) Runtime() RuntimeInfo { return c.runtime }
+func (c *Capabilities) Runtime() RuntimeInfo {
+	if c == nil {
+		return RuntimeInfo{}
+	}
+	return c.runtime
+}
 
 // Filters returns a deep copy of the snapshot's Filter records.
 func (c *Capabilities) Filters() []Filter {
+	if c == nil {
+		return nil
+	}
+
 	filters := make([]Filter, 0, len(c.filters))
 	for i := range c.filters {
 		filters = append(filters, cloneFilter(&c.filters[i]))
@@ -73,6 +83,10 @@ func (c *Capabilities) Filters() []Filter {
 //
 //nolint:nonamedreturns // named err is required by the deferred protocol marker.
 func (s *Session) DiscoverCapabilities(ctx context.Context) (caps *Capabilities, err error) {
+	if s == nil {
+		return nil, errors.New("uno: nil session")
+	}
+
 	// A discovery is a new capability epoch: the connected LO's filter table
 	// (and therefore its document classes) may have changed, so any previously
 	// cached class-to-services mapping is no longer authoritative. Reset even
@@ -243,8 +257,6 @@ func readTypeExtensions(ctx context.Context, detection *Object, typeName string)
 		return nil, fmt.Errorf("uno: TypeDetection entry %q Extensions: %w", typeName, err)
 	}
 
-	normalized := make([]string, 0, len(extensions))
-
 	seen := make(map[string]struct{}, len(extensions))
 	for _, extension := range extensions {
 		extension = NormalizeFormat(extension)
@@ -252,16 +264,9 @@ func readTypeExtensions(ctx context.Context, detection *Object, typeName string)
 			continue
 		}
 
-		if _, exists := seen[extension]; exists {
-			continue
-		}
-
 		seen[extension] = struct{}{}
-		normalized = append(normalized, extension)
 	}
-
-	slices.Sort(normalized)
-	return normalized, nil
+	return slices.Sorted(maps.Keys(seen)), nil
 }
 
 func decodePropertyValues(value any) (map[string]any, error) {

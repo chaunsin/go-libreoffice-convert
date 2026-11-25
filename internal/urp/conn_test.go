@@ -106,8 +106,12 @@ func (p *fakePeer) reply(t *testing.T, r *Reply) {
 		t.Fatalf("peer writeReply: %v", err)
 	}
 
-	msg := frame(p.w.enc.buf)
+	msg, err := frame(p.w.enc.buf)
 	p.mu.Unlock()
+
+	if err != nil {
+		t.Fatalf("peer frame: %v", err)
+	}
 
 	if _, err := p.nc.Write(msg.data); err != nil {
 		t.Fatalf("peer write: %v", err)
@@ -126,8 +130,12 @@ func (p *fakePeer) request(t *testing.T, r *Request) {
 		t.Fatalf("peer writeRequest: %v", err)
 	}
 
-	msg := frame(p.w.enc.buf)
+	msg, err := frame(p.w.enc.buf)
 	p.mu.Unlock()
+
+	if err != nil {
+		t.Fatalf("peer frame: %v", err)
+	}
 
 	if _, err := p.nc.Write(msg.data); err != nil {
 		t.Fatalf("peer write: %v", err)
@@ -566,13 +574,23 @@ func TestCloseDrainsQueuedFrames(t *testing.T) {
 	client, server := net.Pipe()
 	defer func() { _ = server.Close() }()
 
+	f1, err := frame([]byte("queued-a"))
+	if err != nil {
+		t.Fatalf("frame a: %v", err)
+	}
+
+	f2, err := frame([]byte("queued-b"))
+	if err != nil {
+		t.Fatalf("frame b: %v", err)
+	}
+
 	c := &Conn{
 		nc:       client,
 		pending:  map[string]*Request{},
 		waiters:  map[string]chan *incomingReply{},
 		expired:  map[string]time.Time{},
 		exported: map[string]ExportedObject{},
-		queue:    []*frameBuf{frame([]byte("queued-a")), frame([]byte("queued-b"))},
+		queue:    []*frameBuf{f1, f2},
 	}
 	c.outCond = sync.NewCond(&c.mu)
 
@@ -1042,6 +1060,85 @@ func TestDialLocalAcceptor(t *testing.T) {
 	if !got.c.CurrentContextMode() {
 		t.Fatal("CurrentContext mode off after the Dial handshake")
 	}
+}
+
+func TestCanceledContextRejectedBeforeEnqueue(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	c1, _ := pipePair(t)
+	if err := c1.Handshake(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Handshake(canceled) = %v, want context.Canceled", err)
+	}
+
+	c1.mu.Lock()
+	started := c1.hs.started
+	qLen := len(c1.queue)
+	c1.mu.Unlock()
+
+	if started || qLen != 0 {
+		t.Fatalf("Handshake(canceled) mutated state: started=%v queue=%d", started, qLen)
+	}
+
+	c2, _ := negotiatedPair(t)
+	if _, _, err := c2.Call(canceled, "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Call(canceled) = %v, want context.Canceled", err)
+	}
+
+	c2.mu.Lock()
+	pendingLen := len(c2.pending)
+	expiredLen := len(c2.expired)
+	c2.mu.Unlock()
+
+	if pendingLen != 0 || expiredLen != 0 {
+		t.Fatalf("Call(canceled) leaked pending=%d expired=%d", pendingLen, expiredLen)
+	}
+}
+
+func TestSendReplyWithRetryFailsFastOnClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		defer func() { _ = server.Close() }()
+
+		c := &Conn{
+			nc:       client,
+			w:        newWriter(),
+			pending:  map[string]*Request{},
+			waiters:  map[string]chan *incomingReply{},
+			expired:  map[string]time.Time{},
+			exported: map[string]ExportedObject{},
+			done:     make(chan struct{}),
+			queue:    make([]*frameBuf, maxQueueLen),
+		}
+		c.outCond = sync.NewCond(&c.mu)
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- c.sendReplyWithRetry(&Reply{
+				TID:    "tid-retry",
+				Method: MethodRequestChange,
+				Return: int32(1),
+			})
+		}()
+
+		// Wait until attempt 0 hits ErrQueueFull and attempt 1 blocks on the retry timer.
+		synctest.Wait()
+
+		// Simulate connection shutdown: Close + close(done) wakes the select immediately
+		// without waiting out replyRetryLimit * replyRetryInterval.
+		_ = c.Close()
+		close(c.done)
+		synctest.Wait()
+
+		select {
+		case err := <-errCh:
+			if !errors.Is(err, ErrClosed) {
+				t.Fatalf("sendReplyWithRetry = %v, want ErrClosed", err)
+			}
+		default:
+			t.Fatal("sendReplyWithRetry did not unblock immediately when connection closed")
+		}
+	})
 }
 
 func checkLoopbackAccess(t *testing.T) {

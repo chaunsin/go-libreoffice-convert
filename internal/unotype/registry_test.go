@@ -229,3 +229,14 @@ func TestRegisterMethodAndLookupMethod(t *testing.T) {
 		t.Fatal("nil registry resolved a type")
 	}
 }
+
+func TestTypeNilGuards(t *testing.T) {
+	var nilType *Type
+	if got := nilType.MemberTypes(); got != nil {
+		t.Fatalf("(*Type)(nil).MemberTypes() = %v, want nil", got)
+	}
+
+	if got := SequenceOf(nil); got != nil {
+		t.Fatalf("SequenceOf(nil) = %v, want nil", got)
+	}
+}

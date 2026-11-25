@@ -31,13 +31,6 @@ const (
 	flagSynchronous uint8 = 0x40
 )
 
-// Protocol property negotiation constants (bridge.cxx:179-187, 947-953).
-const (
-	ProtocolPropertiesOID  = "UrpProtocolProperties"
-	ProtocolPropertiesTID  = ".UrpProtocolPropertiesTid"
-	CurrentContextProperty = "CurrentContext"
-)
-
 // Request is an outgoing UNO method call.
 type Request struct {
 	TID    string
@@ -55,27 +48,3 @@ type Reply struct {
 	Return    any
 	OutArgs   []any
 }
-
-// Method tables for the interfaces the protocol layer itself uses. Function IDs
-// follow the typelib member ordering rule (see unotype.Method). The XInterface
-// methods queryInterface/release live in unotype.
-var (
-	MethodGetProperties = &unotype.Method{
-		Name:       "getProperties",
-		FunctionID: 3,
-		Return:     TypeProtocolPropertySeq,
-	}
-	MethodRequestChange = &unotype.Method{
-		Name:       "requestChange",
-		FunctionID: FuncRequestChange,
-		In:         []*unotype.Type{unotype.TypeLong},
-		Return:     unotype.TypeLong,
-	}
-	MethodCommitChange = &unotype.Method{
-		Name:       "commitChange",
-		FunctionID: FuncCommitChange,
-		In:         []*unotype.Type{TypeProtocolPropertySeq},
-		Return:     unotype.TypeVoid,
-		Exceptions: []*unotype.Type{TypeInvalidProtocolChange},
-	}
-)

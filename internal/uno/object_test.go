@@ -185,6 +185,49 @@ func TestObjectReleaseNil(t *testing.T) {
 	}
 }
 
+func TestObjectNilReceiverGuards(t *testing.T) {
+	var o *Object
+	if o.OID() != "" {
+		t.Fatalf("(*Object)(nil).OID() = %q, want empty", o.OID())
+	}
+
+	if o.Interface() != nil {
+		t.Fatalf("(*Object)(nil).Interface() = %v, want nil", o.Interface())
+	}
+
+	if _, _, err := o.Call(context.Background(), GetServiceManager); err == nil {
+		t.Fatal("(*Object)(nil).Call succeeded, want error")
+	}
+
+	if _, err := o.QueryInterface(context.Background(), XInterface); err == nil {
+		t.Fatal("(*Object)(nil).QueryInterface succeeded, want error")
+	}
+
+	if _, err := o.SupportedServiceNames(context.Background()); err == nil {
+		t.Fatal("(*Object)(nil).SupportedServiceNames succeeded, want error")
+	}
+
+	// Non-nil object with nil session/conn must also not panic.
+	detached := &Object{oid: "detached"}
+	if err := detached.Release(); err != nil {
+		t.Fatalf("detached.Release() = %v, want nil", err)
+	}
+
+	if _, _, err := detached.Call(context.Background(), GetServiceManager); err == nil {
+		t.Fatal("detached.Call succeeded, want error")
+	}
+
+	// Nil interface in QueryInterface must be rejected without panicking.
+	f := newFakeTransport()
+
+	s := testSession(t, f)
+	defer func() { _ = s.Close() }()
+
+	if _, err := s.Context().QueryInterface(context.Background(), nil); err == nil {
+		t.Fatal("QueryInterface(nil) succeeded, want error")
+	}
+}
+
 // serviceHandle answers XServiceInfo queries on top of the bootstrap sequence;
 // callers count the getSupportedServiceNames roundtrips in reply so tests can
 // assert how many authoritative queries a scenario issued.

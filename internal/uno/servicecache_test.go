@@ -440,6 +440,91 @@ func TestServiceCacheConcurrent(t *testing.T) {
 	}
 }
 
+func TestServiceNamesNilGuards(t *testing.T) {
+	var nilSess *Session
+	if _, _, err := nilSess.ServiceNames(context.Background(), nil, "writer"); err == nil {
+		t.Fatal("(*Session)(nil).ServiceNames succeeded, want error")
+	}
+
+	nilSess.InvalidateServiceCache("writer")
+	nilSess.resetServiceCache()
+
+	if hits, misses := nilSess.ServiceCacheStats(); hits != 0 || misses != 0 {
+		t.Fatalf("nil stats = (%d, %d), want (0, 0)", hits, misses)
+	}
+
+	s, _ := newCacheSession(t, serviceReply)
+	defer func() { _ = s.Close() }()
+
+	if _, _, err := s.ServiceNames(context.Background(), nil, "writer"); err == nil {
+		t.Fatal("ServiceNames(nil doc) succeeded, want error")
+	}
+}
+
+func TestServiceNamesResetEpochPreventsABAStaleWrite(t *testing.T) {
+	inCall := make(chan struct{})
+	proceed := make(chan struct{})
+
+	f := newFakeTransport()
+
+	var queries atomic.Int32
+
+	f.handle = func(c fakeCall) (any, []any, error) {
+		if c.method == GetSupportedServiceNames {
+			if queries.Add(1) == 1 {
+				close(inCall)
+				<-proceed
+				return []any{"stale.Service"}, nil, nil
+			}
+			return []any{"fresh.Service"}, nil, nil
+		}
+		return bootstrapHandle(c)
+	}
+
+	s := testSession(t, f)
+	defer func() { _ = s.Close() }()
+
+	type res struct {
+		names []string
+		err   error
+	}
+
+	ch := make(chan res, 1)
+
+	go func() {
+		names, _, err := s.ServiceNames(context.Background(), freshServiceDoc(s), "writer")
+		ch <- res{names, err}
+	}()
+
+	<-inCall
+	s.resetServiceCache()
+	close(proceed)
+
+	first := <-ch
+	if first.err != nil {
+		t.Fatalf("first ServiceNames: %v", first.err)
+	}
+
+	if !slices.Equal(first.names, []string{"stale.Service"}) {
+		t.Fatalf("first names = %v, want [stale.Service]", first.names)
+	}
+
+	// Because epoch incremented during the in-flight query, stale.Service must
+	// not have been written back; the next query must miss and observe fresh.Service.
+	second, fromCache, err := s.ServiceNames(context.Background(), freshServiceDoc(s), "writer")
+	if err != nil {
+		t.Fatalf("second ServiceNames: %v", err)
+	}
+
+	if fromCache {
+		t.Fatal("stale answer from previous epoch polluted cache after reset")
+	}
+
+	if !slices.Equal(second, []string{"fresh.Service"}) {
+		t.Fatalf("second names = %v, want [fresh.Service]", second)
+	}
+}
+
 // BenchmarkServiceNamesCache quantifies the C7 connection-scoped service-name
 // cache with a scripted peer, so the result is reproducible without a live
 // LibreOffice. One authoritative lookup is two UNO calls:

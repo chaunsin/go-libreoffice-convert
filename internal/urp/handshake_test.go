@@ -4,8 +4,10 @@
 package urp
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
@@ -388,5 +390,188 @@ func TestHandshakeStartAlreadyStarted(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "already started") {
 		t.Fatalf("second start got %v, want already started error", err)
+	}
+}
+
+func TestHandshakePeerPreemptsBeforeHandshakeCall(t *testing.T) {
+	t.Run("peer initiates before Handshake called and wins or loses cleanly", func(t *testing.T) {
+		c, p := pipePair(t)
+
+		// Peer preemptively sends requestChange before client calls Handshake.
+		const peerRand int32 = 1 << 30
+		p.request(t, &Request{
+			TID: ProtocolPropertiesTID, OID: ProtocolPropertiesOID, Iface: TypeXProtocolProps,
+			Method: MethodRequestChange, Args: []any{peerRand},
+		})
+
+		// readLoop handles peer's requestChange in modeInit by sending our
+		// requestChange first, then replying to the peer's requestChange.
+		ourReq := p.nextRequest(t)
+		if ourReq.FunctionID != FuncRequestChange {
+			t.Fatalf("first message = %+v, want requestChange", ourReq)
+		}
+
+		ourRand, ok := ourReq.Args[0].(int32)
+		if !ok {
+			t.Fatalf("requestChange arg = %T, want int32", ourReq.Args[0])
+		}
+
+		replyToPeer := p.next(t)
+
+		r, ok := replyToPeer.(*incomingReply)
+		if !ok {
+			t.Fatalf("second message = %T, want *incomingReply", replyToPeer)
+		}
+
+		// Now start client Handshake while negotiation is already in flight.
+		done := handshakeAsync(c)
+
+		switch r.Return {
+		case int32(1):
+			// Peer won: peer sends 0 for our requestChange and commits.
+			p.reply(t, &Reply{TID: ourReq.TID, Method: MethodRequestChange, Return: int32(0)})
+			p.request(t, &Request{
+				TID: ProtocolPropertiesTID, OID: ProtocolPropertiesOID, Iface: TypeXProtocolProps,
+				Method: MethodCommitChange,
+				Args: []any{[]any{&unotype.Struct{
+					Type:   TypeProtocolProperty,
+					Values: []any{CurrentContextProperty, unotype.Any{Type: unotype.TypeVoid}},
+				}}},
+			})
+
+			commitReply := p.next(t)
+			if cr, ok := commitReply.(*incomingReply); !ok || cr.Exception {
+				t.Fatalf("commit reply = %#v, want success", commitReply)
+			}
+
+			p.setCurrentContext()
+		case int32(0):
+			// Client won: peer sends 1 for our requestChange, client commits.
+			p.reply(t, &Reply{TID: ourReq.TID, Method: MethodRequestChange, Return: int32(1)})
+			commit := p.nextRequest(t)
+			p.reply(t, &Reply{TID: commit.TID, Method: MethodCommitChange})
+		case int32(-1):
+			// Tie (unlikely with random int32): peer sends -1, client retries.
+			if ourRand != peerRand {
+				t.Fatalf("got -1 tie with unequal randoms %d != %d", ourRand, peerRand)
+			}
+
+			p.reply(t, &Reply{TID: ourReq.TID, Method: MethodRequestChange, Return: int32(-1)})
+			retry := p.nextRequest(t)
+			p.reply(t, &Reply{TID: retry.TID, Method: MethodRequestChange, Return: int32(1)})
+			commit := p.nextRequest(t)
+			p.reply(t, &Reply{TID: commit.TID, Method: MethodCommitChange})
+		default:
+			t.Fatalf("unexpected requestChange reply %v", r.Return)
+		}
+
+		waitHandshake(t, done)
+
+		if !c.CurrentContextMode() {
+			t.Fatal("CurrentContextMode = false after preemptive handshake")
+		}
+	})
+
+	t.Run("peer completes handshake before Handshake is called", func(t *testing.T) {
+		c, p := pipePair(t)
+
+		// Force client to lose or handle tie cleanly by using max int32.
+		const maxInt32 = int32(^uint32(0) >> 1)
+		p.request(t, &Request{
+			TID: ProtocolPropertiesTID, OID: ProtocolPropertiesOID, Iface: TypeXProtocolProps,
+			Method: MethodRequestChange, Args: []any{maxInt32},
+		})
+
+		ourReq := p.nextRequest(t)
+		msg := p.next(t)
+
+		replyToPeer, ok := msg.(*incomingReply)
+		if !ok {
+			t.Fatalf("second message = %T, want *incomingReply", msg)
+		}
+
+		if replyToPeer.Return == int32(-1) {
+			p.reply(t, &Reply{TID: ourReq.TID, Method: MethodRequestChange, Return: int32(-1)})
+			retry := p.nextRequest(t)
+			p.reply(t, &Reply{TID: retry.TID, Method: MethodRequestChange, Return: int32(1)})
+			commit := p.nextRequest(t)
+			p.reply(t, &Reply{TID: commit.TID, Method: MethodCommitChange})
+		} else {
+			p.reply(t, &Reply{TID: ourReq.TID, Method: MethodRequestChange, Return: int32(0)})
+			p.request(t, &Request{
+				TID: ProtocolPropertiesTID, OID: ProtocolPropertiesOID, Iface: TypeXProtocolProps,
+				Method: MethodCommitChange,
+				Args: []any{[]any{&unotype.Struct{
+					Type:   TypeProtocolProperty,
+					Values: []any{CurrentContextProperty, unotype.Any{Type: unotype.TypeVoid}},
+				}}},
+			})
+			_ = p.next(t)
+			p.setCurrentContext()
+		}
+
+		// Wait until readLoop marks handshake finished, then call Handshake.
+		deadline := time.Now().Add(testWaitTimeout)
+		for time.Now().Before(deadline) {
+			c.mu.Lock()
+			done := c.hs.finished
+			c.mu.Unlock()
+
+			if done {
+				break
+			}
+
+			time.Sleep(time.Millisecond)
+		}
+
+		if err := c.Handshake(context.Background()); err != nil {
+			t.Fatalf("Handshake after peer completed negotiation: %v", err)
+		}
+
+		// Calling Handshake a second time must still be rejected.
+		if err := c.Handshake(context.Background()); err == nil {
+			t.Fatal("second Handshake accepted, want error")
+		}
+	})
+}
+
+func TestHandshakeRequestMissingArgs(t *testing.T) {
+	c, _ := pipePair(t)
+	h := &handshake{mode: modeRequested}
+
+	c.mu.Lock()
+	err := h.requestChangeRequest(c, &incomingRequest{TID: ProtocolPropertiesTID})
+	c.mu.Unlock()
+
+	if err == nil || !strings.Contains(err.Error(), "missing argument") {
+		t.Fatalf("requestChangeRequest missing args got %v", err)
+	}
+
+	h.mode = modeWait
+
+	c.mu.Lock()
+	err = h.commitChangeRequest(c, &incomingRequest{TID: ProtocolPropertiesTID})
+	c.mu.Unlock()
+
+	if err == nil || !strings.Contains(err.Error(), "missing argument") {
+		t.Fatalf("commitChangeRequest missing args got %v", err)
+	}
+}
+
+func TestSendProtPropDoesNotRecordPendingOnError(t *testing.T) {
+	c, _ := pipePair(t)
+	_ = c.Close()
+
+	c.mu.Lock()
+	err := c.sendProtProp(MethodRequestChange, []any{int32(1)})
+	_, hasPending := c.pending[ProtocolPropertiesTID]
+	c.mu.Unlock()
+
+	if err == nil {
+		t.Fatal("sendProtProp on closed conn succeeded, want error")
+	}
+
+	if hasPending {
+		t.Fatal("sendProtProp recorded pending entry despite sendRequest failure")
 	}
 }

@@ -6,6 +6,7 @@ package uno
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -39,6 +40,10 @@ func NormalizeFormat(format string) string {
 // ResolveFilter selects an export filter for the services reported by an
 // already-loaded document. It never performs I/O or guesses from a Filter name.
 func (c *Capabilities) ResolveFilter(documentServices []string, format, filterName string, autoDetect bool) (Filter, error) {
+	if c == nil {
+		return Filter{}, errors.New("uno: nil capabilities")
+	}
+
 	if filterName != "" {
 		if strings.TrimSpace(filterName) != filterName {
 			return Filter{}, fmt.Errorf("%w: FilterName has surrounding whitespace", ErrInvalidRequest)
@@ -130,7 +135,6 @@ func (c *Capabilities) resolveExplicitFilter(documentServices []string, name str
 
 func (c *Capabilities) availableFormats(services map[string]struct{}) []string {
 	seen := make(map[string]struct{})
-	formats := make([]string, 0)
 
 	for i := range c.filters {
 		filter := &c.filters[i]
@@ -138,27 +142,17 @@ func (c *Capabilities) availableFormats(services map[string]struct{}) []string {
 			continue
 		}
 
-		candidates := make([]string, 0, len(filter.Extensions)+1)
-		candidates = append(candidates, filter.Extensions...)
-		candidates = append(candidates, filter.Type)
-
-		for _, candidate := range candidates {
-			format := NormalizeFormat(candidate)
-			if format == "" {
-				continue
+		for _, candidate := range filter.Extensions {
+			if format := NormalizeFormat(candidate); format != "" {
+				seen[format] = struct{}{}
 			}
+		}
 
-			if _, exists := seen[format]; exists {
-				continue
-			}
-
+		if format := NormalizeFormat(filter.Type); format != "" {
 			seen[format] = struct{}{}
-			formats = append(formats, format)
 		}
 	}
-
-	slices.Sort(formats)
-	return formats
+	return slices.Sorted(maps.Keys(seen))
 }
 
 func matchesDocumentService(f *Filter, services map[string]struct{}) bool {

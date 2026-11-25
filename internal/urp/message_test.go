@@ -153,7 +153,10 @@ func TestReplyHeader(t *testing.T) {
 func TestFrameHeader(t *testing.T) {
 	body := []byte{1, 2, 3}
 
-	out := frame(body)
+	out, err := frame(body)
+	if err != nil {
+		t.Fatalf("frame: %v", err)
+	}
 	defer releaseFrame(out)
 
 	if len(out.data) != 11 {

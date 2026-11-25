@@ -18,7 +18,8 @@ import (
 type protPropMode uint8
 
 const (
-	modeRequested protPropMode = iota
+	modeInit protPropMode = iota
+	modeRequested
 	modeReply0
 	modeReply1
 	modeReplyMinus1
@@ -41,13 +42,21 @@ type handshake struct {
 	mode     protPropMode
 	random   int32
 	kind     protPropKind
+	started  bool
 	finished bool
 	done     chan struct{}
 }
 
 func (h *handshake) start(c *Conn) error {
-	if h.done != nil {
+	if h.started {
 		return errors.New("urp: handshake already started")
+	}
+
+	h.started = true
+	if h.mode != modeInit {
+		// Peer initiated negotiation before Handshake was called; readLoop
+		// already initialized h.done and sent our requestChange.
+		return nil
 	}
 
 	h.done = make(chan struct{})
@@ -83,8 +92,12 @@ func (c *Conn) sendProtProp(m *unotype.Method, args []any) error {
 		Method: m,
 		Args:   args,
 	}
+	if err := c.sendRequest(req); err != nil {
+		return err
+	}
+
 	c.pending[ProtocolPropertiesTID] = req
-	return c.sendRequest(req)
+	return nil
 }
 
 func (h *handshake) handleReply(c *Conn, r *incomingReply) error {
@@ -180,9 +193,23 @@ func (h *handshake) handleRequest(c *Conn, req *incomingRequest) error {
 }
 
 func (h *handshake) requestChangeRequest(c *Conn, req *incomingRequest) error {
+	if len(req.Args) < 1 {
+		return errors.New("urp: requestChange request missing argument")
+	}
+
 	n, ok := req.Args[0].(int32)
 	if !ok {
 		return fmt.Errorf("urp: requestChange request carries %T, want long", req.Args[0])
+	}
+
+	if h.mode == modeInit {
+		if h.done == nil {
+			h.done = make(chan struct{})
+		}
+
+		if err := h.sendRequestChange(c); err != nil {
+			return err
+		}
 	}
 
 	var ret int32
@@ -206,6 +233,10 @@ func (h *handshake) requestChangeRequest(c *Conn, req *incomingRequest) error {
 }
 
 func (h *handshake) commitChangeRequest(c *Conn, req *incomingRequest) error {
+	if len(req.Args) < 1 {
+		return errors.New("urp: commitChange request missing argument")
+	}
+
 	currentContext, invalid := acceptedProperties(req.Args[0])
 
 	switch h.mode {
@@ -239,7 +270,9 @@ func (h *handshake) finish(c *Conn, currentContext bool) {
 	h.finished = true
 	c.w.currentContextOn = currentContext
 
-	close(h.done)
+	if h.done != nil {
+		close(h.done)
+	}
 }
 
 // acceptedProperties mirrors bridge.cxx:760-784: only CurrentContext is known,

@@ -23,6 +23,12 @@ const DesktopService = "com.sun.star.frame.Desktop"
 // resolves (the object part of the UNO URL).
 const ComponentContextName = "StarOffice.ComponentContext"
 
+// ErrLoadAborted reports that loadComponentFromURL answered with a null
+// reference: the office aborted the load without raising an exception. On a
+// headless runtime without an InteractionHandler this is how the password
+// prompt of an encrypted document surfaces (verified against 26.8.3.1).
+var ErrLoadAborted = errors.New("uno: loadComponentFromURL returned no document (load aborted)")
+
 // Transport is the URP connection surface a session needs. *urp.Conn satisfies
 // it; tests substitute a scripted peer.
 type Transport interface {
@@ -232,7 +238,7 @@ func (s *Session) ComponentCount(ctx context.Context, desktop *Object) (int, err
 
 	ref, ok := ret.(unotype.Interface)
 	if !ok || ref.OID == "" {
-		return 0, fmt.Errorf("uno: getComponents returned %T, want an interface", ret)
+		return 0, urp.MarkProtocol(fmt.Errorf("uno: getComponents returned %T, want an interface", ret))
 	}
 
 	sess := s
@@ -251,7 +257,7 @@ func (s *Session) ComponentCount(ctx context.Context, desktop *Object) (int, err
 
 	eref, ok := eret.(unotype.Interface)
 	if !ok || eref.OID == "" {
-		return 0, fmt.Errorf("uno: createEnumeration returned %T, want an interface", eret)
+		return 0, urp.MarkProtocol(fmt.Errorf("uno: createEnumeration returned %T, want an interface", eret))
 	}
 
 	enum := sess.track(&Object{session: sess, oid: eref.OID, iface: XEnumeration})
@@ -268,15 +274,29 @@ func (s *Session) ComponentCount(ctx context.Context, desktop *Object) (int, err
 
 		has, ok := more.(bool)
 		if !ok {
-			return count, fmt.Errorf("uno: hasMoreElements returned %T, want bool", more)
+			return count, urp.MarkProtocol(fmt.Errorf("uno: hasMoreElements returned %T, want bool", more))
 		}
 
 		if !has {
 			return count, nil
 		}
 
-		if _, _, err := enum.Call(ctx, NextElement); err != nil {
+		elem, _, err := enum.Call(ctx, NextElement)
+		if err != nil {
 			return count, fmt.Errorf("uno: enumeration nextElement: %w", err)
+		}
+
+		if a, ok := elem.(unotype.Any); ok {
+			elem = a.Value
+		}
+
+		if comp, ok := elem.(unotype.Interface); ok && comp.OID != "" {
+			iface := comp.Type
+			if iface == nil {
+				iface = XInterface
+			}
+
+			_ = sess.conn.Release(comp.OID, iface)
 		}
 
 		count++
@@ -301,12 +321,6 @@ func (s *Session) Close() error {
 	}
 	return s.conn.Close()
 }
-
-// ErrLoadAborted reports that loadComponentFromURL answered with a null
-// reference: the office aborted the load without raising an exception. On a
-// headless runtime without an InteractionHandler this is how the password
-// prompt of an encrypted document surfaces (verified against 26.8.3.1).
-var ErrLoadAborted = errors.New("uno: loadComponentFromURL returned no document (load aborted)")
 
 // LoadComponent loads the document at a file:// URL through the desktop's
 // XComponentLoader and returns it as an XComponent reference. props carries
@@ -372,7 +386,7 @@ func (s *Session) resolveInitial(ctx context.Context, name string) (*Object, err
 
 	ref, err := interfaceResult(ret, XInterface)
 	if err != nil {
-		return nil, fmt.Errorf("uno: resolve initial object %q: %w", name, err)
+		return nil, urp.MarkProtocol(fmt.Errorf("uno: resolve initial object %q: %w", name, err))
 	}
 	return s.track(&Object{session: s, oid: ref.OID, iface: XInterface}), nil
 }

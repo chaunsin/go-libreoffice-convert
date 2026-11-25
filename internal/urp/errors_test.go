@@ -32,3 +32,20 @@ func TestMarkProtocol(t *testing.T) {
 		t.Fatalf("MarkProtocol double-wrapped: %v", again)
 	}
 }
+
+func TestRemoteErrorNilGuards(t *testing.T) {
+	var nilErr *RemoteError
+	if got := nilErr.Error(); got != "urp: remote <nil>" {
+		t.Fatalf("(*RemoteError)(nil).Error() = %q, want %q", got, "urp: remote <nil>")
+	}
+
+	noType := &RemoteError{Message: "missing type"}
+	if got := noType.Error(); got != "urp: remote unknown: missing type" {
+		t.Fatalf("(&RemoteError{Message: ...}).Error() = %q", got)
+	}
+
+	noTypeNoMsg := &RemoteError{}
+	if got := noTypeNoMsg.Error(); got != "urp: remote unknown" {
+		t.Fatalf("(&RemoteError{}).Error() = %q", got)
+	}
+}
