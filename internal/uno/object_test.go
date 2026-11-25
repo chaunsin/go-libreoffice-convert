@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 	"github.com/chaunsin/go-libreoffice-convert/internal/urp"
 )
 
@@ -226,6 +227,84 @@ func TestObjectNilReceiverGuards(t *testing.T) {
 	if _, err := s.Context().QueryInterface(context.Background(), nil); err == nil {
 		t.Fatal("QueryInterface(nil) succeeded, want error")
 	}
+}
+
+func TestObjectCallErrorClassification(t *testing.T) {
+	t.Run("remote error preserved without protocol wrap", func(t *testing.T) {
+		remote := &urp.RemoteError{
+			Type:    &unotype.Type{Class: unotype.ClassException, Name: "com.sun.star.lang.IllegalArgumentException"},
+			Message: "test remote error",
+		}
+
+		f := newFakeTransport()
+		f.handle = func(c fakeCall) (any, []any, error) {
+			if c.method == GetServiceManager {
+				return nil, nil, remote
+			}
+			return bootstrapHandle(c)
+		}
+
+		s := testSession(t, f)
+		defer func() { _ = s.Close() }()
+
+		_, _, err := s.Context().Call(context.Background(), GetServiceManager)
+		if err == nil {
+			t.Fatal("Call succeeded, want error")
+		}
+
+		if errors.Is(err, urp.ErrProtocol) {
+			t.Fatalf("RemoteError must NOT be marked with ErrProtocol, got %v", err)
+		}
+
+		var gotRemote *urp.RemoteError
+		if !errors.As(err, &gotRemote) || gotRemote.Message != "test remote error" {
+			t.Fatalf("expected *urp.RemoteError, got %v", err)
+		}
+	})
+
+	t.Run("context canceled preserved without protocol wrap", func(t *testing.T) {
+		f := newFakeTransport()
+		f.handle = func(c fakeCall) (any, []any, error) {
+			if c.method == GetServiceManager {
+				return nil, nil, context.Canceled
+			}
+			return bootstrapHandle(c)
+		}
+
+		s := testSession(t, f)
+		defer func() { _ = s.Close() }()
+
+		_, _, err := s.Context().Call(context.Background(), GetServiceManager)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+
+		if errors.Is(err, urp.ErrProtocol) {
+			t.Fatalf("context.Canceled must NOT be marked with ErrProtocol, got %v", err)
+		}
+	})
+
+	t.Run("generic transport error is marked with protocol", func(t *testing.T) {
+		f := newFakeTransport()
+		f.handle = func(c fakeCall) (any, []any, error) {
+			if c.method == GetServiceManager {
+				return nil, nil, errors.New("raw wire error")
+			}
+			return bootstrapHandle(c)
+		}
+
+		s := testSession(t, f)
+		defer func() { _ = s.Close() }()
+
+		_, _, err := s.Context().Call(context.Background(), GetServiceManager)
+		if err == nil {
+			t.Fatal("Call succeeded, want error")
+		}
+
+		if !errors.Is(err, urp.ErrProtocol) {
+			t.Fatalf("generic error must be marked with ErrProtocol, got %v", err)
+		}
+	})
 }
 
 // serviceHandle answers XServiceInfo queries on top of the bootstrap sequence;

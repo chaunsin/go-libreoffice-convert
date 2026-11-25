@@ -15,6 +15,7 @@ import "github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 // offapi/com/sun/star/task/*.idl), not guessed (PRD H8 / R3).
 var (
 	XInteractionHandler      = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.task.XInteractionHandler"}
+	XInteractionHandler2     = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.task.XInteractionHandler2"}
 	XInteractionRequest      = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.task.XInteractionRequest"}
 	XInteractionContinuation = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.task.XInteractionContinuation"}
 
@@ -37,6 +38,17 @@ var (
 		FunctionID: 3,
 		In:         []*unotype.Type{XInteractionRequest},
 		Return:     unotype.TypeVoid,
+	}
+
+	// HandleInteractionRequest is XInteractionHandler2.handleInteractionRequest(XInteractionRequest):
+	// boolean return, FunctionID 4. XInteractionHandler contributes handle=3, so the
+	// first own member of XInteractionHandler2 starts at 4
+	// (udkapi/com/sun/star/task/XInteractionHandler2.idl).
+	HandleInteractionRequest = &unotype.Method{
+		Name:       "handleInteractionRequest",
+		FunctionID: 4,
+		In:         []*unotype.Type{XInteractionRequest},
+		Return:     unotype.TypeBoolean,
 	}
 
 	// GetRequest / GetContinuations are the two XInteractionRequest methods.
@@ -171,6 +183,7 @@ var requestExceptionTypes = []*unotype.Type{
 func registerInteractionTypes(reg *unotype.Registry) {
 	for _, t := range []*unotype.Type{
 		XInteractionHandler,
+		XInteractionHandler2,
 		XInteractionRequest,
 		XInteractionContinuation,
 		XInteractionApprove,
@@ -195,6 +208,8 @@ func registerInteractionTypes(reg *unotype.Registry) {
 	}
 
 	reg.RegisterMethod(XInteractionHandler, Handle)
+	reg.RegisterMethod(XInteractionHandler2, Handle)
+	reg.RegisterMethod(XInteractionHandler2, HandleInteractionRequest)
 	reg.RegisterMethod(XInteractionRequest, GetRequest)
 	reg.RegisterMethod(XInteractionRequest, GetContinuations)
 	// All continuation sub-interfaces share select() at FunctionID 3.

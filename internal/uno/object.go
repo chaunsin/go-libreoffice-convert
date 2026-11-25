@@ -52,6 +52,10 @@ func (o *Object) Call(ctx context.Context, m *unotype.Method, args ...any) (any,
 
 	ret, out, err := o.session.conn.Call(ctx, o.oid, o.iface, m, args)
 	if err != nil {
+		var remoteErr *urp.RemoteError
+		if errors.As(err, &remoteErr) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, nil, err
+		}
 		return nil, nil, urp.MarkProtocol(err)
 	}
 	return ret, out, nil

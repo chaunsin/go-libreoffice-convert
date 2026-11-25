@@ -148,6 +148,10 @@ func TestClassifyLoadFailure(t *testing.T) {
 			Class: unotype.ClassException,
 			Name:  "com.sun.star.task.DocumentPasswordRequest",
 		}}
+		typeDetectionAborted = &urp.RemoteError{
+			Type:    &unotype.Type{Class: unotype.ClassException, Name: "com.sun.star.lang.IllegalArgumentException"},
+			Message: `Unsupported URL <file:///test.docx>: "type detection aborted"`,
+		}
 		c = &Converter{}
 	)
 
@@ -171,6 +175,8 @@ func TestClassifyLoadFailure(t *testing.T) {
 		{"evidence wrong password", loadAborted, plainZip, wrongHandler, ErrWrongPassword, false},
 		{"no evidence but encrypted container", loadAborted, encryptedZip, nil, errEncryptedEvidence, false},
 		{"no evidence and plain container", loadAborted, plainZip, nil, nil, true},
+		{"type detection aborted on encrypted container", typeDetectionAborted, encryptedZip, nil, errEncryptedEvidence, false},
+		{"type detection aborted on plain container", typeDetectionAborted, plainZip, nil, nil, true},
 	}
 
 	for _, tc := range cases {

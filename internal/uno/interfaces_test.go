@@ -42,6 +42,8 @@ func TestFunctionIDs(t *testing.T) {
 		{CreateEnumeration, 5},
 		{HasMoreElements, 3},
 		{NextElement, 4},
+		{Handle, 3},
+		{HandleInteractionRequest, 4},
 	}
 	for _, c := range cases {
 		if c.m.FunctionID != c.want {
@@ -79,6 +81,27 @@ func TestInteractionRequestTypesRegistered(t *testing.T) {
 		if _, err := reg.Lookup(typ.Name); err != nil {
 			t.Errorf("dependency %s not registered: %v", typ.Name, err)
 		}
+	}
+}
+
+func TestInteractionHandlerTypesRegistered(t *testing.T) {
+	reg := NewRegistry()
+
+	for _, iface := range []*unotype.Type{XInteractionHandler, XInteractionHandler2} {
+		got, err := reg.Lookup(iface.Name)
+		if err != nil || got != iface {
+			t.Errorf("Lookup(%s) = %v, %v", iface.Name, got, err)
+		}
+	}
+
+	m, ok := reg.LookupMethod(XInteractionHandler2.Name, 4)
+	if !ok || m != HandleInteractionRequest {
+		t.Fatalf("LookupMethod(XInteractionHandler2, 4) = %v, %v, want HandleInteractionRequest", m, ok)
+	}
+
+	m3, ok := reg.LookupMethod(XInteractionHandler2.Name, 3)
+	if !ok || m3 != Handle {
+		t.Fatalf("LookupMethod(XInteractionHandler2, 3) = %v, %v, want Handle", m3, ok)
 	}
 }
 
