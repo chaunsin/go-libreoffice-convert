@@ -87,7 +87,7 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	}
 
 	defer func() {
-		if cleanupErr := staged.cleanup(); cleanupErr != nil {
+		if cleanupErr := staged.cleanup(); cleanupErr != nil && c.log != nil {
 			c.log.WarnContext(context.Background(), "converter: staged input cleanup failed", "error", cleanupErr)
 		}
 	}()
@@ -213,71 +213,16 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	closed := false
 	defer func() {
 		if !closed {
-			if cerr := closeDocument(doc, c.log); cerr != nil {
+			if cerr := closeDocument(doc, c.log); cerr != nil && c.log != nil {
 				c.log.WarnContext(context.Background(), "converter: document close failed during error path", "error", cerr)
 			}
 		}
 	}()
 
-	// 7. Filter resolution (FR-04: load first, resolve second, so Writer/Calc/
-	// Impress PDF targets split correctly). A cache hit reuses the class-scoped
-	// service-name list; a miss uses the authoritative list from the loaded
-	// document and drops any entry whose document family disagrees with the
-	// class hint so a wrong mapping cannot poison later tasks (C7).
-	//
-	// container.Classify reopens srcPath by name, so re-verify the validation
-	// pin first: a swap after LoadComponent must not feed a wrong hint into the
-	// connection-scoped service cache (B2 read-side TOCTOU).
-	if srcRef != nil {
-		if verr := c.verifySource(srcRef); verr != nil {
-			return fail(OpValidate, verr)
-		}
-	}
-
-	hint := string(container.Classify(srcPath))
-
-	// Any custom LoadOptions can change the document type LibreOffice loads
-	// from the same bytes (e.g. LoadOptions.FilterName forces a different
-	// document service family), so the content-class hint no longer describes
-	// the loaded document and a cache hit could return the wrong service
-	// family. This is a rare path: disable the cache for it, taking the
-	// authoritative query and writing no entry.
-	if len(req.LoadOptions) != 0 {
-		hint = ""
-	}
-
-	services, fromCache, err := session.ServiceNames(ctx, doc, hint)
+	// 7. Filter resolution (FR-04: load first, resolve second).
+	filter, op, err := c.resolveFilter(ctx, doc, caps, session, srcPath, srcRef, req, res.Format)
 	if err != nil {
-		return fail(OpFilter, err)
-	}
-
-	if !fromCache {
-		// ServiceNames caches its authoritative answer under hint on a miss.
-		// If the hint and the loaded document disagree on the document family,
-		// discard that entry now; this task still uses the authoritative
-		// services, but later tasks must re-query instead of silently choosing
-		// a filter from the wrong family. Unknown families are not flagged.
-		if hf, sf := hintFamily(hint), serviceFamily(services); hf != "" && sf != "" && hf != sf {
-			session.InvalidateServiceCache(hint)
-		}
-	}
-
-	filter, err := caps.ResolveFilter(services, res.Format, req.FilterName, req.AutoDetectFilter)
-	if err != nil && fromCache {
-		// A stale/misclassified cache entry must not change behavior: invalidate
-		// and redo resolution from the authoritative loaded document once.
-		session.InvalidateServiceCache(hint)
-
-		services, serviceErr := doc.SupportedServiceNames(ctx)
-		if serviceErr != nil {
-			return fail(OpFilter, serviceErr)
-		}
-
-		filter, err = caps.ResolveFilter(services, res.Format, req.FilterName, req.AutoDetectFilter)
-	}
-
-	if err != nil {
-		return fail(OpFilter, err)
+		return fail(op, err)
 	}
 
 	res.FilterName = filter.Name
@@ -295,27 +240,9 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 
 	exportDispatched = true
 
-	// LibreOffice writes the export remotely; the watchdog polls the temp file
-	// and cancels exportCtx when it breaches MaxOutputSize or the staging quota,
-	// so an amplified export aborts before filling the disk.
-	exportCtx, cancelExport := context.WithCancel(ctx)
-	watch := c.watchExport(exportCtx, cancelExport, tmpOut)
-
-	exportStart := time.Now()
-	err = storeToURL(exportCtx, doc, dstURL, sprops)
-	res.ExportDuration = time.Since(exportStart)
-	c.m.exported(res.ExportDuration)
-
-	cancelExport()
-
-	watched := <-watch
-	exportHeld = watched.held
-
-	if watched.err != nil {
-		// The watchdog's breach is the real cause, not the ctx cancellation
-		// storeToURL observed.
-		err = watched.err
-	}
+	exportDuration, held, err := c.exportWithWatchdog(ctx, doc, dstURL, sprops, tmpOut)
+	res.ExportDuration = exportDuration
+	exportHeld = held
 
 	if err != nil {
 		return fail(OpExport, err)
@@ -348,6 +275,109 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	res.Status = StatusSucceeded
 	c.logResult(res)
 	return res
+}
+
+// resolveFilter resolves the export filter for the loaded document (FR-04).
+// A cache hit reuses the class-scoped service-name list; a miss uses the
+// authoritative list from the loaded document and drops any entry whose
+// document family disagrees with the class hint so a wrong mapping cannot
+// poison later tasks (C7).
+func (c *Converter) resolveFilter(
+	ctx context.Context,
+	doc *uno.Object,
+	caps *uno.Capabilities,
+	session *uno.Session,
+	srcPath string,
+	srcRef *sourceRef,
+	req Request,
+	format string,
+) (uno.Filter, string, error) {
+	// container.Classify reopens srcPath by name, so re-verify the validation
+	// pin first: a swap after LoadComponent must not feed a wrong hint into the
+	// connection-scoped service cache (B2 read-side TOCTOU).
+	if srcRef != nil {
+		if verr := c.verifySource(srcRef); verr != nil {
+			return uno.Filter{}, OpValidate, verr
+		}
+	}
+
+	// Any custom LoadOptions can change the document type LibreOffice loads
+	// from the same bytes (e.g. LoadOptions.FilterName forces a different
+	// document service family), so the content-class hint no longer describes
+	// the loaded document and a cache hit could return the wrong service
+	// family. Skip the disk sniff completely on this rare path and query the
+	// loaded document directly without caching.
+	hint := ""
+	if len(req.LoadOptions) == 0 {
+		hint = string(container.Classify(srcPath))
+	}
+
+	services, fromCache, err := session.ServiceNames(ctx, doc, hint)
+	if err != nil {
+		return uno.Filter{}, OpFilter, err
+	}
+
+	if !fromCache {
+		// ServiceNames caches its authoritative answer under hint on a miss.
+		// If the hint and the loaded document disagree on the document family,
+		// discard that entry now; this task still uses the authoritative
+		// services, but later tasks must re-query instead of silently choosing
+		// a filter from the wrong family. Unknown families are not flagged.
+		if hf, sf := hintFamily(hint), serviceFamily(services); hf != "" && sf != "" && hf != sf {
+			session.InvalidateServiceCache(hint)
+		}
+	}
+
+	filter, err := caps.ResolveFilter(services, format, req.FilterName, req.AutoDetectFilter)
+	if err != nil && fromCache {
+		// A stale/misclassified cache entry must not change behavior: invalidate
+		// and redo resolution from the authoritative loaded document once.
+		session.InvalidateServiceCache(hint)
+
+		services, serviceErr := doc.SupportedServiceNames(ctx)
+		if serviceErr != nil {
+			return uno.Filter{}, OpFilter, serviceErr
+		}
+
+		filter, err = caps.ResolveFilter(services, format, req.FilterName, req.AutoDetectFilter)
+	}
+
+	if err != nil {
+		return uno.Filter{}, OpFilter, err
+	}
+	return filter, "", nil
+}
+
+// exportWithWatchdog writes the loaded document to tmpOut while watchExport
+// polls its growth and cancels exportCtx if MaxOutputSize or the staging quota
+// is exceeded.
+func (c *Converter) exportWithWatchdog(
+	ctx context.Context,
+	doc *uno.Object,
+	dstURL string,
+	sprops []any,
+	tmpOut string,
+) (time.Duration, int64, error) {
+	// Cancel only this export call when the watchdog trips, leaving the
+	// caller's ctx intact so we can still distinguish a watchdog breach from
+	// a caller deadline.
+	exportCtx, cancelExport := context.WithCancel(ctx)
+	watch := c.watchExport(exportCtx, cancelExport, tmpOut)
+
+	exportStart := time.Now()
+	err := storeToURL(exportCtx, doc, dstURL, sprops)
+	duration := time.Since(exportStart)
+	c.m.exported(duration)
+
+	cancelExport()
+
+	watched := <-watch
+	if watched.err != nil {
+		// The watchdog's breach is the real cause, not the ctx cancellation
+		// storeToURL observed.
+		err = watched.err
+	}
+	return duration, watched.held, err
 }
 
 // classifyLoadFailure applies the M6c three-state evidence decision (SPEC
@@ -391,7 +421,11 @@ func isExplicitLoadFault(err error) bool {
 		return true
 	}
 
-	if errors.Is(err, workerpkg.ErrClosed) || errors.Is(err, urp.ErrClosed) {
+	if errors.Is(err, workerpkg.ErrClosed) || errors.Is(err, urp.ErrClosed) || errors.Is(err, urp.ErrProtocol) {
+		return true
+	}
+
+	if isRemoteException(err, "com.sun.star.lang.DisposedException") {
 		return true
 	}
 
@@ -573,8 +607,10 @@ func closeDocument(doc *uno.Object, log *slog.Logger) error {
 			return fmt.Errorf("uno: close: %w", err)
 		}
 
-		log.WarnContext(ctx, "converter: close vetoed, retrying",
-			"attempt", attempt+1, "error", err)
+		if log != nil {
+			log.WarnContext(ctx, "converter: close vetoed, retrying",
+				"attempt", attempt+1, "error", err)
+		}
 
 		select {
 		case <-ctx.Done():
@@ -589,8 +625,10 @@ func closeDocument(doc *uno.Object, log *slog.Logger) error {
 func cleanupTemp(paths []string, log *slog.Logger) {
 	for _, path := range paths {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.WarnContext(context.Background(), "converter: temp file cleanup failed",
-				"path", path, "error", err)
+			if log != nil {
+				log.WarnContext(context.Background(), "converter: temp file cleanup failed",
+					"path", path, "error", err)
+			}
 		}
 	}
 }
@@ -599,6 +637,10 @@ func cleanupTemp(paths []string, log *slog.Logger) {
 // batch does not flood Info; failures are Warn so they stand out in log
 // aggregation (D11). Result/Metrics still carry the same success information.
 func (c *Converter) logResult(res Result) {
+	if c.log == nil {
+		return
+	}
+
 	if res.Err == nil {
 		c.log.DebugContext(context.Background(), "converter: converted",
 			"op", "convert",
@@ -612,8 +654,8 @@ func (c *Converter) logResult(res Result) {
 		return
 	}
 
-	var cerr *Error
-	if !errors.As(res.Err, &cerr) {
+	cerr, ok := errors.AsType[*Error](res.Err)
+	if !ok || cerr == nil {
 		cerr = &Error{Op: OpCleanup, Code: CodeInternal, Err: res.Err}
 	}
 

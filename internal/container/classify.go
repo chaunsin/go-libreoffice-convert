@@ -5,7 +5,6 @@ package container
 
 import (
 	"bytes"
-	"io"
 	"os"
 	"strings"
 )
@@ -41,25 +40,7 @@ const (
 // unrecognized inputs yield ClassUnknown so the caller keeps its conservative
 // auto-detect path.
 func Classify(path string) Class {
-	f, err := os.Open(path) //nolint:gosec // path is a validated request source or staged file
-	if err != nil {
-		return ClassUnknown
-	}
-	defer func() { _ = f.Close() }()
-
-	var head [8]byte
-	if _, err := io.ReadFull(f, head[:]); err != nil {
-		return ClassUnknown
-	}
-
-	switch {
-	case head == oleMagic:
-		return cfbClass(f)
-	case head[0] == 'P' && head[1] == 'K' && head[2] == 0x03 && head[3] == 0x04:
-		return zipClass(f)
-	default:
-		return ClassUnknown
-	}
+	return sniffContainer(path, cfbClass, zipClass)
 }
 
 // zipClass reads the two content markers used by ODF and OOXML containers.
@@ -77,11 +58,7 @@ func zipClass(f *os.File) Class {
 		typesSeen bool
 	)
 
-	for i, entry := range r.File {
-		if i >= ZipMaxEntries {
-			break
-		}
-
+	for _, entry := range r.File {
 		switch entry.Name {
 		case "mimetype":
 			if !mimeSeen {

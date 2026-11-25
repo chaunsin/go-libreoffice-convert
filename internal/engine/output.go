@@ -209,8 +209,13 @@ func refuseExistingDest(dest string, overwrite bool) error {
 		return nil
 	}
 
-	if _, err := os.Stat(dest); err == nil {
+	_, err := os.Lstat(dest)
+	if err == nil {
 		return fmt.Errorf("%w: destination %q already exists and overwrite is disabled", ErrInvalidRequest, dest)
+	}
+
+	if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("converter: lstat destination %q: %w", dest, err)
 	}
 
 	return nil
@@ -226,7 +231,7 @@ func refuseExistingDest(dest string, overwrite bool) error {
 // overwrite is false an existing destination is refused instead of replaced.
 func (c *Converter) finalizeOutput(ctx context.Context, tmp, destination string, writer io.Writer, overwrite bool, srcRef *sourceRef) error {
 	if writer != nil {
-		_, err := copyFile(ctx, writer, tmp, c.opts.StreamBufferSize, c.reportIOLeak)
+		_, err := copyFile(ctx, writer, tmp, c.streamBufferSize(), c.reportIOLeak)
 		return err
 	}
 
@@ -337,6 +342,10 @@ func unsupportedSync(err error) bool {
 // cannot hold the task past its deadline (runIO); ctxWriter also stops the
 // copy at the next chunk boundary once ctx is done.
 func copyFile(ctx context.Context, w io.Writer, path string, bufSize int, onLeak ...func()) (int64, error) {
+	if bufSize <= 0 {
+		bufSize = DefaultStreamBufferSize
+	}
+
 	return runIO(ctx, func() (int64, error) {
 		f, err := os.Open(path) //nolint:gosec // path is the converter-owned export temp file.
 		if err != nil {
@@ -349,7 +358,7 @@ func copyFile(ctx context.Context, w io.Writer, path string, bufSize int, onLeak
 			return n, chainedError{sentinel: ErrIO, cause: fmt.Errorf("converter: copy export to writer: %w", err)}
 		}
 		return n, nil
-	}, onLeak...)
+	}, nil, onLeak...)
 }
 
 // ctxWriter rejects writes once ctx is done, so an abandoned copy stops at the

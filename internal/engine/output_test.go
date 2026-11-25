@@ -656,6 +656,50 @@ func TestUnsupportedSync(t *testing.T) {
 	}
 }
 
+func TestRefuseExistingDestDanglingSymlinkAndStatError(t *testing.T) {
+	dir := t.TempDir()
+
+	// Dangling symlink must still be detected by Lstat and refused.
+	dangling := filepath.Join(dir, "dangling.pdf")
+	if err := os.Symlink(filepath.Join(dir, "missing-target.pdf"), dangling); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	if err := refuseExistingDest(dangling, false); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("dangling symlink err = %v, want ErrInvalidRequest", err)
+	}
+
+	// Non-ErrNotExist error (ENOTDIR when parent is a file) must be returned explicitly.
+	parentFile := filepath.Join(dir, "file-parent")
+	if err := os.WriteFile(parentFile, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write parent: %v", err)
+	}
+
+	if err := refuseExistingDest(filepath.Join(parentFile, "out.pdf"), false); err == nil {
+		t.Fatal("refuseExistingDest swallowed non-ErrNotExist Lstat error")
+	}
+}
+
+func TestCopyFileZeroBufSizeFallback(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "export.pdf")
+
+	if err := os.WriteFile(src, []byte("%PDF-1.7\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	var buf bytes.Buffer
+
+	n, err := copyFile(context.Background(), &buf, src, 0)
+	if err != nil {
+		t.Fatalf("copyFile with bufSize=0: %v", err)
+	}
+
+	if n != int64(len("%PDF-1.7\n")) || buf.String() != "%PDF-1.7\n" {
+		t.Fatalf("copied (%d, %q), want (%d, %q)", n, buf.String(), len("%PDF-1.7\n"), "%PDF-1.7\n")
+	}
+}
+
 // watchConv builds a Converter wired only for the export watchdog: a staging
 // quota and an output cap, no pool or LibreOffice.
 func watchConv(dir string, quota, maxOutput int64) *Converter {

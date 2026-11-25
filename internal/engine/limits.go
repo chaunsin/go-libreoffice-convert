@@ -85,7 +85,16 @@ func (c *Converter) resolveWhitelisted(path string) (string, error) {
 	}
 
 	for _, base := range c.allowedDirs {
-		if resolved == base || strings.HasPrefix(resolved, base+string(os.PathSeparator)) {
+		if base == "" {
+			continue
+		}
+
+		prefix := base
+		if !strings.HasSuffix(prefix, string(os.PathSeparator)) {
+			prefix += string(os.PathSeparator)
+		}
+
+		if resolved == base || strings.HasPrefix(resolved, prefix) {
 			return resolved, nil
 		}
 	}

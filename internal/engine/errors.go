@@ -117,13 +117,22 @@ type Error struct {
 }
 
 func (e *Error) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+
 	if e.Source != "" {
 		return fmt.Sprintf("converter: %s %s: %s: %v", e.Op, e.Source, e.Code, e.Err)
 	}
 	return fmt.Sprintf("converter: %s: %s: %v", e.Op, e.Code, e.Err)
 }
 
-func (e *Error) Unwrap() error { return e.Err }
+func (e *Error) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
 
 // IsReusable implements the FR-08 failure-closure table: a failure that
 // says nothing about the worker's state returns it to idle immediately.
@@ -187,10 +196,6 @@ func codeOf(op string, err error) (Code, error) {
 		return CodeAmbiguousFilter, ErrAmbiguousFilter
 	case isPasswordRequest(err):
 		return CodeEncryptedDocument, ErrEncryptedDocument
-	// A password rejected by the runtime (PASSWORD_REENTER / repeated request
-	// after an answer) is distinct from an unanswered encrypted document.
-	case errors.Is(err, ErrWrongPassword):
-		return CodeWrongPassword, ErrWrongPassword
 	// M6c / R2 layer 2: cancellation and connection faults take precedence over
 	// encryption evidence so a failed worker is never reclassified as a
 	// request-level encrypted/password failure (which would wrongly reuse it).
@@ -207,11 +212,16 @@ func codeOf(op string, err error) (Code, error) {
 	case isRemoteException(err, "com.sun.star.io.IOException"):
 		return CodeIO, ErrIO
 	// M6c / R2 layer 2 (SPEC §5.1(3)): network faults and truncated frames are
-	// connection-class errors even if a higher layer attached encryption
-	// evidence. They must precede errEncryptedEvidence so evidence can never
-	// reclassify a broken worker as a request-level encrypted document.
+	// connection-class errors even if a higher layer attached wrong-password or
+	// encryption evidence. They must precede ErrWrongPassword and
+	// errEncryptedEvidence so evidence can never reclassify a broken worker as
+	// a reusable request-level failure.
 	case isNetworkFault(err):
 		return CodeConnection, ErrConnection
+	// A password rejected by the runtime (PASSWORD_REENTER / repeated request
+	// after an answer) is distinct from an unanswered encrypted document.
+	case errors.Is(err, ErrWrongPassword):
+		return CodeWrongPassword, ErrWrongPassword
 	// A null load result with confirmed encryption evidence is the headless
 	// form of the password prompt; without evidence the office refused
 	// unrecognizable content, which is an IO failure (see container.ProbeEncrypted
@@ -252,8 +262,7 @@ func codeOf(op string, err error) (Code, error) {
 	// Any remaining UNO exception is a protocol fault. Both typed remote
 	// exceptions and uno/urp layer errors carry their own type, so nothing
 	// depends on how an error formats its message.
-	var remoteErr *urp.RemoteError
-	if errors.As(err, &remoteErr) || errors.Is(err, urp.ErrProtocol) {
+	if _, ok := errors.AsType[*urp.RemoteError](err); ok || errors.Is(err, urp.ErrProtocol) {
 		return CodeProtocol, ErrProtocol
 	}
 	return CodeInternal, nil

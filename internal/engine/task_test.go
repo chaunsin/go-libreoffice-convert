@@ -511,6 +511,48 @@ func TestServiceFamilyConsistency(t *testing.T) {
 	}
 }
 
+func TestIsExplicitLoadFaultDisposedAndProtocol(t *testing.T) {
+	disposed := &urp.RemoteError{
+		Type:    &unotype.Type{Class: unotype.ClassException, Name: "com.sun.star.lang.DisposedException"},
+		Message: "bridge disposed",
+	}
+	protoErr := urp.MarkProtocol(errors.New("urp: invalid frame"))
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		code Code
+	}{
+		{"disposed", disposed, CodeConnection},
+		{"protocol", protoErr, CodeProtocol},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !isExplicitLoadFault(tc.err) {
+				t.Fatalf("isExplicitLoadFault(%v) = false, want true", tc.err)
+			}
+
+			c := &Converter{opts: defaultOptions()}
+			h := handlerWithEvidence(t, 1) // EvidenceEncrypted
+
+			got := c.classifyLoadFailure(tc.err, "", h)
+			if errors.Is(got, errEncryptedEvidence) || errors.Is(got, ErrWrongPassword) {
+				t.Fatalf("explicit load fault was reclassified as encrypted/password: %v", got)
+			}
+
+			if classified := classify(OpLoad, "src.docx", got); classified.Code != tc.code {
+				t.Fatalf("code = %s, want %s", classified.Code, tc.code)
+			}
+		})
+	}
+}
+
+func TestTaskNilLoggerSafety(t *testing.T) {
+	c := &Converter{opts: defaultOptions(), temp: newTempSpace(t.TempDir(), 1<<20)}
+	c.logResult(Result{Source: "a.docx", Status: StatusSucceeded})
+	c.logResult(Result{Source: "a.docx", Err: errors.New("boom"), Status: StatusFailed})
+	cleanupTemp([]string{filepath.Join(t.TempDir(), "nonexistent")}, nil)
+}
+
 // writeZip builds a zip file from name→content entries and returns its path.
 func writeZip(t *testing.T, entries map[string]string) string {
 	t.Helper()

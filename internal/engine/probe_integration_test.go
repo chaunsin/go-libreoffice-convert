@@ -21,59 +21,6 @@ import (
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
 )
 
-// storeRealContainer asks a live office to write one document so the probe is
-// exercised against genuine containers rather than hand-crafted byte layouts.
-func storeRealContainer(t *testing.T, ctx context.Context, s *uno.Session, dir, name, filter, password string) string { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
-	t.Helper()
-
-	doc, err := s.LoadComponent(ctx, "private:factory/swriter", []any{
-		uno.PropertyValueOf("Hidden", unoBool(true)),
-	})
-	if err != nil {
-		t.Fatalf("%s: create writer document: %v", name, err)
-	}
-
-	path := filepath.Join(dir, name)
-
-	fileURL, err := uno.FileURL(path)
-	if err != nil {
-		t.Fatalf("%s: file url: %v", name, err)
-	}
-
-	props := []any{
-		uno.PropertyValueOf("FilterName", unoString(filter)),
-		uno.PropertyValueOf("Overwrite", unoBool(true)),
-	}
-	if password != "" {
-		props = append(props, uno.PropertyValueOf("Password", unoString(password)))
-	}
-
-	if err := storeToURL(ctx, doc, fileURL, props); err != nil {
-		_ = closeDocument(doc, testLogger())
-
-		t.Fatalf("%s: store: %v", name, err)
-	}
-
-	if err := closeDocument(doc, testLogger()); err != nil {
-		t.Fatalf("%s: close: %v", name, err)
-	}
-	return path
-}
-
-func realOfficeSession(t *testing.T, endpoint string) (*uno.Session, context.Context, context.CancelFunc) { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
-	t.Helper()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	url := fmt.Sprintf("uno:socket,host=127.0.0.1,port=%s;urp;StarOffice.ComponentContext", portOf(endpoint))
-
-	s, err := uno.Dial(ctx, url, testLogger())
-	if err != nil {
-		cancel()
-		t.Fatalf("uno.Dial: %v", err)
-	}
-	return s, ctx, func() { _ = s.Close(); cancel() }
-}
-
 // TestIntegrationProbeRealLOContainers records the W8 measured matrix. The
 // important negative case is a plain legacy .doc: it is an OLE2 compound file,
 // which the old 8-byte magic sniff misclassified as encrypted. An encrypted
@@ -213,4 +160,57 @@ func TestIntegrationEncryptedLegacyDocViaInteraction(t *testing.T) {
 	if !found {
 		t.Fatalf("no password request observed: %+v", policy.events)
 	}
+}
+
+// storeRealContainer asks a live office to write one document so the probe is
+// exercised against genuine containers rather than hand-crafted byte layouts.
+func storeRealContainer(t *testing.T, ctx context.Context, s *uno.Session, dir, name, filter, password string) string {
+	t.Helper()
+
+	doc, err := s.LoadComponent(ctx, "private:factory/swriter", []any{
+		uno.PropertyValueOf("Hidden", unoBool(true)),
+	})
+	if err != nil {
+		t.Fatalf("%s: create writer document: %v", name, err)
+	}
+
+	path := filepath.Join(dir, name)
+
+	fileURL, err := uno.FileURL(path)
+	if err != nil {
+		t.Fatalf("%s: file url: %v", name, err)
+	}
+
+	props := []any{
+		uno.PropertyValueOf("FilterName", unoString(filter)),
+		uno.PropertyValueOf("Overwrite", unoBool(true)),
+	}
+	if password != "" {
+		props = append(props, uno.PropertyValueOf("Password", unoString(password)))
+	}
+
+	if err := storeToURL(ctx, doc, fileURL, props); err != nil {
+		_ = closeDocument(doc, testLogger())
+
+		t.Fatalf("%s: store: %v", name, err)
+	}
+
+	if err := closeDocument(doc, testLogger()); err != nil {
+		t.Fatalf("%s: close: %v", name, err)
+	}
+	return path
+}
+
+func realOfficeSession(t *testing.T, endpoint string) (*uno.Session, context.Context, context.CancelFunc) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	url := fmt.Sprintf("uno:socket,host=127.0.0.1,port=%s;urp;StarOffice.ComponentContext", portOf(endpoint))
+
+	s, err := uno.Dial(ctx, url, testLogger())
+	if err != nil {
+		cancel()
+		t.Fatalf("uno.Dial: %v", err)
+	}
+	return s, ctx, func() { _ = s.Close(); cancel() }
 }

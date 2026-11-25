@@ -5,9 +5,7 @@ package interaction
 
 import (
 	"context"
-	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 )
 
@@ -77,69 +75,4 @@ func (h PasswordAwareHandler) Handle(_ context.Context, ev Event) Response {
 		return Response{Choice: ChoicePassword, Password: h.Password}
 	}
 	return Response{Choice: ChoiceAbort}
-}
-
-// evidenceTracker is the shared per-load state that turns the sequence of
-// observed password events into the three-state Evidence. The handler updates
-// it; the engine reads it after a failed load.
-type evidenceTracker struct {
-	mu            sync.Mutex
-	state         Evidence
-	source        string
-	passwordGiven bool
-}
-
-func (t *evidenceTracker) observe(ev Event, resp Response) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	if !IsPasswordEvent(ev.Type) {
-		return
-	}
-
-	if ev.Mode == "PASSWORD_REENTER" || (t.passwordGiven && ev.Mode == "PASSWORD_ENTER") {
-		t.state = EvidenceWrongPassword
-		t.source = ev.Type + "/reenter"
-		return
-	}
-
-	// First password request. If a password was supplied in the response,
-	// remember it so a subsequent ENTER request becomes WrongPassword.
-	if t.state == EvidenceNone {
-		t.state = EvidenceEncrypted
-		t.source = ev.Type
-	}
-
-	if resp.Choice == ChoicePassword && resp.Password != "" {
-		t.passwordGiven = true
-	}
-}
-
-func (t *evidenceTracker) reset() {
-	t.mu.Lock()
-	t.state = EvidenceNone
-	t.source = ""
-	t.passwordGiven = false
-	t.mu.Unlock()
-}
-
-func (t *evidenceTracker) get() (Evidence, string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	return t.state, t.source
-}
-
-// logObserver optionally emits a redacted observation line for an event. It
-// never logs a password or credential (SPEC §7.3).
-func logObserver(ctx context.Context, log *slog.Logger, ev Event) {
-	if log == nil {
-		return
-	}
-
-	log.InfoContext(ctx, "interaction: request observed",
-		"type", ev.Type,
-		"mode", ev.Mode,
-		"continuations", strings.Join(ev.Continuations, ","),
-	)
 }

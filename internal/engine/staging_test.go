@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -378,7 +379,7 @@ func TestRunIOReportsLeakedCallback(t *testing.T) {
 			close(started)
 			<-release // deliberately ignores ctx: a hung Read/Write stand-in.
 			return 1, nil
-		}, func() { leaks.Add(1) })
+		}, nil, func() { leaks.Add(1) })
 		done <- err
 	}()
 
@@ -399,7 +400,7 @@ func TestRunIOReportsLeakedCallback(t *testing.T) {
 func TestRunIODoesNotReportCompletedCallback(t *testing.T) {
 	var leaks atomic.Int64
 
-	got, err := runIO(context.Background(), func() (int, error) { return 42, nil }, func() { leaks.Add(1) })
+	got, err := runIO(context.Background(), func() (int, error) { return 42, nil }, nil, func() { leaks.Add(1) })
 	if err != nil || got != 42 {
 		t.Fatalf("runIO = %d, %v", got, err)
 	}
@@ -430,5 +431,151 @@ func TestCleanupTempHelper(t *testing.T) {
 
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("file survived cleanupTemp: %v", err)
+	}
+}
+
+func TestRunIOAbandonCleanup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		release := make(chan struct{})
+		abandoned := make(chan int, 1)
+
+		var resultErr error
+
+		done := make(chan struct{})
+
+		go func() {
+			_, resultErr = runIO(ctx, func() (int, error) {
+				<-release
+				return 99, nil
+			}, func(v int) {
+				abandoned <- v
+			})
+
+			close(done)
+		}()
+
+		synctest.Wait()
+		cancel()
+		<-done
+
+		if !errors.Is(resultErr, context.Canceled) {
+			t.Fatalf("runIO err = %v, want context.Canceled", resultErr)
+		}
+
+		close(release)
+		synctest.Wait()
+
+		select {
+		case got := <-abandoned:
+			if got != 99 {
+				t.Fatalf("abandoned value = %d, want 99", got)
+			}
+		default:
+			t.Fatal("onAbandon was not called for late-completing callback")
+		}
+	})
+}
+
+type cancelAtEOFReader struct {
+	data   []byte
+	read   bool
+	cancel context.CancelFunc
+}
+
+func (r *cancelAtEOFReader) Read(p []byte) (int, error) {
+	if !r.read {
+		r.read = true
+		n := copy(p, r.data)
+		r.cancel()
+		return n, io.EOF
+	}
+
+	return 0, io.EOF
+}
+
+func TestStageAbandonReleasesFileAndQuota(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		c := &Converter{
+			opts: defaultOptions(),
+			temp: newTempSpace(dir, 1<<20),
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		// Reader cancels ctx right as it returns payload + io.EOF, exercising
+		// the stage() deadline/abandonment cleanup path.
+		sf, err := c.stage(ctx, &cancelAtEOFReader{data: []byte("payload"), cancel: cancel})
+		if !errors.Is(err, context.Canceled) || sf != nil {
+			t.Fatalf("stage = (%v, %v), want (nil, context.Canceled)", sf, err)
+		}
+
+		// Wait for the background stageCopy goroutine to finish its cleanup/onAbandon.
+		synctest.Wait()
+
+		if c.temp.liveFiles() != 0 || c.temp.liveBytes() != 0 {
+			t.Fatalf("quota leaked after canceled stage: files=%d bytes=%d", c.temp.liveFiles(), c.temp.liveBytes())
+		}
+
+		entries, readErr := os.ReadDir(dir)
+		if readErr != nil {
+			t.Fatalf("readdir: %v", readErr)
+		}
+
+		if len(entries) != 0 {
+			t.Fatalf("temp dir not empty after canceled stage: %d entries", len(entries))
+		}
+
+		snap := c.m.snapshot(c.temp)
+		if snap.StagedBytes != 0 || snap.BufferedBytes != 0 || snap.Spills != 0 {
+			t.Fatalf("metrics recorded canceled stage: %+v", snap)
+		}
+	})
+}
+
+func TestStageCopyMaxInputSizeFailFastBeforeReserve(t *testing.T) {
+	dir := t.TempDir()
+	c := &Converter{
+		opts: defaultOptions(),
+		// Quota equals MaxInputSize so reserving an over-limit chunk would
+		// fail with a quota error instead of ErrInvalidRequest if not checked first.
+		temp: newTempSpace(dir, 4),
+	}
+	c.opts.Limits.MaxInputSize = 4
+
+	_, err := c.stage(context.Background(), strings.NewReader("12345678"))
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("stage err = %v, want ErrInvalidRequest before reserve", err)
+	}
+
+	if c.temp.liveFiles() != 0 || c.temp.liveBytes() != 0 {
+		t.Fatalf("leaked temp accounting: files=%d bytes=%d", c.temp.liveFiles(), c.temp.liveBytes())
+	}
+}
+
+func TestStreamBufferSizeFallback(t *testing.T) {
+	dir := t.TempDir()
+	c := &Converter{
+		opts: Options{
+			MaxTempFileSize: 1024,
+			SpillThreshold:  1024,
+		},
+		temp: newTempSpace(dir, 1024),
+	}
+
+	if got := c.streamBufferSize(); got != DefaultStreamBufferSize {
+		t.Fatalf("streamBufferSize() = %d, want %d", got, DefaultStreamBufferSize)
+	}
+
+	sf, err := c.stage(context.Background(), strings.NewReader("hand-built"))
+	if err != nil {
+		t.Fatalf("stage with zero StreamBufferSize: %v", err)
+	}
+	defer func() { _ = sf.cleanup() }()
+
+	if sf.held != int64(len("hand-built")) {
+		t.Fatalf("staged bytes = %d, want %d", sf.held, len("hand-built"))
 	}
 }

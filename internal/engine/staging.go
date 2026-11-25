@@ -149,20 +149,27 @@ func (s *stagedFile) cleanup() error {
 
 // runIO runs fn in a goroutine and returns its result, or ctx.Err() as soon as
 // ctx is done. A hung reader/writer therefore cannot hold the task (and its
-// worker slot) past the deadline. fn keeps running until its IO unblocks; it
-// must check ctx and clean up its own resources so an abandoned copy still
-// releases the staging file and quota once the IO returns.
-func runIO[T any](ctx context.Context, fn func() (T, error), onLeak ...func()) (T, error) {
+// worker slot) past the deadline. Because ch is unbuffered, the deadline path
+// either collects a simultaneously completed result or closes abandoned so a
+// late-finishing fn cleans up its result via onAbandon.
+func runIO[T any](ctx context.Context, fn func() (T, error), onAbandon func(T), onLeak ...func()) (T, error) {
 	type result struct {
 		val T
 		err error
 	}
 
-	ch := make(chan result, 1)
+	ch := make(chan result)
+	abandoned := make(chan struct{})
 
 	go func() {
 		val, err := fn()
-		ch <- result{val: val, err: err}
+		select {
+		case ch <- result{val: val, err: err}:
+		case <-abandoned:
+			if onAbandon != nil && err == nil {
+				onAbandon(val)
+			}
+		}
 	}()
 
 	select {
@@ -175,6 +182,8 @@ func runIO[T any](ctx context.Context, fn func() (T, error), onLeak ...func()) (
 			return r.val, r.err
 		default:
 		}
+
+		close(abandoned)
 
 		// A non-cooperative fn can still block forever in Read/Write; Go
 		// cannot kill that goroutine. Report the contract violation so the
@@ -192,13 +201,34 @@ func runIO[T any](ctx context.Context, fn func() (T, error), onLeak ...func()) (
 	}
 }
 
+// streamBufferSize resolves the staging/copy chunk size. Hand-built Converters
+// that omit the option get the documented default instead of a zero-length
+// slice that stalls Read or panics io.CopyBuffer.
+func (c *Converter) streamBufferSize() int {
+	if c.opts.StreamBufferSize > 0 {
+		return c.opts.StreamBufferSize
+	}
+	return DefaultStreamBufferSize
+}
+
 // stage reads r into a fresh file under the private temp directory. Staging
-// enforces MaxTempFileSize during the copy, MaxInputSize at completion, and
-// the global quota chunk by chunk: an over-quota task waits between chunks
-// (backpressure) and gives up on ctx cancellation. A hung reader cannot hold
-// the task past its deadline (runIO).
+// enforces MaxTempFileSize, Limits.MaxInputSize and the global quota chunk by
+// chunk: an over-quota task waits between chunks (backpressure) and gives up
+// on ctx cancellation. A hung reader cannot hold the task past its deadline
+// (runIO).
 func (c *Converter) stage(ctx context.Context, r io.Reader) (*stagedFile, error) {
-	return runIO(ctx, func() (*stagedFile, error) { return c.stageCopy(ctx, r) }, c.reportIOLeak)
+	sf, err := runIO(
+		ctx,
+		func() (*stagedFile, error) { return c.stageCopy(ctx, r) },
+		func(sf *stagedFile) { _ = sf.cleanup() },
+		c.reportIOLeak,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	c.m.staged(sf.held, c.opts.SpillThreshold)
+	return sf, nil
 }
 
 func (c *Converter) stageCopy(ctx context.Context, r io.Reader) (*stagedFile, error) {
@@ -235,7 +265,7 @@ func (c *Converter) stageCopy(ctx context.Context, r io.Reader) (*stagedFile, er
 	registered = true
 
 	var (
-		buf   = make([]byte, c.opts.StreamBufferSize)
+		buf   = make([]byte, c.streamBufferSize())
 		total int64
 	)
 
@@ -246,8 +276,13 @@ func (c *Converter) stageCopy(ctx context.Context, r io.Reader) (*stagedFile, er
 
 		n, readErr := r.Read(buf)
 		if n > 0 {
-			if total+int64(n) > c.opts.MaxTempFileSize {
+			nextTotal := total + int64(n)
+			if nextTotal > c.opts.MaxTempFileSize {
 				return fail(fmt.Errorf("%w: staged input exceeds %d bytes", ErrIO, c.opts.MaxTempFileSize))
+			}
+
+			if c.opts.Limits.MaxInputSize > 0 && nextTotal > c.opts.Limits.MaxInputSize {
+				return fail(fmt.Errorf("%w: input exceeds %d bytes", ErrInvalidRequest, c.opts.Limits.MaxInputSize))
 			}
 
 			if err := c.temp.reserve(ctx, int64(n)); err != nil {
@@ -255,7 +290,7 @@ func (c *Converter) stageCopy(ctx context.Context, r io.Reader) (*stagedFile, er
 			}
 
 			reserved += int64(n)
-			total += int64(n)
+			total = nextTotal
 
 			if _, err := f.Write(buf[:n]); err != nil {
 				return fail(fmt.Errorf("converter: write staging file: %w", err))
@@ -275,17 +310,11 @@ func (c *Converter) stageCopy(ctx context.Context, r io.Reader) (*stagedFile, er
 		return fail(fmt.Errorf("converter: close staging file: %w", err))
 	}
 
-	if c.opts.Limits.MaxInputSize > 0 && total > c.opts.Limits.MaxInputSize {
-		return fail(fmt.Errorf("%w: input exceeds %d bytes", ErrInvalidRequest, c.opts.Limits.MaxInputSize))
-	}
-
 	// An abandoned copy (runIO returned on ctx) must not succeed after the
 	// deadline; fail so the file and quota are released.
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
-
-	c.m.staged(total, c.opts.SpillThreshold)
 
 	return &stagedFile{path: path, held: total, files: c.temp}, nil
 }
@@ -396,6 +425,7 @@ func (c *Converter) exportTemp(req Request) (string, error) {
 	}
 
 	if err := f.Close(); err != nil {
+		_ = os.Remove(f.Name())
 		return "", fmt.Errorf("converter: export temp file: %w", err)
 	}
 	return f.Name(), nil

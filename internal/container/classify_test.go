@@ -138,7 +138,7 @@ func TestClassify(t *testing.T) {
 				b := append([]byte("PK\x03\x04"), make([]byte, 4)...)
 				eocd := make([]byte, 22)
 				copy(eocd, "PK\x05\x06")
-				binary.LittleEndian.PutUint16(eocd[10:], ZipMaxEntries+1)
+				binary.LittleEndian.PutUint16(eocd[10:], zipMaxEntries+1)
 				writeClassifyBytes(t, path, append(b, eocd...))
 			},
 			want: ClassUnknown,
@@ -152,7 +152,7 @@ func TestClassify(t *testing.T) {
 				eocd := make([]byte, 22)
 				copy(eocd, "PK\x05\x06")
 				binary.LittleEndian.PutUint16(eocd[10:], 1)
-				binary.LittleEndian.PutUint32(eocd[12:], ZipMaxCentralDirSize+1)
+				binary.LittleEndian.PutUint32(eocd[12:], zipMaxCentralDirSize+1)
 				writeClassifyBytes(t, path, append(b, eocd...))
 			},
 			want: ClassUnknown,
@@ -254,22 +254,22 @@ func TestClassify(t *testing.T) {
 		},
 		{
 			name:  "ole word",
-			write: cfb(classifyCFBFixture{stream: "WordDocument", sectorShift: 9, numFAT: 1, dirNext: CFBEndOfChain}),
+			write: cfb(classifyCFBFixture{stream: "WordDocument", sectorShift: 9, numFAT: 1, dirNext: cfbEndOfChain}),
 			want:  ClassOLEWord,
 		},
 		{
 			name:  "ole excel",
-			write: cfb(classifyCFBFixture{stream: "Workbook", sectorShift: 9, numFAT: 1, dirNext: CFBEndOfChain}),
+			write: cfb(classifyCFBFixture{stream: "Workbook", sectorShift: 9, numFAT: 1, dirNext: cfbEndOfChain}),
 			want:  ClassOLEExcel,
 		},
 		{
 			name:  "ole powerpoint",
-			write: cfb(classifyCFBFixture{stream: "PowerPoint Document", sectorShift: 9, numFAT: 1, dirNext: CFBEndOfChain}),
+			write: cfb(classifyCFBFixture{stream: "PowerPoint Document", sectorShift: 9, numFAT: 1, dirNext: cfbEndOfChain}),
 			want:  ClassOLEPPT,
 		},
 		{
 			name:  "ole unrelated stream",
-			write: cfb(classifyCFBFixture{stream: "EncryptionInfo", sectorShift: 9, numFAT: 1, dirNext: CFBEndOfChain}),
+			write: cfb(classifyCFBFixture{stream: "EncryptionInfo", sectorShift: 9, numFAT: 1, dirNext: cfbEndOfChain}),
 			want:  ClassUnknown,
 		},
 		{
@@ -282,12 +282,12 @@ func TestClassify(t *testing.T) {
 		},
 		{
 			name:  "ole invalid sector shift",
-			write: cfb(classifyCFBFixture{stream: "WordDocument", sectorShift: 1, numFAT: 1, dirNext: CFBEndOfChain}),
+			write: cfb(classifyCFBFixture{stream: "WordDocument", sectorShift: 1, numFAT: 1, dirNext: cfbEndOfChain}),
 			want:  ClassUnknown,
 		},
 		{
 			name:  "ole no fat sector",
-			write: cfb(classifyCFBFixture{stream: "EncryptionInfo", sectorShift: 9, numFAT: 0, dirNext: CFBEndOfChain}),
+			write: cfb(classifyCFBFixture{stream: "EncryptionInfo", sectorShift: 9, numFAT: 0, dirNext: cfbEndOfChain}),
 			want:  ClassUnknown,
 		},
 		{
@@ -365,29 +365,29 @@ func writeClassifyZip(t *testing.T, path string, entries ...classifyZipEntry) {
 func writeClassifyCFB(t *testing.T, path string, fx classifyCFBFixture) {
 	t.Helper()
 
-	hdr := make([]byte, CFBHeaderSize)
+	hdr := make([]byte, cfbHeaderSize)
 	copy(hdr, oleMagic[:])
-	binary.LittleEndian.PutUint16(hdr[CFBSectorSizeOff:], fx.sectorShift)
-	binary.LittleEndian.PutUint32(hdr[CFBNumFATOff:], fx.numFAT)
-	binary.LittleEndian.PutUint32(hdr[CFBDirSectorOff:], 0)
-	binary.LittleEndian.PutUint32(hdr[CFBFirstFATOff:], 1)
+	binary.LittleEndian.PutUint16(hdr[cfbSectorSizeOff:], fx.sectorShift)
+	binary.LittleEndian.PutUint32(hdr[cfbNumFATOff:], fx.numFAT)
+	binary.LittleEndian.PutUint32(hdr[cfbDirSectorOff:], 0)
+	binary.LittleEndian.PutUint32(hdr[cfbFirstFATOff:], 1)
 
 	// Sector 0 is the directory; entry 0 (root) is left empty so the walk skips
 	// it by its zero name length, exactly like a real CFB root entry.
-	dir := make([]byte, CFBHeaderSize)
+	dir := make([]byte, cfbHeaderSize)
 	if fx.stream != "" {
-		entry := dir[CFBDirEntrySize : 2*CFBDirEntrySize]
+		entry := dir[cfbDirEntrySize : 2*cfbDirEntrySize]
 		name := utf16LE(fx.stream + "\x00")
 		copy(entry, name)
-		binary.LittleEndian.PutUint16(entry[CFBNameLenOff:], uint16(len(name)))
+		binary.LittleEndian.PutUint16(entry[cfbNameLenOff:], uint16(len(name)))
 	}
 
 	// Sector 1 is the FAT: its first link terminates (or loops) the directory
 	// chain.
-	fat := make([]byte, CFBHeaderSize)
+	fat := make([]byte, cfbHeaderSize)
 	binary.LittleEndian.PutUint32(fat, fx.dirNext)
 
-	data := make([]byte, 0, 3*CFBHeaderSize)
+	data := make([]byte, 0, 3*cfbHeaderSize)
 	data = append(data, hdr...)
 	data = append(data, dir...)
 	data = append(data, fat...)

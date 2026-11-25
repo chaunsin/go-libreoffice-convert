@@ -156,6 +156,10 @@ func (c *Converter) Capabilities(ctx context.Context) (*Capabilities, error) {
 		return nil, classify(OpCapabilities, "", err)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, classify(OpCapabilities, "", err)
+	}
+
 	w, caps := c.p.Capabilities()
 	if w == nil || caps == nil {
 		return nil, classify(OpCapabilities, "", fmt.Errorf("%w: no worker with a capability snapshot", ErrWorkerUnavailable))

@@ -5,7 +5,6 @@ package container
 
 import (
 	"bytes"
-	"io"
 	"os"
 )
 
@@ -22,25 +21,7 @@ import (
 // Both checks are bounded: an oversized or malformed container is reported as
 // "not encrypted" rather than risking OOM, so the failure classifies as IO.
 func ProbeEncrypted(path string) bool {
-	f, err := os.Open(path) //nolint:gosec // path is a validated request source or staged file
-	if err != nil {
-		return false
-	}
-	defer func() { _ = f.Close() }()
-
-	var head [8]byte
-	if _, err := io.ReadFull(f, head[:]); err != nil {
-		return false
-	}
-
-	switch {
-	case head == oleMagic:
-		return cfbHasEncryption(f)
-	case head[0] == 'P' && head[1] == 'K' && head[2] == 0x03 && head[3] == 0x04:
-		return zipManifestEncrypted(f)
-	default:
-		return false
-	}
+	return sniffContainer(path, cfbHasEncryption, zipManifestEncrypted)
 }
 
 // cfbHasEncryption walks the bounded CFB directory chain and reports whether

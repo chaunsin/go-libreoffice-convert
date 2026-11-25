@@ -485,6 +485,52 @@ func TestWithTransportDialWiresFailure(t *testing.T) {
 	}
 }
 
+func TestOptionsValidateReconnectPolicyDefaultsAndMaxAttempts(t *testing.T) {
+	o := optsFor(1)
+	o.ReconnectPolicy = worker.ReconnectPolicy{}
+
+	if err := o.validate(1); err != nil {
+		t.Fatalf("zero reconnect policy rejected: %v", err)
+	}
+
+	if o.ReconnectPolicy != worker.DefaultReconnectPolicy {
+		t.Fatalf("ReconnectPolicy = %+v, want %+v", o.ReconnectPolicy, worker.DefaultReconnectPolicy)
+	}
+
+	o = optsFor(1)
+	o.ReconnectPolicy = worker.ReconnectPolicy{
+		MaxAttempts:     0,
+		InitialInterval: time.Millisecond,
+		BackoffFactor:   1,
+		MaxInterval:     time.Millisecond,
+		TotalWindow:     time.Second,
+	}
+
+	if err := o.validate(1); err == nil {
+		t.Fatal("non-zero ReconnectPolicy with MaxAttempts=0 accepted")
+	}
+}
+
+func TestOptionSlicesCloned(t *testing.T) {
+	eps := []string{"127.0.0.1:2002"}
+	dirs := []string{"/tmp/a"}
+
+	var o Options
+	WithEndpoints(eps)(&o)
+	WithLimits(0, 0, dirs...)(&o)
+
+	eps[0] = "127.0.0.1:9999"
+	dirs[0] = "/tmp/mutated"
+
+	if o.Endpoints[0] != "127.0.0.1:2002" {
+		t.Fatalf("WithEndpoints aliased caller slice: %v", o.Endpoints)
+	}
+
+	if o.Limits.AllowedDirs[0] != "/tmp/a" {
+		t.Fatalf("WithLimits aliased caller slice: %v", o.Limits.AllowedDirs)
+	}
+}
+
 // optsFor builds a minimally valid Options for mutation in validation tests.
 func optsFor(endpoints int) Options {
 	o := defaultOptions()

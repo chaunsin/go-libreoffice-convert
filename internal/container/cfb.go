@@ -9,6 +9,7 @@ package container
 
 import (
 	"encoding/binary"
+	"io"
 	"os"
 	"unicode/utf16"
 )
@@ -18,25 +19,52 @@ import (
 // probe; neither decides document type or encryption from the magic alone.
 var oleMagic = [8]byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}
 
+// sniffContainer opens path, checks its leading 8-byte container signature,
+// and dispatches to onCFB or onZip. Unreadable, short, or unrecognized files
+// return the zero value of T.
+func sniffContainer[T any](path string, onCFB, onZip func(*os.File) T) T {
+	var zero T
+
+	f, err := os.Open(path) //nolint:gosec // path is a validated request source or staged file
+	if err != nil {
+		return zero
+	}
+	defer func() { _ = f.Close() }()
+
+	var head [8]byte
+	if _, err := io.ReadFull(f, head[:]); err != nil {
+		return zero
+	}
+
+	switch {
+	case head == oleMagic:
+		return onCFB(f)
+	case head[0] == 'P' && head[1] == 'K' && head[2] == 0x03 && head[3] == 0x04:
+		return onZip(f)
+	default:
+		return zero
+	}
+}
+
 // CFB header fields needed to locate the directory chain (MS-CFB §2.2).
-// Callers that read a header must first check that len(hdr) >= CFBHeaderSize.
+// Callers that read a header must first check that len(hdr) >= cfbHeaderSize.
 const (
-	CFBHeaderSize    = 512
-	CFBSectorSizeOff = 30
-	CFBDirSectorOff  = 48
-	CFBNumFATOff     = 44
-	CFBFirstFATOff   = 76
-	CFBDirEntrySize  = 128
-	CFBNameLenOff    = 64
-	CFBNameBufBytes  = 64 // UTF-16LE name, up to 32 code units including NUL.
-	CFBEndOfChain    = 0xFFFFFFFE
-	CFBFreeSector    = 0xFFFFFFFF
+	cfbHeaderSize    = 512
+	cfbSectorSizeOff = 30
+	cfbDirSectorOff  = 48
+	cfbNumFATOff     = 44
+	cfbFirstFATOff   = 76
+	cfbDirEntrySize  = 128
+	cfbNameLenOff    = 64
+	cfbNameBufBytes  = 64 // UTF-16LE name, up to 32 code units including NUL.
+	cfbEndOfChain    = 0xFFFFFFFE
+	cfbFreeSector    = 0xFFFFFFFF
 )
 
-// DecodeCFBName decodes a UTF-16LE CFB directory entry name, stopping at the
+// decodeCFBName decodes a UTF-16LE CFB directory entry name, stopping at the
 // first NUL code unit (the standard terminator in a 64-byte name buffer).
 // Malformed short buffers decode to an empty string.
-func DecodeCFBName(b []byte) string {
+func decodeCFBName(b []byte) string {
 	if len(b) < 2 {
 		return ""
 	}
@@ -53,17 +81,17 @@ func DecodeCFBName(b []byte) string {
 	return string(utf16.Decode(units))
 }
 
-// NextCFBSector reads the FAT link for one sector from the first FAT sector.
+// nextCFBSector reads the FAT link for one sector from the first FAT sector.
 // Only the first FAT sector is consulted: a conversion-size CFB directory
 // cannot need more, and this bounds the walk on crafted input. The caller must
-// have validated hdr (at least CFBHeaderSize bytes) and the sector size.
-func NextCFBSector(f *os.File, hdr []byte, size int64, sectorSize int, sec uint32) (uint32, bool) {
-	if binary.LittleEndian.Uint32(hdr[CFBNumFATOff:]) == 0 {
+// have validated hdr (at least cfbHeaderSize bytes) and the sector size.
+func nextCFBSector(f *os.File, hdr []byte, size int64, sectorSize int, sec uint32) (uint32, bool) {
+	if binary.LittleEndian.Uint32(hdr[cfbNumFATOff:]) == 0 {
 		return 0, false
 	}
 
-	firstFAT := binary.LittleEndian.Uint32(hdr[CFBFirstFATOff:])
-	if firstFAT >= CFBEndOfChain {
+	firstFAT := binary.LittleEndian.Uint32(hdr[cfbFirstFATOff:])
+	if firstFAT >= cfbEndOfChain {
 		return 0, false
 	}
 
@@ -90,8 +118,8 @@ const (
 	maxCFBSectorSize = 4096
 	// maxCFBDirSectors bounds the directory-chain walk so a hostile FAT loop
 	// cannot spin forever. 8 MiB of directory sectors is not a conversion
-	// artifact (8<<20 / CFBDirEntrySize / 4).
-	maxCFBDirSectors = 8 << 20 / CFBDirEntrySize / 4
+	// artifact (8<<20 / cfbDirEntrySize / 4).
+	maxCFBDirSectors = 8 << 20 / cfbDirEntrySize / 4
 )
 
 // walkCFBDirectory walks the bounded CFB directory chain, calling visit for
@@ -107,28 +135,28 @@ func walkCFBDirectory(f *os.File, visit func(name string) bool) {
 	}
 
 	size := stat.Size()
-	if size < CFBHeaderSize {
+	if size < cfbHeaderSize {
 		return
 	}
 
-	hdr := make([]byte, CFBHeaderSize)
+	hdr := make([]byte, cfbHeaderSize)
 	if _, err := f.ReadAt(hdr, 0); err != nil {
 		return
 	}
 
-	sectorShift := binary.LittleEndian.Uint16(hdr[CFBSectorSizeOff:])
+	sectorShift := binary.LittleEndian.Uint16(hdr[cfbSectorSizeOff:])
 
 	sectorSize := 1 << sectorShift
 	if sectorShift < 9 || sectorShift > 12 || int64(sectorSize) > maxCFBSectorSize {
 		return
 	}
 
-	dirSector := binary.LittleEndian.Uint32(hdr[CFBDirSectorOff:])
+	dirSector := binary.LittleEndian.Uint32(hdr[cfbDirSectorOff:])
 
 	seen := 0
 	buf := make([]byte, sectorSize)
 
-	for dirSector != CFBEndOfChain && dirSector != CFBFreeSector {
+	for dirSector != cfbEndOfChain && dirSector != cfbFreeSector {
 		// The original interaction probe visited up to maxCFBDirSectors+1 sectors
 		// (it checked seen > bound at the top). Keep that bound so a match in the
 		// last sector is not lost (D22 review follow-up).
@@ -147,20 +175,20 @@ func walkCFBDirectory(f *os.File, visit func(name string) bool) {
 			return
 		}
 
-		for i := 0; i+CFBDirEntrySize <= len(buf); i += CFBDirEntrySize {
-			entry := buf[i : i+CFBDirEntrySize]
+		for i := 0; i+cfbDirEntrySize <= len(buf); i += cfbDirEntrySize {
+			entry := buf[i : i+cfbDirEntrySize]
 
-			nameLen := binary.LittleEndian.Uint16(entry[CFBNameLenOff:])
-			if nameLen == 0 || nameLen > CFBNameBufBytes {
+			nameLen := binary.LittleEndian.Uint16(entry[cfbNameLenOff:])
+			if nameLen == 0 || nameLen > cfbNameBufBytes {
 				continue
 			}
 
-			if !visit(DecodeCFBName(entry[:nameLen])) {
+			if !visit(decodeCFBName(entry[:nameLen])) {
 				return
 			}
 		}
 
-		next, ok := NextCFBSector(f, hdr, size, sectorSize, dirSector)
+		next, ok := nextCFBSector(f, hdr, size, sectorSize, dirSector)
 		if !ok {
 			return
 		}

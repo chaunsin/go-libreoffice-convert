@@ -491,6 +491,45 @@ func TestConvertBatchSkipsInvalidTaskContexts(t *testing.T) {
 	}
 }
 
+func TestConvertIterBreakDrainsAndCancels(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var inStopped atomic.Bool
+
+		c := fakeConverter(1, func(ctx context.Context, req Request) Result {
+			return Result{Source: req.Source, Status: StatusSucceeded}
+		})
+
+		in := func(yield func(Request) bool) {
+			defer inStopped.Store(true)
+
+			for i := range 100 {
+				if !yield(Request{Source: fmt.Sprintf("doc-%d", i), Format: "pdf", AutoDetectFilter: true}) {
+					return
+				}
+			}
+		}
+
+		seen := 0
+
+		for _, err := range c.ConvertIter(context.Background(), in) {
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			seen++
+			if seen == 1 {
+				break
+			}
+		}
+
+		synctest.Wait()
+
+		if !inStopped.Load() {
+			t.Fatal("producer did not stop after ConvertIter early break")
+		}
+	})
+}
+
 // fakeConverter builds a Converter whose executor is scripted, so batch and
 // stream dispatch semantics are testable without LibreOffice.
 func fakeConverter(workers int, exec executor) *Converter {

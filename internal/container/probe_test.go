@@ -133,7 +133,7 @@ func TestProbeEncryptedContainerEvidence(t *testing.T) {
 // manifest, so a hostile archive cannot OOM the probe.
 func TestProbeEncryptedZipEntryCap(t *testing.T) {
 	entries := map[string]string{"META-INF/manifest.xml": encryptedManifest}
-	for i := range ZipMaxEntries + 1 {
+	for i := range zipMaxEntries + 1 {
 		entries[fmt.Sprintf("f%06d", i)] = "x"
 	}
 
@@ -311,22 +311,22 @@ func makeCFB(t *testing.T, dirName string) string {
 func cfbFixture(dirName string) []byte {
 	var b bytes.Buffer
 
-	hdr := make([]byte, CFBHeaderSize)
+	hdr := make([]byte, cfbHeaderSize)
 	copy(hdr, oleMagic[:])
-	binary.LittleEndian.PutUint16(hdr[CFBSectorSizeOff:], 9) // sector shift = 512
-	binary.LittleEndian.PutUint32(hdr[CFBNumFATOff:], 1)     // one FAT sector
-	binary.LittleEndian.PutUint32(hdr[CFBDirSectorOff:], 1)  // dir starts at sector 1
-	binary.LittleEndian.PutUint32(hdr[CFBFirstFATOff:], 0)   // first FAT sector = 0
+	binary.LittleEndian.PutUint16(hdr[cfbSectorSizeOff:], 9) // sector shift = 512
+	binary.LittleEndian.PutUint32(hdr[cfbNumFATOff:], 1)     // one FAT sector
+	binary.LittleEndian.PutUint32(hdr[cfbDirSectorOff:], 1)  // dir starts at sector 1
+	binary.LittleEndian.PutUint32(hdr[cfbFirstFATOff:], 0)   // first FAT sector = 0
 	b.Write(hdr)
 
-	fat := make([]byte, CFBHeaderSize)
-	binary.LittleEndian.PutUint32(fat[1*4:], CFBEndOfChain) // sector 1 -> EOC
+	fat := make([]byte, cfbHeaderSize)
+	binary.LittleEndian.PutUint32(fat[1*4:], cfbEndOfChain) // sector 1 -> EOC
 	b.Write(fat)
 
-	dir := make([]byte, CFBHeaderSize)
+	dir := make([]byte, cfbHeaderSize)
 	name := utf16LE(dirName + "\x00")
 	copy(dir, name)
-	binary.LittleEndian.PutUint16(dir[CFBNameLenOff:], uint16(len(name)))
+	binary.LittleEndian.PutUint16(dir[cfbNameLenOff:], uint16(len(name)))
 	b.Write(dir)
 	return b.Bytes()
 }

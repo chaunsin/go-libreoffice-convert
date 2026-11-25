@@ -56,8 +56,8 @@ func TestDecodeCFBName(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := DecodeCFBName(tc.in); got != tc.want {
-				t.Errorf("DecodeCFBName(%x) = %q, want %q", tc.in, got, tc.want)
+			if got := decodeCFBName(tc.in); got != tc.want {
+				t.Errorf("decodeCFBName(%x) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
 	}
@@ -67,31 +67,31 @@ func TestNextCFBSector(t *testing.T) {
 	t.Run("valid links", func(t *testing.T) {
 		f, hdr, size := cfbSectorFixture(t)
 
-		got, ok := NextCFBSector(f, hdr, size, CFBHeaderSize, 0)
+		got, ok := nextCFBSector(f, hdr, size, cfbHeaderSize, 0)
 		if !ok || got != 2 {
-			t.Fatalf("NextCFBSector(sec=0) = (%d, %v), want (2, true)", got, ok)
+			t.Fatalf("nextCFBSector(sec=0) = (%d, %v), want (2, true)", got, ok)
 		}
 
-		got, ok = NextCFBSector(f, hdr, size, CFBHeaderSize, 3)
-		if !ok || got != CFBEndOfChain {
-			t.Fatalf("NextCFBSector(sec=3) = (%d, %v), want (%d, true)", got, ok, uint32(CFBEndOfChain))
+		got, ok = nextCFBSector(f, hdr, size, cfbHeaderSize, 3)
+		if !ok || got != cfbEndOfChain {
+			t.Fatalf("nextCFBSector(sec=3) = (%d, %v), want (%d, true)", got, ok, uint32(cfbEndOfChain))
 		}
 	})
 
 	t.Run("no FAT sectors", func(t *testing.T) {
 		f, hdr, size := cfbSectorFixture(t)
-		binary.LittleEndian.PutUint32(hdr[CFBNumFATOff:], 0)
+		binary.LittleEndian.PutUint32(hdr[cfbNumFATOff:], 0)
 
-		if _, ok := NextCFBSector(f, hdr, size, CFBHeaderSize, 0); ok {
+		if _, ok := nextCFBSector(f, hdr, size, cfbHeaderSize, 0); ok {
 			t.Fatal("zero FAT sectors accepted")
 		}
 	})
 
 	t.Run("reserved first FAT sector", func(t *testing.T) {
 		f, hdr, size := cfbSectorFixture(t)
-		binary.LittleEndian.PutUint32(hdr[CFBFirstFATOff:], CFBEndOfChain)
+		binary.LittleEndian.PutUint32(hdr[cfbFirstFATOff:], cfbEndOfChain)
 
-		if _, ok := NextCFBSector(f, hdr, size, CFBHeaderSize, 0); ok {
+		if _, ok := nextCFBSector(f, hdr, size, cfbHeaderSize, 0); ok {
 			t.Fatal("end-of-chain first FAT sector accepted")
 		}
 	})
@@ -99,7 +99,7 @@ func TestNextCFBSector(t *testing.T) {
 	t.Run("sector index past one FAT sector", func(t *testing.T) {
 		f, hdr, size := cfbSectorFixture(t)
 
-		if _, ok := NextCFBSector(f, hdr, size, CFBHeaderSize, CFBHeaderSize/4); ok {
+		if _, ok := nextCFBSector(f, hdr, size, cfbHeaderSize, cfbHeaderSize/4); ok {
 			t.Fatal("sector index beyond the FAT sector accepted")
 		}
 	})
@@ -107,7 +107,7 @@ func TestNextCFBSector(t *testing.T) {
 	t.Run("link outside file", func(t *testing.T) {
 		f, hdr, _ := cfbSectorFixture(t)
 
-		if _, ok := NextCFBSector(f, hdr, 1025, CFBHeaderSize, 3); ok {
+		if _, ok := nextCFBSector(f, hdr, 1025, cfbHeaderSize, 3); ok {
 			t.Fatal("link beyond declared file size accepted")
 		}
 	})
@@ -118,7 +118,7 @@ func TestNextCFBSector(t *testing.T) {
 			t.Fatalf("close: %v", err)
 		}
 
-		if _, ok := NextCFBSector(f, hdr, size, CFBHeaderSize, 0); ok {
+		if _, ok := nextCFBSector(f, hdr, size, cfbHeaderSize, 0); ok {
 			t.Fatal("read error reported as a valid link")
 		}
 	})
@@ -132,19 +132,19 @@ func cfbSectorFixture(t *testing.T) (*os.File, []byte, int64) {
 
 	const firstFATSector = 1
 
-	hdr := make([]byte, CFBHeaderSize)
+	hdr := make([]byte, cfbHeaderSize)
 	copy(hdr, oleMagic[:])
-	binary.LittleEndian.PutUint16(hdr[CFBSectorSizeOff:], 9) // 512-byte sectors
-	binary.LittleEndian.PutUint32(hdr[CFBNumFATOff:], 1)
-	binary.LittleEndian.PutUint32(hdr[CFBDirSectorOff:], 0)
-	binary.LittleEndian.PutUint32(hdr[CFBFirstFATOff:], firstFATSector)
+	binary.LittleEndian.PutUint16(hdr[cfbSectorSizeOff:], 9) // 512-byte sectors
+	binary.LittleEndian.PutUint32(hdr[cfbNumFATOff:], 1)
+	binary.LittleEndian.PutUint32(hdr[cfbDirSectorOff:], 0)
+	binary.LittleEndian.PutUint32(hdr[cfbFirstFATOff:], firstFATSector)
 
-	data := make([]byte, 3*CFBHeaderSize) // header + dir sector + FAT sector
+	data := make([]byte, 3*cfbHeaderSize) // header + dir sector + FAT sector
 	copy(data, hdr)
 
-	fat := (firstFATSector + 1) * CFBHeaderSize // (1 + 1) * 512 == 1024
+	fat := (firstFATSector + 1) * cfbHeaderSize // (1 + 1) * 512 == 1024
 	binary.LittleEndian.PutUint32(data[fat+0*4:], 2)
-	binary.LittleEndian.PutUint32(data[fat+3*4:], CFBEndOfChain)
+	binary.LittleEndian.PutUint32(data[fat+3*4:], cfbEndOfChain)
 
 	path := filepath.Join(t.TempDir(), "cfb.bin")
 	if err := os.WriteFile(path, data, 0o600); err != nil {

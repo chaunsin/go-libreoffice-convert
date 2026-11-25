@@ -858,3 +858,32 @@ func TestValidateRequestOverwrite(t *testing.T) {
 		t.Fatalf("existing dest with Overwrite=true rejected: %v", err)
 	}
 }
+
+func TestResolveWhitelistedRootBase(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "doc.pdf")
+
+	c := &Converter{opts: defaultOptions()}
+	c.opts.Limits.AllowedDirs = []string{string(os.PathSeparator)}
+	c.allowedDirs = resolveAllowedDirs(c.opts.Limits.AllowedDirs)
+
+	got, err := c.resolveWhitelisted(target)
+	if err != nil {
+		t.Fatalf("resolveWhitelisted with root base failed: %v", err)
+	}
+
+	want, err := realPath(target)
+	if err != nil {
+		t.Fatalf("realPath: %v", err)
+	}
+
+	if got != want {
+		t.Fatalf("resolved = %q, want %q", got, want)
+	}
+
+	// An empty entry in allowedDirs must never match arbitrary paths.
+	c.allowedDirs = []string{""}
+	if _, err := c.resolveWhitelisted(target); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("empty allowedDirs entry err = %v, want ErrInvalidRequest", err)
+	}
+}

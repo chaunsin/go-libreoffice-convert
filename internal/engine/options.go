@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -81,8 +82,8 @@ type Options struct {
 	// export. It backs off exponentially while the file is stable; active
 	// growth returns to this interval. Defaults to 100ms, minimum 1ms (B7).
 	ExportWatchInterval time.Duration
-	// ReconnectPolicy configures FR-09 reconnection. Zero values are replaced
-	// by worker.DefaultReconnectPolicy.
+	// ReconnectPolicy configures FR-09 reconnection. A zero ReconnectPolicy
+	// is replaced by worker.DefaultReconnectPolicy during validation.
 	ReconnectPolicy worker.ReconnectPolicy
 	// Retry is the FR-13 slot; v1.0 accepts only the zero value and rejects any
 	// non-zero policy because task retries are not implemented.
@@ -154,7 +155,7 @@ func WithEndpoint(addr string) Option {
 // WithEndpoint.
 func WithEndpoints(addrs []string) Option {
 	return func(o *Options) {
-		o.Endpoints = addrs
+		o.Endpoints = slices.Clone(addrs)
 		o.endpointsSet = true
 	}
 }
@@ -192,7 +193,8 @@ func WithExportWatchInterval(d time.Duration) Option {
 	return func(o *Options) { o.ExportWatchInterval = d }
 }
 
-// WithReconnectPolicy configures FR-09 reconnection (A7).
+// WithReconnectPolicy configures FR-09 reconnection (A7). Leaving it zero
+// selects worker.DefaultReconnectPolicy; otherwise MaxAttempts must be >= 1.
 func WithReconnectPolicy(p worker.ReconnectPolicy) Option {
 	return func(o *Options) { o.ReconnectPolicy = p }
 }
@@ -215,7 +217,7 @@ func WithLimits(maxInput, maxOutput int64, allowedDirs ...string) Option {
 	return func(o *Options) {
 		o.Limits.MaxInputSize = maxInput
 		o.Limits.MaxOutputSize = maxOutput
-		o.Limits.AllowedDirs = allowedDirs
+		o.Limits.AllowedDirs = slices.Clone(allowedDirs)
 	}
 }
 
@@ -363,27 +365,29 @@ func (o *Options) validate(workerCount int) error {
 		return errors.New("converter: logger must not be nil")
 	}
 
+	if o.ReconnectPolicy == (ReconnectPolicy{}) {
+		o.ReconnectPolicy = worker.DefaultReconnectPolicy
+	}
+
 	p := o.ReconnectPolicy
-	if p != (worker.ReconnectPolicy{}) {
-		if p.MaxAttempts < 0 {
-			return errors.New("converter: reconnect attempts must be >= 0")
-		}
+	if p.MaxAttempts < 1 {
+		return errors.New("converter: reconnect attempts must be >= 1")
+	}
 
-		if p.InitialInterval <= 0 {
-			return errors.New("converter: reconnect initial interval must be positive")
-		}
+	if p.InitialInterval <= 0 {
+		return errors.New("converter: reconnect initial interval must be positive")
+	}
 
-		if p.BackoffFactor < 1 {
-			return errors.New("converter: reconnect backoff factor must be >= 1")
-		}
+	if p.BackoffFactor < 1 {
+		return errors.New("converter: reconnect backoff factor must be >= 1")
+	}
 
-		if p.MaxInterval < p.InitialInterval {
-			return errors.New("converter: reconnect max interval must be >= initial interval")
-		}
+	if p.MaxInterval < p.InitialInterval {
+		return errors.New("converter: reconnect max interval must be >= initial interval")
+	}
 
-		if p.TotalWindow <= 0 {
-			return errors.New("converter: reconnect total window must be positive")
-		}
+	if p.TotalWindow <= 0 {
+		return errors.New("converter: reconnect total window must be positive")
 	}
 
 	if o.Retry.MaxAttempts < 0 {
@@ -475,6 +479,7 @@ func setupTempDir(path string) (string, bool, error) {
 
 	name := probe.Name()
 	if err := probe.Close(); err != nil {
+		_ = os.Remove(name)
 		return "", false, fmt.Errorf("converter: temp dir %q: %w", path, err)
 	}
 

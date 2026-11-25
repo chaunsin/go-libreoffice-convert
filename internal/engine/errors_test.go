@@ -219,6 +219,41 @@ func TestIsRemoteExceptionNilType(t *testing.T) {
 	}
 }
 
+func TestNilErrorSafety(t *testing.T) {
+	var e *Error
+	if got := e.Error(); got != "<nil>" {
+		t.Fatalf("(*Error)(nil).Error() = %q, want %q", got, "<nil>")
+	}
+
+	if got := e.Unwrap(); got != nil {
+		t.Fatalf("(*Error)(nil).Unwrap() = %v, want nil", got)
+	}
+}
+
+func TestCodeOfConnectionPrecedesWrongPassword(t *testing.T) {
+	cases := []struct {
+		name  string
+		cause error
+	}{
+		{"net op error", &net.OpError{Op: "read", Err: io.EOF}},
+		{"eof", io.EOF},
+		{"urp closed", urp.ErrClosed},
+		{"disposed", remote("com.sun.star.lang.DisposedException")},
+		{"ctx canceled", context.Canceled},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wrapped := chainedError{sentinel: ErrWrongPassword, cause: tc.cause}
+
+			got := classify(OpLoad, "src.docx", wrapped)
+			if got.Code == CodeWrongPassword || got.IsReusable() {
+				t.Fatalf("classified as %s (reusable=%v), want non-reusable connection/timeout error", got.Code, got.IsReusable())
+			}
+		})
+	}
+}
+
 // remote builds a remote exception chain the way urp.Conn.deliver does.
 func remote(typeName string) error {
 	return &urp.RemoteError{Type: &unotype.Type{Class: unotype.ClassException, Name: typeName}, Message: "boom"}

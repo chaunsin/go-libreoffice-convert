@@ -6,6 +6,7 @@ package interaction
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,6 +34,7 @@ type Caller interface {
 // reverse calls and writes the reply asynchronously.
 type Interaction struct {
 	ctx     context.Context //nolint:containedctx // bound to the owning task so reverse calls honor its deadline
+	cancel  context.CancelFunc
 	caller  Caller
 	policy  Policy
 	log     *slog.Logger
@@ -68,11 +70,14 @@ func NewInteraction(ctx context.Context, c Caller, policy Policy, log *slog.Logg
 		ctx = context.Background()
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+
 	if policy == nil {
 		policy = AbortAllHandler{}
 	}
 	return &Interaction{
 		ctx:     ctx,
+		cancel:  cancel,
 		caller:  c,
 		policy:  policy,
 		log:     log,
@@ -99,6 +104,14 @@ func (i *Interaction) Handle(call *urp.IncomingCall) (*urp.Reply, error) {
 	}
 
 	i.mu.Lock()
+	select {
+	case <-i.done:
+		i.mu.Unlock()
+		i.replyVoid(call)
+		return nil, nil //nolint:nilnil // closed interactions reply immediately
+	default:
+	}
+
 	if len(i.queue) >= maxHandlerQueueLen {
 		i.mu.Unlock()
 		i.dropped.Add(1)
@@ -134,10 +147,14 @@ func (i *Interaction) SupportsInterface(iface *unotype.Type) bool {
 	return iface.Name == uno.XInterface.Name || iface.Name == uno.XInteractionHandler.Name
 }
 
-// Close stops the worker. Pending callbacks receive void replies from drain,
-// so a cancellation never leaves a peer waiting on a MUSTREPLY (SPEC §5.4).
+// Close stops the worker and cancels any in-flight reverse call or policy
+// callback. Pending callbacks receive void replies from drain, so cancellation
+// never leaves a peer waiting on a MUSTREPLY (SPEC §5.4).
 func (i *Interaction) Close() {
-	i.closeOnce.Do(func() { close(i.done) })
+	i.closeOnce.Do(func() {
+		i.cancel()
+		close(i.done)
+	})
 }
 
 // Evidence returns the current three-state evidence and its source type.
@@ -148,7 +165,7 @@ func (i *Interaction) Evidence() (Evidence, string) { return i.tracker.get() }
 func (i *Interaction) replyVoid(call *urp.IncomingCall) {
 	if err := i.caller.SendReplyAsync(call.TID, call.Method, nil, false); err != nil {
 		if i.log != nil {
-			i.log.WarnContext(i.ctx, "interaction: deferred reply failed", "error", err)
+			i.log.WarnContext(context.Background(), "interaction: deferred reply failed", "error", err)
 		}
 	}
 }
@@ -211,14 +228,15 @@ func (i *Interaction) process(call *urp.IncomingCall) {
 		return
 	}
 
-	ev := i.translate(ctx, reqRef)
-	logObserver(ctx, i.log, ev)
+	ev, conts := i.translate(ctx, reqRef)
+	logObserver(i.log, ev)
 
 	resp := i.policy.Handle(ctx, ev)
 	i.tracker.observe(ev, resp)
 
-	// Select the chosen continuation on the request object.
-	i.selectContinuation(ctx, reqRef, resp)
+	// Select the chosen continuation on the request object using the
+	// continuations already retrieved during translate.
+	i.selectContinuation(ctx, conts, resp)
 
 	i.replyVoid(call)
 }
@@ -233,10 +251,11 @@ func argInterface(call *urp.IncomingCall, i int) (unotype.Interface, bool) {
 	return ref, ok && ref.OID != ""
 }
 
-// translate turns the remote XInteractionRequest into a structured Event. Any
-// decoding failure yields an event with just the interface type (degradation,
-// never panic — AC-033).
-func (i *Interaction) translate(ctx context.Context, ref unotype.Interface) Event {
+// translate turns the remote XInteractionRequest into a structured Event and
+// returns the raw continuation sequence so selectContinuation can reuse it
+// without a duplicate getContinuations RPC. Any decoding failure yields an
+// event with just the interface type (degradation, never panic — AC-033).
+func (i *Interaction) translate(ctx context.Context, ref unotype.Interface) (Event, []any) {
 	ev := Event{}
 	if ref.Type != nil {
 		ev.Type = ref.Type.Name
@@ -247,11 +266,14 @@ func (i *Interaction) translate(ctx context.Context, ref unotype.Interface) Even
 		ev = applyRequestAny(ev, ret)
 	}
 
+	var seq []any
+
 	conts, _, err := i.caller.Call(ctx, ref.OID, ref.Type, uno.GetContinuations, nil)
 	if err == nil {
 		ev.Continuations = continuationNames(conts)
+		seq, _ = conts.([]any)
 	}
-	return ev
+	return ev, seq
 }
 
 // applyRequestAny fills Type/Mode/Document from the getRequest() any value. The
@@ -334,14 +356,8 @@ func continuationNames(v any) []string {
 // reports every continuation as XInteractionContinuation, so we identify a
 // password continuation by querying for XInteractionPassword; otherwise the
 // first continuation is used as a generic Abort/Approve on the policy's behalf.
-func (i *Interaction) selectContinuation(ctx context.Context, req unotype.Interface, resp Response) {
-	conts, _, err := i.caller.Call(ctx, req.OID, req.Type, uno.GetContinuations, nil)
-	if err != nil {
-		return
-	}
-
-	seq, ok := conts.([]any)
-	if !ok || len(seq) == 0 {
+func (i *Interaction) selectContinuation(ctx context.Context, seq []any, resp Response) {
+	if len(seq) == 0 {
 		return
 	}
 
@@ -426,4 +442,61 @@ func (i *Interaction) queryIface(ctx context.Context, ref unotype.Interface, ifa
 		return nil, false
 	}
 	return iface, true
+}
+
+// evidenceTracker is the shared per-load state that turns the sequence of
+// observed password events into the three-state Evidence. The handler updates
+// it; the engine reads it after a failed load.
+type evidenceTracker struct {
+	mu            sync.Mutex
+	state         Evidence
+	source        string
+	passwordGiven bool
+}
+
+func (t *evidenceTracker) observe(ev Event, resp Response) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if !IsPasswordEvent(ev.Type) {
+		return
+	}
+
+	if ev.Mode == "PASSWORD_REENTER" || (t.passwordGiven && ev.Mode == "PASSWORD_ENTER") {
+		t.state = EvidenceWrongPassword
+		t.source = ev.Type + "/reenter"
+		return
+	}
+
+	// First password request. If a password was supplied in the response,
+	// remember it so a subsequent ENTER request becomes WrongPassword.
+	if t.state == EvidenceNone {
+		t.state = EvidenceEncrypted
+		t.source = ev.Type
+	}
+
+	if resp.Choice == ChoicePassword && resp.Password != "" {
+		t.passwordGiven = true
+	}
+}
+
+func (t *evidenceTracker) get() (Evidence, string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	return t.state, t.source
+}
+
+// logObserver optionally emits a redacted observation line for an event. It
+// never logs a password or credential (SPEC §7.3).
+func logObserver(log *slog.Logger, ev Event) {
+	if log == nil {
+		return
+	}
+
+	log.InfoContext(context.Background(), "interaction: request observed",
+		"type", ev.Type,
+		"mode", ev.Mode,
+		"continuations", strings.Join(ev.Continuations, ","),
+	)
 }

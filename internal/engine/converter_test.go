@@ -639,6 +639,23 @@ func TestWithInteractionHandlerOption(t *testing.T) {
 	}
 }
 
+func TestCapabilitiesCanceledContext(t *testing.T) {
+	c := newPoolConverter(t, &scriptedSession{caps: scriptedCaps()})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := c.Capabilities(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Capabilities(canceled) err = %v, want context.Canceled", err)
+	}
+
+	cerr, ok := errors.AsType[*Error](err)
+	if !ok || cerr.Code != CodeTimeout {
+		t.Fatalf("Capabilities(canceled) classified as %+v, want CodeTimeout", cerr)
+	}
+}
+
 func scriptedCaps() *uno.Capabilities {
 	return uno.NewCapabilities(uno.RuntimeInfo{
 		ProductName: "LibreOffice",

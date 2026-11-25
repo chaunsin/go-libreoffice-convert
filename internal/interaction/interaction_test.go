@@ -74,10 +74,10 @@ func TestEvidenceTracker(t *testing.T) {
 		t.Fatalf("after rejected enter = %v", e)
 	}
 
-	tr.reset()
+	tr = &evidenceTracker{}
 
 	if e, _ := tr.get(); e != EvidenceNone {
-		t.Fatalf("after reset = %v", e)
+		t.Fatalf("after fresh tracker = %v", e)
 	}
 
 	// REENTER alone also means wrong password.
@@ -88,7 +88,7 @@ func TestEvidenceTracker(t *testing.T) {
 	}
 
 	// Non-password events do not affect evidence.
-	tr.reset()
+	tr = &evidenceTracker{}
 	tr.observe(Event{Type: "com.sun.star.task.ErrorCodeRequest"}, Response{Choice: ChoiceAbort})
 
 	if e, _ := tr.get(); e != EvidenceNone {
@@ -175,14 +175,19 @@ func (c *scriptedCaller) Call(_ context.Context, _ string, iface *unotype.Type, 
 	}
 }
 
-func (c *scriptedCaller) called(m *unotype.Method) bool { //nolint:funcorder // M6 helpers are grouped by protocol stage / test subject
+func (c *scriptedCaller) SendReplyAsync(tid string, m *unotype.Method, _ any, _ bool) error {
+	c.replies <- replyCall{tid: tid, method: m}
+	return nil
+}
+
+func (c *scriptedCaller) called(m *unotype.Method) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	return slices.Contains(c.calls, m)
 }
 
-func (c *scriptedCaller) queried(iface *unotype.Type) bool { //nolint:funcorder // test helper grouped with called()
+func (c *scriptedCaller) queried(iface *unotype.Type) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -192,11 +197,6 @@ func (c *scriptedCaller) queried(iface *unotype.Type) bool { //nolint:funcorder 
 		}
 	}
 	return false
-}
-
-func (c *scriptedCaller) SendReplyAsync(tid string, m *unotype.Method, _ any, _ bool) error {
-	c.replies <- replyCall{tid: tid, method: m}
-	return nil
 }
 
 var errDeferredReply = errors.New("deferred reply write failed")
@@ -403,17 +403,6 @@ func TestIsPasswordEventAndEvidenceString(t *testing.T) {
 	})
 	if got := p.Handle(context.Background(), Event{Type: "x"}); !called || got.Choice != ChoiceRetry {
 		t.Fatalf("PolicyFunc: called=%v resp=%+v", called, got)
-	}
-}
-
-func testHandleCall(tid string) *urp.IncomingCall { //nolint:funcorder // shared fixture for the handler tests below
-	return &urp.IncomingCall{
-		TID:        tid,
-		OID:        "exported",
-		Iface:      uno.XInteractionHandler,
-		Method:     uno.Handle,
-		FunctionID: 3,
-		Args:       []any{unotype.Interface{OID: "req1", Type: uno.XInteractionRequest}},
 	}
 }
 
@@ -647,5 +636,81 @@ func BenchmarkInteractionConstruction(b *testing.B) {
 	for b.Loop() {
 		h := NewInteraction(context.Background(), sc, AbortAllHandler{}, nil)
 		h.Close()
+	}
+}
+
+func TestInteractionSingleGetContinuationsAndCloseCancelsContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sc := &scriptedCaller{replies: make(chan replyCall, 4)}
+		h := NewInteraction(context.Background(), sc, AbortAllHandler{}, nil)
+
+		if _, err := h.Handle(testHandleCall("single-get-conts")); err != nil {
+			t.Fatalf("Handle: %v", err)
+		}
+
+		synctest.Wait()
+		<-sc.replies
+
+		sc.mu.Lock()
+		getContCalls := 0
+
+		for _, m := range sc.calls {
+			if m == uno.GetContinuations {
+				getContCalls++
+			}
+		}
+		sc.mu.Unlock()
+
+		if getContCalls != 1 {
+			t.Fatalf("GetContinuations calls = %d, want 1", getContCalls)
+		}
+
+		if h.ctx.Err() != nil {
+			t.Fatalf("ctx canceled before Close: %v", h.ctx.Err())
+		}
+
+		h.Close()
+
+		if !errors.Is(h.ctx.Err(), context.Canceled) {
+			t.Fatalf("ctx.Err() after Close = %v, want context.Canceled", h.ctx.Err())
+		}
+	})
+}
+
+func TestInteractionHandleCloseRace(t *testing.T) {
+	const (
+		workers        = 8
+		callsPerWorker = 20
+	)
+
+	sc := &scriptedCaller{replies: make(chan replyCall, workers*callsPerWorker)}
+	h := NewInteraction(context.Background(), sc, AbortAllHandler{}, nil)
+
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Go(func() {
+			for j := range callsPerWorker {
+				_, _ = h.Handle(testHandleCall(fmt.Sprintf("w%d-%d", w, j)))
+			}
+		})
+	}
+
+	h.Close()
+	wg.Wait()
+
+	// Drain replies for every Handle call; none may be stranded without a reply.
+	for range workers * callsPerWorker {
+		<-sc.replies
+	}
+}
+
+func testHandleCall(tid string) *urp.IncomingCall {
+	return &urp.IncomingCall{
+		TID:        tid,
+		OID:        "exported",
+		Iface:      uno.XInteractionHandler,
+		Method:     uno.Handle,
+		FunctionID: 3,
+		Args:       []any{unotype.Interface{OID: "req1", Type: uno.XInteractionRequest}},
 	}
 }

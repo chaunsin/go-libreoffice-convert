@@ -93,13 +93,11 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []Request) ([]Res
 		taskCtxs[i], cancels[i] = taskCtx, cancel
 	}
 
-	// cursor is owned by the single pump goroutine; processed[i] and results[i]
-	// are written by exactly one worker per index and read only after
-	// execWG.Wait(), which orders those writes before the reads. No extra locks
-	// are needed (m7).
+	// processed[i] and results[i] are written by exactly one worker per index
+	// and read only after execWG.Wait(), which orders those writes before the
+	// reads. No extra locks are needed (m7).
 	var (
 		processed = make([]bool, len(requests))
-		cursor    = 0
 		workers   = min(len(requests), c.workerLimit())
 		jobs      = make(chan int)
 		pumpWG    sync.WaitGroup
@@ -109,13 +107,10 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []Request) ([]Res
 	pumpWG.Go(func() {
 		defer close(jobs)
 
-		for cursor < len(requests) {
+		for i := range requests {
 			if ctx.Err() != nil {
 				return
 			}
-
-			i := cursor
-			cursor++
 
 			// Requests whose per-task context could not be built were already
 			// marked failed in the pre-loop. Dispatching them with a nil ctx
@@ -126,7 +121,6 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []Request) ([]Res
 
 			select {
 			case <-ctx.Done():
-				cursor--
 				return
 			case jobs <- i:
 			}
@@ -244,8 +238,13 @@ func (c *Converter) ConvertIter(ctx context.Context, in func(yield func(Request)
 			})
 		}()
 
-		for res := range c.ConvertStream(iterCtx, requests) {
+		out := c.ConvertStream(iterCtx, requests)
+		for res := range out {
 			if !yield(res, res.Err) {
+				cancel()
+
+				for range out {
+				}
 				return
 			}
 		}
