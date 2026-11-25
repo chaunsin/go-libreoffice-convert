@@ -11,6 +11,7 @@ import (
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 	"github.com/chaunsin/go-libreoffice-convert/internal/platform"
+	"github.com/chaunsin/go-libreoffice-convert/internal/runtime/standalone"
 	"github.com/chaunsin/go-libreoffice-convert/transport"
 )
 
@@ -128,6 +129,7 @@ func TestMapRuntimeError(t *testing.T) {
 		want ErrorCode
 	}{
 		{ModeStandalone, platform.ErrNotFound, ErrLibreOfficeNotFound},
+		{ModeStandalone, standalone.ErrProcessExited, ErrProcessExit},
 		{ModeRemote, transport.ErrSSHAuth, ErrSSHAuthentication},
 		{ModeRemote, transport.ErrConfig, ErrInvalidConfig},
 		{ModeStandalone, errors.New("start soffice: boom"), ErrProcessStart},

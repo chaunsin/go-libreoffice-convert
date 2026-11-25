@@ -11,6 +11,7 @@ import (
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 	"github.com/chaunsin/go-libreoffice-convert/internal/platform"
+	"github.com/chaunsin/go-libreoffice-convert/internal/runtime/standalone"
 	"github.com/chaunsin/go-libreoffice-convert/transport"
 )
 
@@ -206,9 +207,10 @@ func mapRuntimeError(mode Mode, err error) *Error {
 		return newError(ErrLibreOfficeNotFound, "runtime", "", err)
 	}
 
-	// TODO: map standalone.ErrProcessExited to ErrProcessExit (PROCESS_EXITED)
-	// once internal/runtime/standalone exports that sentinel (coordinated with
-	// worker-runtime-fixer).
+	if errors.Is(err, standalone.ErrProcessExited) {
+		return newError(ErrProcessExit, "runtime", "", err)
+	}
+
 	if mode == ModeStandalone {
 		return newError(ErrProcessStart, "runtime", "", err)
 	}
