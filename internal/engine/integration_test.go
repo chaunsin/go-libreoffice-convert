@@ -431,9 +431,12 @@ func TestIntegrationStreamSlowConsumer(t *testing.T) {
 // TestIntegrationConvertIterBreak verifies that breaking out of the range
 // loop releases the production without leaking the runtime.
 func TestIntegrationConvertIterBreak(t *testing.T) {
-	c := newConverterForTest(t)
-
+	// outdir must be registered before the converter so that the LIFO cleanup
+	// order closes the converter (and its LO session) before RemoveAll runs;
+	// otherwise LO still holds file handles on the PDFs and RemoveAll fails.
 	outdir := t.TempDir()
+
+	c := newConverterForTest(t)
 
 	in := func(yield func(Request) bool) {
 		for i := range 10 {
@@ -1054,12 +1057,33 @@ func newEncryptedFixtureWith(t *testing.T, endpoint, path, password, filter stri
 
 	url := fmt.Sprintf("uno:socket,host=%s,port=%s;urp;StarOffice.ComponentContext", "127.0.0.1", portOf(endpoint))
 
-	s, err := uno.Dial(ctx, url, testLogger())
-	if err != nil {
-		t.Fatalf("uno.Dial for fixture generation: %v", err)
+	// LO's protocol-property handshake can transiently fail when a previous
+	// connection was just torn down and LO's acceptor is still settling.
+	// Retry with brief back-off before surfacing the error (not a fixture bug).
+	const maxDialAttempts = 3
+
+	var s *uno.Session
+
+	for attempt := range maxDialAttempts {
+		var dialErr error
+
+		s, dialErr = uno.Dial(ctx, url, testLogger())
+		if dialErr == nil {
+			break
+		}
+
+		if attempt < maxDialAttempts-1 {
+			time.Sleep(time.Duration(attempt+1) * 100 * time.Millisecond)
+		} else {
+			t.Fatalf("uno.Dial for fixture generation: %v", dialErr)
+		}
 	}
 
-	defer func() { _ = s.Close() }()
+	defer func() {
+		if s != nil {
+			_ = s.Close()
+		}
+	}()
 
 	doc, err := s.LoadComponent(ctx, "private:factory/swriter", []any{
 		uno.PropertyValueOf("Hidden", unoBool(true)),
