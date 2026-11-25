@@ -42,7 +42,7 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 
 ## 2. 配置（根包 `options.go`）
 
-`Config` 字段（用 `WithConfig` 整体设置，或 `WithLogger` 注入日志）：
+`Config` 字段（用 `WithConfig` 整体设置，或用 `WithLogger` / `WithInteractionHandler` 注入；`WithConfig` 会保留通过后两者注入的值）：
 
 | 字段 | 说明 |
 | --- | --- |
@@ -52,11 +52,11 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `Pool` | `PoolConfig`：`MaxWorkers`/`QueueSize`/`MaxTasksPerWorker`/`MaxWorkerLifetime` |
 | `Timeout` | `TimeoutConfig`：`TaskTimeout`（每任务上限，与调用方 `ctx` 取最严格） |
 | `Limits` | `Limits`（纯值别名）：`MaxInputSize`/`MaxOutputSize`/`AllowedDirs`，安全上限（FR-12 / AC-018） |
-| `Stream` | `StreamConfig`（根包自有）：`BufferSize`/`SpillThreshold`/`MaxTempFileSize`/`TempFileQuota`/`Prefetch`/`TempDir`，staging 与背压（FR-19 / FR-20） |
+| `Stream` | `StreamConfig`（根包自有）：`BufferSize`/`SpillThreshold`/`MaxTempFileSize`/`TempFileQuota`/`Prefetch`/`TempDir`/`ExportWatchInterval`，staging 与背压（FR-19 / FR-20） |
 | `Health` | `HealthConfig`（根包自有）：`Interval`/`Timeout`/`Failures`，FR-08 健康仲裁节奏 |
 | `Reconnect` | `ReconnectPolicy`（根包自有）：`MaxAttempts`/`InitialInterval`/`BackoffFactor`/`MaxInterval`/`TotalWindow`，FR-09 重连退避 |
 
-`StandaloneConfig.RestartLimit`（≤0 默认 3）/`RestartBackoff`（≤0 默认 1s）约束 worker 进程意外退出后的重启；重启复用同一 loopback 端口，引擎重连重建 UNO 会话（design.md §6.1/§18.4）。`PoolConfig.QueueSize` 必须为正，池从不无界排队；`MaxTasksPerWorker`/`MaxWorkerLifetime` 为可选回收阈值（design.md §19），0 关闭。
+`StandaloneConfig.RestartLimit`（≤0 默认 3）/`RestartBackoff`（≤0 默认 1s）约束 worker 进程意外退出后的重启；重启复用同一 loopback 端口，引擎重连重建 UNO 会话（design.md §6.1/§18.4）。`PoolConfig.MaxWorkers` 须 ≥ 0 且不得超出有效 worker 数（Standalone 为 `max(1, WorkerCount)`，Remote 为 `len(Endpoints)`，0 取有效 worker 数）；`PoolConfig.QueueSize` 须 ≥ 0（0 使用引擎默认 1024，池从不无界排队）；`MaxTasksPerWorker`/`MaxWorkerLifetime` 为可选回收阈值（design.md §19），0 关闭。`ModeRemote` 要求 `Endpoints` 非空、每项 `Address` 非空，且 `SSH` 与自定义 `Transport` 至少配置其一并互斥。
 
 `Limits`/`Stream`/`Health`/`Reconnect` 的零值保持引擎默认；对应的 `With*` 选项（与 `WithConfig`/`WithLogger` 并列）：
 
@@ -73,6 +73,7 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `WithHealthCheck(interval, timeout, failures)` | 10s / 5s / 3 次 | 健康仲裁节奏（零值字段各自取默认） |
 | `WithReconnectPolicy(p)` | 3 次 / 200ms / ×2 / 5s / 30s | 重连退避（非零值时 `MaxAttempts≥1`、间隔为正、`BackoffFactor≥1`、`MaxInterval≥InitialInterval`、`TotalWindow>0`） |
 | `WithTaskTimeout(d)` | 90s | 每任务 L3 期限，与 `ctx`、`Options["timeout"]` 取最严格 |
+| `WithInteractionHandler(h)` | nil（不导出处理器） | 进程级默认交互策略（`InteractionHandler`）；请求级 `Request.InteractionHandler` / `Options["interactionHandler"]` 可覆盖。未注入时保持 v1.0 无头语义（AC-036） |
 
 非法值一律在 `New` 阶段以 `INVALID_CONFIG` 拒绝（AC-013），不推迟到首个任务。流式调优的完整语义见 [流式与缓冲策略](streaming.md)。
 
@@ -90,7 +91,7 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `InputFormat` | 仅信息性；引擎自动探测输入类型 |
 | `OutputFormat` | 目标格式，`.PDF` / ` PDF ` / `pdf` 等价；只参与能力表匹配 |
 | `Options` | 可选每任务设置（见下；未知键/类型不符在 `Convert` 拒绝） |
-| `Password` / `FilterName` / `Timeout` / `ReadOnly` / `Overwrite` / `InteractionHandler` | 类型化替代字段：非零值覆盖同名 `Options` 键（布尔用指针区分「未设置」与显式 false），推荐新代码使用 |
+| `Password` / `FilterName` / `Timeout` / `ReadOnly` / `Overwrite` / `InteractionHandler` | 类型化替代字段：非零值覆盖同名 `Options` 键（布尔用指针区分「未设置」与显式 false；负 `Timeout` 在校验阶段以 `INVALID_CONFIG` 拒绝），推荐新代码使用 |
 | `FilterData` | 按文档类型的导出参数 `map[string]any`（编码为 `sequence<PropertyValue>`） |
 | `LoadOptions` | 可选加载属性 `map[string]any`（`Hidden`/`MacroExecutionMode`/`UpdateDocMode` 由引擎固定，不可覆盖；`Password`/`ReadOnly` 键也被拒绝——它们由 `Options["password"]`/`Options["readOnly"]` 专有，重复键会在 wire 上冲突） |
 
@@ -103,6 +104,7 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `"readOnly"` | `bool` | 只读加载，建议 true 避免 LO 生成锁文件。**SDK 零值为 false；`lo-convert` CLI 默认 true（安全默认），两者差异是显式设计** |
 | `"overwrite"` | `bool` | 是否允许替换已存在的目标路径（默认 `true`）；为 `false` 时若 path 模式的目标已存在则拒绝替换（`INVALID_CONFIG`）。`DestinationWriter` 模式没有目标路径，该键不适用 |
 | `"timeout"` | `time.Duration` | 每任务期限（L2） |
+| `"interactionHandler"` | `InteractionHandler` | 每任务交互策略，覆盖 `WithInteractionHandler` 进程级默认 |
 
 `Result`：`InputPath/OutputPath/InputFormat/OutputFormat`、`FilterName`（引擎实际解析使用的内部过滤器）、`Size`、`Duration`（端到端墙钟）、`LoadDuration`/`ExportDuration`（加载/导出阶段耗时，FR-06 基准用）、`OutputValidated`（静态签名表是否校验了输出；未注册格式降级为存在+非空并标 false，A10）、`WorkerID`、`LibreOfficeVersion`、`Err`（批量/流式/迭代器的单项失败，nil 即成功）、`Status`（终态 `TaskStatus`，见 §3.2）。`Convert` 同时把失败作为第二个返回值。
 
@@ -135,6 +137,18 @@ req := &loconvert.Request{
 
 **Unknown 处置建议**：Unknown 表示远端效果无法确认——输出文件可能已生成或部分生成。其中 `finalize` 阶段的 Unknown 是**本地目标写入不确定**（远端导出已成功确认，输出文件已生成并通过校验；不确定来源是 `ctx` 取消及 `DestinationWriter` 返回的连接类错误）。**调用方不应盲目重试**，应先检查目标路径（存在性/大小/签名）再决定后续动作。引擎对不确定失败仍按 FR-08 排空/回收 Worker，交健康检查仲裁。`Metrics().TasksUnknown` 统计这类任务，是 `TasksFailed` 的**子集**（不确定结果仍计为失败，既有计数语义不变）。
 
+### 3.3 交互策略（`InteractionHandler`，M6）
+
+通过 `WithInteractionHandler(h)`（进程级默认）或 `Request.InteractionHandler` / `Options["interactionHandler"]`（每任务覆盖）注入程序化交互策略后，SDK 会在加载阶段导出 `XInteractionHandler` 接收 LibreOffice 的反向回调（不阻塞弹窗）：
+
+- `InteractionHandler`：`Handle(ctx context.Context, ev InteractionEvent) InteractionResponse`（可用 `InteractionHandlerFunc` 适配函数）；回调耗时计入任务期限，禁止无限阻塞。
+- `InteractionEvent`：脱敏交互事件，含 `Type`（如 `"com.sun.star.task.DocumentPasswordRequest2"`）、`Document`、`Mode`（`"PASSWORD_CREATE"` / `"PASSWORD_ENTER"` / `"PASSWORD_REENTER"` 或空）与 `Continuations`；**绝不携带密码或凭据**。
+- `InteractionResponse`：`{Choice InteractionChoice, Password string}`，零值（`InteractionDefault`）表示未处理、引擎回落默认中止（abort）。`InteractionChoice` 枚举包含 `InteractionDefault`、`InteractionApprove`、`InteractionDisapprove`、`InteractionAbort`、`InteractionRetry`、`InteractionPassword`。
+- 三个内置策略（`interaction.go`）：
+  - `AbortAllInteractionHandler`：一律返回 `InteractionAbort`（与未注入时的 v1.0 无头语义一致）。
+  - `ObserveInteractionHandler`（`NewObserveInteractionHandler()`，并发安全的 `Events()`）：记录所有脱敏事件并一律 abort，用于诊断（对应 CLI `--interaction-policy=observe`）。
+  - `PasswordAwareInteractionHandler`（`NewPasswordAwareInteractionHandler(password)`）：对密码家族事件回复密码；当 `Mode == "PASSWORD_REENTER"` 时中止并返回 `WRONG_PASSWORD`，其余一律 abort（对应 CLI `--interaction-policy=password`）。
+
 ## 4. API 一览
 
 | 方法 | 语义 |
@@ -142,7 +156,7 @@ req := &loconvert.Request{
 | `Convert(ctx, *Request) (*Result, error)` | 单任务完整生命周期 |
 | `ConvertBatch(ctx, []*Request) ([]*Result, error)` | 等长同序，单项失败在 `Result.Err`；整体 `error` 仅表整体不可用（全部 `SDK_CLOSED`/`WORKER_UNHEALTHY`）。`ctx` 取消停止派发，未派发项带 `ctx` 错误；已派发任务脱离批次取消，但仍受调用方 Deadline 约束（取调用方 Deadline / `Request.Timeout` / `WorkerTimeout` 最严者） |
 | `ConvertStream(ctx, <-chan *Request) <-chan *Result` | 逐项产出、同序、背压、`ctx` 取消停止生产 goroutine；关闭输入 channel 结束流；**已关闭的 Converter 恰好发一条 `Result{Err: SDK_CLOSED}` 后关闭结果通道**（与 `ConvertBatch` 对齐）；根包校验失败的项保留原始根包错误 |
-| `ConvertIter(ctx, func(yield func(*Request) bool)) iter.Seq2[*Result, error]` | 迭代器形式，break 即取消生产 |
+| `ConvertIter(ctx, iter.Seq[*Request]) iter.Seq2[*Result, error]` | 迭代器形式，break 即取消生产 |
 | `HealthCheck(ctx) error` | 是否有健康 Worker 可达 |
 | `Version() VersionInfo` | 连接时捕获的 LibreOffice 版本；RefreshCapabilities 成功后同步刷新（A7） |
 | `Capabilities(ctx) (*Capabilities, error)` | 不可变能力快照视图（含 Filter 表与 `Platform` 字段） |
@@ -194,8 +208,8 @@ CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--pas
 | `INVALID_CONFIG` | `ErrInvalidConfig` | 配置/路径/Options 键值拒绝 |
 | `LO_NOT_FOUND` | `ErrLibreOfficeNotFound` | Standalone 探测不到 soffice |
 | `PROCESS_START_FAILED` | `ErrProcessStart` | Standalone 启动失败 |
-| `PROCESS_EXITED` | `ErrProcessExit` | 自有进程意外退出 |
-| `TRANSPORT_DIAL_FAILED` | `ErrTransportDial` | TCP 拨号失败 |
+| `PROCESS_EXITED` | `ErrProcessExit` | 自有进程意外退出（`standalone.ErrProcessExited` 已导出，根包 `mapRuntimeError` 预留待合入后接入） |
+| `TRANSPORT_DIAL_FAILED` | `ErrTransportDial` | TCP 拨号失败（仅限 `dial` 操作，避免将读/写断连误报为拨号失败） |
 | `SSH_AUTH_FAILED` | `ErrSSHAuthentication` | SSH 公钥认证失败 |
 | `SSH_HOST_KEY_INVALID` | `ErrSSHHostKey` | Host Key 校验失败 |
 | `SSH_FORWARD_FAILED` | `ErrSSHForward` | SSH 端口转发被拒 |

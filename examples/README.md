@@ -26,7 +26,7 @@ go run ./examples scenes      # 列出全部场景
 | `filter-data` | 按文档类型的个性化导出参数：`Request.FilterData`（`PageRange`/`Quality`/`ExportBookmarks`）编码为 `sequence<PropertyValue>`；根包另有类型化助手 `loconvert.PDFExportOptions` |
 | `batch` | `ConvertBatch` 等长同序、单项失败落在 `Result.Err`（其中一个请求故意指向不存在的文件） |
 | `pipeline` | `ConvertStream` 提交 20 个请求 + 慢消费，演示逐项产出与背压；注释说明 `ctx` 取消行为 |
-| `iter` | `ConvertIter`（`iter.Seq2`），消费 3 个后 `break` 取消剩余生产（取消后在途任务按各自期限收敛，出现 `CONNECTION` 日志属预期） |
+| `iter` | `ConvertIter`（`iter.Seq2`），消费 3 个后 `break` 取消剩余生产与在途任务（取消传播中止在途调用，出现 `CONNECTION` 日志属预期） |
 | `capabilities` | `Runtime` / `Capabilities` / Filter 表 / `RefreshCapabilities`，BuildID/Platform 恒空的原因（无稳定远端 UNO 来源，PRD H8） |
 | `options` | 生产级配置（根包 `With*` 选项）：`WithLogger`、`WithTaskTimeout`、`WithHealthCheck`、`WithReconnectPolicy`、`WithLimits` 目录白名单与大小上限、缓冲/spill/配额、`WithTempDir`；非法值在 `New` 即拒绝 |
 | `errors` | 错误分类：`*loconvert.Error` 的公共 `Code`/`Op` 与 `errors.Is(err, &loconvert.Error{Code: ...})`（不存在的源→`INVALID_CONFIG`、未知格式→`UNSUPPORTED_FORMAT`、已取消的 ctx→`CONVERSION_CANCELED`） |
@@ -41,6 +41,7 @@ go run ./examples scenes      # 列出全部场景
 | 变量 | 默认 | 用途 |
 | --- | --- | --- |
 | `LO_ENDPOINT` / `EXAMPLE_ENDPOINT` | `127.0.0.1:2002` | URP endpoint（`LO_ENDPOINT` 优先） |
+| `LO_EXECUTABLE` | 自动探测 `soffice` | 仅 `standalone` 场景使用，显式覆盖本机 LibreOffice 可执行文件路径 |
 | `EXAMPLE_FIXTURE_DIR` | `internal/engine/testdata`（自动兼容包目录内运行） | 从仓库外运行时指定素材目录 |
 | `EXAMPLE_ENDPOINTS` | 未设置（退化为单 endpoint 并明确提示） | `multiworker` 场景的逗号分隔 endpoint 列表 |
 

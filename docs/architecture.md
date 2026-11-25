@@ -49,7 +49,7 @@ cmd/lo-convert/ ──→ loconvert（根包，公共 SDK）
 ## 2. 启动时序（`NewWithContext`）
 
 ```
-Config 校验（WithConfig 保留 WithLogger 注入）
+Config 校验（校验 ModeRemote 端点/传输与 MaxWorkers 上限；WithConfig 保留 WithLogger 与 WithInteractionHandler 注入）
   → buildRuntime：Standalone（发现/启动自有进程）或 Remote（校验 Transport）
   → rt.Start(ctx)                   启动可取消
   → buildEngine：engine.WithTransportDial(rt.Transport()) + 调优选项
@@ -98,7 +98,7 @@ Config 校验（WithConfig 保留 WithLogger 注入）
 
 - `workerLimit` 来自 `Options.MaxWorkers`（默认 endpoint 数）；手工构造的测试 Converter 回退到 `cap(sem)`。
 - `prefetch` 不再校验 `<= MaxWorkers`：它是队列深度而非并发度；零值使用默认 2。
-- 流式通过输入泵 + 执行池 + 保序发射器实现背压；消费者停止时继续排空，避免执行 goroutine 阻塞在已关闭通道上。
+- 流式通过输入泵 + 执行池 + 保序发射器实现背压；根包预校验失败的请求不进入引擎，由根包按序号保序归并；消费者停止时继续排空，避免执行 goroutine 阻塞在已关闭通道上。
 
 ## 5. Worker 状态机与重连（FR-08/FR-09）
 
@@ -129,7 +129,7 @@ Config 校验（WithConfig 保留 WithLogger 注入）
 - 刷新只发生在显式 `RefreshCapabilities()` 或重连成功后；显式刷新并发遍历所有未移除 Worker 并用 `errors.Join` 汇总失败（一轮往返而非 N 轮）；任务绑定发起时快照。
 - `RuntimeInfo` 读 `/org.openoffice.Setup/Product` 的 `ooName` / `ooSetupVersionAboutBox`；BuildID 与 Platform 恒空（无稳定远端来源，PRD H8）。
 - 协议边界错误统一由 `urp.MarkProtocol` / `uno` 标记，`codeOf` 只看类型与哨兵，不依赖 `"urp: "` / `"uno: "` 文本前缀。
-- UNO 会话按内容类缓存文档服务名列表（class hint 来自本地内容嗅探，非扩展名），命中时跳过远程服务名查询；随能力刷新（`DiscoverCapabilities`）/重连（新 Session）/关闭失效，上限 16 条。hint 仅作缓存 key，Filter 仍由运行时 `DocumentService` 决定（见 decisions §6.25）。带自定义 MediaDescriptor `LoadOptions` 的请求不走该缓存：LoadOptions 可改变加载出的文档类型，此时 hint 不可信，直接走权威查询且不写缓存。
+- UNO 会话按内容类缓存文档服务名列表（class hint 来自本地内容嗅探，非扩展名），命中时跳过远程服务名查询；随能力刷新（`DiscoverCapabilities`）/重连（新 Session）/关闭失效（`servicecache` 带 `epoch` 防护消除重置期间的过期写回竞态），上限 16 条。hint 仅作缓存 key，Filter 仍由运行时 `DocumentService` 决定（见 decisions §6.25）。带自定义 MediaDescriptor `LoadOptions` 的请求直接跳过 `container.Classify` 嗅探与服务名缓存：LoadOptions 可改变加载出的文档类型，此时 hint 不可信，直接走权威查询且不写缓存。
 
 ## 7. 错误分类（FR-07 / A13）
 
@@ -150,11 +150,11 @@ Config 校验（WithConfig 保留 WithLogger 注入）
 | 层 | 加固点 |
 | --- | --- |
 | `internal/unotype` | 类型解析有界（深度 ≤8 / 名长 ≤4096 / 注册表 ≤4096） |
-| `internal/urp` | sequence 预分配收紧；写缓存事务化；pending TTL 30s；写队列上限 1024；TCP dial 10s；`frame` 缓冲用 `sync.Pool` 复用，写入后归还 |
-| `internal/uno` | 远程引用全部 `defer Release`；`NewCapabilities` 深拷贝；协议错误类型化标记 |
-| `internal/worker` | dial 由 `DialTimeout` 兜底；并发启动拨号；`Close` 用 `errors.Join`；能力刷新并发化；`WorkerStats()` 暴露逐 Worker 状态 |
-| `internal/engine` | staging ctx 感知 + `IOLeaks` 可观测；白名单在文件操作前再解析（TOCTOU）；读侧加载前 `sourceRef` + `verifySource`（`Lstat/Stat/SameFile` + 白名单再解析）复核符号链接/inode 替换，复核点紧贴 `LoadComponent`（残余窗口见 `decisions-and-open-questions.md` §6.19）；`LoadOptions` 拒绝重复敏感键；导出看门狗增长期紧盯/稳定期退避；zip 嗅探有界；`Overwrite=false` 双重检查；fsync 持久化；Metrics 增准入/Worker/导出耗时维度；成功日志 Debug、失败 Warn |
-| `internal/runtime/standalone` | 独立进程组，SIGTERM→SIGKILL 按 `kill(-pgid)` 回收；RuntimeDir/ProfileDir 强制 `0700` |
+| `internal/urp` | sequence 预分配收紧；写缓存基于 `cacheUndo` 日志事务化回滚；pending TTL 30s；写队列上限 1024；TCP dial 10s；`frame` 缓冲用 `sync.Pool` 复用（写入后归还，超大帧 `>64 KiB` 丢弃）；`modeInit` 消除 `readLoop`/握手竞态 |
+| `internal/uno` | 远程引用全部 `defer Release`（含枚举探针逐项立即释放）；`NewCapabilities` 深拷贝；协议形状违约统一 `urp.MarkProtocol` 标记；服务名缓存带 `epoch` 防 ABA 过期写回 |
+| `internal/worker` | dial 由 `DialTimeout` 兜底；并发启动拨号；`Close` 用 `errors.Join` 并以 `stopContext()` 取消在途探针/重连；`w.state` 单一状态源原子转入重连；能力刷新并发化；`WorkerStats()` 暴露逐 Worker 状态 |
+| `internal/engine` | staging `runIO` 无缓冲 channel + `abandoned` 清理防超时泄漏、ctx 感知 + `IOLeaks` 可观测；白名单在文件操作前再解析（TOCTOU）；读侧加载前 `sourceRef` + `verifySource`（`Lstat/Stat/SameFile` + 白名单再解析）复核符号链接/inode 替换，复核点紧贴 `LoadComponent`（残余窗口见 `decisions-and-open-questions.md` §6.19）；`LoadOptions` 拒绝重复敏感键；导出看门狗增长期紧盯/稳定期退避；zip 嗅探入口与解压大小双重有界；`Overwrite=false` 用 `os.Lstat` 双重检查；fsync 持久化；Metrics 增准入/Worker/导出耗时维度；成功日志 Debug、失败 Warn |
+| `internal/runtime/standalone` | 独立进程组，SIGTERM→SIGKILL 按 `kill(-pgid)` 回收（`Pid<=0` 防护）；`RuntimeDir`/`ProfileDir` 强制 `0700` 且将 `dirs.tmp` 注入子进程 `TMPDIR`/`TEMP`/`TMP`；`waitReady` 提前退出包装 `ErrProcessExited`（待根包 `mapRuntimeError` 合入后接入） |
 
 - **Standalone 端口冒充残余风险（C14，已接受）**：`allocPort` 先绑定 `127.0.0.1:0` 取端口再关闭，关闭与 LO 重新绑定之间存在 TOCTOU 窗口，同主机具备 loopback 绑定权限的进程可抢占并冒充 LO。无 portable 修复（LO 自管 acceptor，TCP loopback 不提供可校验监听方 PID 的对端凭证）。缓解体现在检测而非阻止：`waitReady` 端口探测只能证明有进程监听，身份/协议校验依赖引擎后续的 UNO/URP 握手（协议属性协商 + `StarOffice.ComponentContext` 解析）——不实现 URP 的占位进程会在会话建立时失败，但能实现 URP 并提供组件上下文的本地攻击者仍可冒充。因此 Standalone 仅建议在受信任的单租户主机使用（design.md §6.6、deployment.md §1）。
 

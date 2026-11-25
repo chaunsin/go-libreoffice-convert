@@ -4,20 +4,21 @@
 
 ## 1. 连接与握手
 
-- UNO URL：`uno:socket,host=127.0.0.1,port=2002;urp;StarOffice.ComponentContext`。URP 层只做 TCP 连接、不启动进程（进程管理属 Standalone 运行时层，D14）；URL 解析口径与官方 `unourl.cxx` / `connector.cxx` 逐行核对（M0 结论）。初始 TCP 拨号默认 **10s 超时**（`urp/conn.go` `dialTimeout`）；worker 池另以 `DialTimeout`（默认 15s）约束「拨号 + 握手 + 能力发现」整体，后台 `context.Background` 也不会无界挂起。
-- `urp/handshake.go` 完成协议握手并解析 `StarOffice.ComponentContext` 初始对象引用；`urp/conn.go` 维护长连接、请求/回复匹配与关闭语义，**TCP_NODELAY 已确认非问题**。
-- M0 门槛（AC-001）：完整会话初始化 + 一次无参 UNO 调用，返回值与官方 SDK 客户端一致；golden 向量取自官方实现真实字节流，保存在 `uno/wirecapture_test.go` / `urp/realwire_test.go`，非手写猜测。
+- UNO URL：`uno:socket,host=127.0.0.1,port=2002;urp;StarOffice.ComponentContext`。URP 层只做 TCP 连接、不启动进程（进程管理属 Standalone 运行时层，D14）；URL 解析口径与官方 `unourl.cxx` / `connector.cxx` 逐行核对（M0 结论）。初始 TCP 拨号默认 **10s 超时**（`internal/urp/conn.go` `dialTimeout`）；worker 池另以 `DialTimeout`（默认 15s）约束「拨号 + 握手 + 能力发现」整体，后台 `context.Background` 也不会无界挂起。
+- `internal/urp/handshake.go` 完成协议握手并解析 `StarOffice.ComponentContext` 初始对象引用；`internal/urp/conn.go` 维护长连接、请求/回复匹配与关闭语义，**TCP_NODELAY 已确认非问题**。
+- M0 门槛（AC-001）：完整会话初始化 + 一次无参 UNO 调用，返回值与官方 SDK 客户端一致；golden 向量取自官方实现真实字节流，保存在 `internal/uno/wirecapture_test.go` / `internal/urp/message_test.go`（及 `internal/urp/encode_test.go`），非手写猜测。
 - 连接断开由 `internal/urp.ErrClosed` / `*net.OpError` / `io.EOF` 上抛，`internal/engine` 映射为 `CONNECTION`，`internal/worker` 触发重连。
 
-## 2. 消息与编解码（`urp/`）
+## 2. 消息与编解码（`internal/urp/`）
 
 | 文件 | 职责 |
 | --- | --- |
-| `message.go` / `reader.go` / `writer.go` | 消息头、请求/回复帧、块读取与写入 |
-| `encode.go` / `decode.go` | 标量、`Any`、`Struct`、`Sequence`、接口引用、异常回复的编解码；`encode.go` 含 `simpleClass` 线编码谓词（D20） |
-| `type.go` | 协议私有类型（握手 / CurrentContext）；UNO 类型词汇、注册表、内置类型、序列类型构造在 `internal/unotype`（D20） |
-| `cache.go` | 类型/对象缓存，避免重复解析 |
-| `conn.go` / `handshake.go` | 连接生命周期、握手、请求分发；`conn.go` 另含导出对象表、入站回调队列与延迟回复 |
+| `message.go` / `reader.go` / `writer.go` | 消息头、请求/回复帧、块读取与写入；`writer.go` 含大帧归还阈值丢弃（`> 64 KiB` 不回池） |
+| `encode.go` / `decode.go` | 标量、`Any`、`Struct`、`Sequence`、接口引用、异常回复的编解码；`encode.go` 含 `simpleClass` 线编码谓词（D20）与空 `tid`/`any<any>` 拒绝 |
+| `type.go` | 协议私有类型（握手 / CurrentContext、`XProtocolProperties` 常量与方法表）；UNO 类型词汇、注册表、内置类型、序列类型构造在 `internal/unotype`（D20） |
+| `errors.go` | `ErrProtocol` / `ProtocolError` / `MarkProtocol`（供上层 `errors.Is(err, urp.ErrProtocol)` 分类），以及 `ErrClosed` / `ErrQueueFull` / `RemoteError` / `remoteException` |
+| `cache.go` | 基于定长槽位与侵入式双向链表的类型/对象 LRU 缓存（配合 `cacheUndo` 日志实现零堆克隆事务回滚） |
+| `conn.go` / `handshake.go` | 连接生命周期、握手（含 `modeInit` / `started` 状态门控）、请求分发；`conn.go` 另含导出对象表、入站回调队列与延迟回复 |
 | `export.go` | `ExportedObject` / `IncomingCall` / 客户端命名空间 OID（M6 双向能力） |
 
 编解码规则：复合类型的字段按 **基类成员在前、自身成员按 IDL 声明顺序**（`marshal.cxx:272-296`、`unmarshal.cxx:463-484`）排列；未知类型名**报错而非猜测**（PRD H8）。协议层不打印日志、不理解业务语义。
@@ -55,10 +56,10 @@ type Method struct { Name; FunctionID; In; Out; Return; OneWay; Exceptions }
 ```
 
 - `MemberTypes()` 递归展开基类成员，保证异常/结构体解码顺序正确。
-- Registry 链：`unotype.NewRegistry()`（内置+核心类型）→ `urp.NewRegistry()`（+协议类型，握手自足）→ `uno.NewRegistry()`（+业务类型）；`NewConn` / `Dial` / `DialConn` 接受 `*unotype.Registry`。Lookup 错误消息保留 `"urp: "` 前缀（presentation detail，调用方用 `errors.Is` 分类）。
-- **FunctionID 编号规则**（`cppu/source/typelib/typelib.cxx:297-359`）：按 `ppAllMembers` 顺序编号，基接口方法在前、自身方法按 IDL 声明顺序，且读写属性各占额外槽位；`XInterface` 贡献 `queryInterface=0`、`acquire=1`（保留）、`release=2`。所有方法 ID 均从官方 IDL 核验并在 `uno/interfaces_test.go` 锁定，再经真实 Runtime 验证。
+- Registry 链：`unotype.NewRegistry()`（内置+核心类型）→ `urp.NewRegistry()`（+协议类型，握手自足）→ `uno.NewRegistry()`（+业务类型）；`NewConn` / `Dial` / `DialConn` 接受 `*unotype.Registry`。`unotype.Registry.Lookup` 错误消息带 `"unotype: "` 前缀（presentation detail；协议边界错误由 `urp.MarkProtocol` 标记，调用方统一用 `errors.Is(err, urp.ErrProtocol)` 分类，不匹配文本前缀）。
+- **FunctionID 编号规则**（`cppu/source/typelib/typelib.cxx:297-359`）：按 `ppAllMembers` 顺序编号，基接口方法在前、自身方法按 IDL 声明顺序，且读写属性各占额外槽位；`XInterface` 贡献 `queryInterface=0`、`acquire=1`（保留）、`release=2`。所有方法 ID 均从官方 IDL 核验并在 `internal/uno/interfaces_test.go` 锁定，再经真实 Runtime 验证。
 
-## 4. 接口与方法表（`uno/interfaces.go`）
+## 4. 接口与方法表（`internal/uno/interfaces.go`、`internal/uno/interaction.go`）
 
 已注册并实测的接口（均基于稳定 UNO 接口，不按版本分支）：
 
@@ -68,11 +69,15 @@ type Method struct { Name; FunctionID; In; Out; Return; OneWay; Exceptions }
 | `XStorable` | 导出 | `storeToURL` |
 | `XCloseable` / `XComponent` | 关闭 / 释放 | `close(false)`、`dispose` |
 | `XServiceInfo` | 读加载文档的服务名 | `getSupportedServiceNames` |
-| `XMultiServiceFactory` / `XMultiComponentFactory` | 创建服务（配置提供者等） | `createInstanceWithArguments`、`createInstanceWithContext` |
-| `XNameAccess` / `XElementAccess` | 配置节点、FilterFactory/TypeDetection 条目 | `getByName`、`getElementNames` |
+| `XMultiServiceFactory` / `XMultiComponentFactory` | 创建服务（配置提供者等） | `createInstanceWithArguments`、`createInstanceWithContext`、`createInstanceWithArgumentsAndContext`、`getAvailableServiceNames` |
+| `XNameAccess` / `XElementAccess` | 配置节点、FilterFactory/TypeDetection 条目 | `getByName`、`getElementNames`、`hasByName` |
 | `XDesktop` / `XEnumerationAccess` / `XEnumeration` | 「可接受新加载」探针 | `getComponents`、`createEnumeration`、`hasMoreElements`、`nextElement` |
+| `XInteractionHandler` | 客户端导出交互处理器（LO 反向回调入口） | `handle` |
+| `XInteractionRequest` | 交互请求对象 | `getRequest`、`getContinuations` |
+| `XInteractionContinuation` / `XInteractionApprove` / `XInteractionDisapprove` / `XInteractionAbort` / `XInteractionRetry` | 交互续延与选择子接口 | `select` |
+| `XInteractionPassword` | 密码交互续延接口 | `select`、`setPassword`（`SetPassword`） |
 
-结构体/异常：`PropertyValue`、`NamedValue`、`PropertyState`、`IOException`、`IllegalArgumentException`、`DisposedException`、`CloseVetoException`、`NoSuchElementException`、`WrappedTargetException`，以及密码交互异常链（`PasswordRequest` / `DocumentPasswordRequest(2)` / `DocumentMSPasswordRequest(2)` / `ClassifiedInteractionRequest` / `InteractionClassification` / `PasswordRequestMode`）。
+结构体/异常：`PropertyValue`、`NamedValue`、`PropertyState`、`IOException`、`IllegalArgumentException`、`DisposedException`、`CloseVetoException`、`NoSuchElementException`、`WrappedTargetException`；密码交互异常链（`PasswordRequest` / `DocumentPasswordRequest(2)` / `DocumentMSPasswordRequest(2)` / `ClassifiedInteractionRequest` / `InteractionClassification` / `PasswordRequestMode`）；以及 `internal/uno/interaction.go` 注册的交互异常族（`ErrorCodeRequest` / `ErrorCodeRequest2`、`DocumentMacroConfirmationRequest`、`InteractiveIOException` / `InteractiveAugmentedIOException`，及辅助类型 `XStorage` / `XCertificate` / `XGraphic` / `DocumentSignatureInformation` / `IOErrorCode`，须在 `NewConn` 前注册以保证 `getRequest()` 遇未知交互请求时降级为 `"unhandled"` 而不撕断 bridge）。
 
 媒体描述符常量（官方 IDL 核验）：`MacroExecutionMode.NEVER_EXECUTE = 0`、`UpdateDocMode.NO_UPDATE = 0`；Filter 位含 `EXPORT` / `DEFAULT`（`writer_pdf_Export` 实测 `Flags=0x80042`）。
 
@@ -85,10 +90,10 @@ TypeDetection.getByName(Type) → Extensions 关联 → 规范化后并入 Filte
 ```
 
 - 26.8.3.1 实测 **252 个 Filter**；每个文档服务对 PDF 只有唯一 EXPORT Filter。
-- `uno/filter.go` 的 `NormalizeFormat` / `ResolveFilter` 是纯函数：显式 `FilterName` 优先，否则按规范化后的扩展名/内部 Type 精确匹配，多个候选时 `DEFAULT` 消歧，仍歧义则报 `ErrAmbiguousFilter` 并列出候选。
+- `internal/uno/filter.go` 的 `NormalizeFormat` / `ResolveFilter` 是纯函数：显式 `FilterName` 优先，否则按规范化后的扩展名/内部 Type 精确匹配，多个候选时 `DEFAULT` 消歧，仍歧义则报 `ErrAmbiguousFilter` 并列出候选。
 - 能力快照不可变、访问器深拷贝；`Extensions` 等字段**只来自 TypeDetection 关联**，不虚构。
 
-## 6. 文件 URL（`uno/url.go`）
+## 6. 文件 URL（`internal/uno/url.go`）
 
 本地路径转 `file://` URL 时按官方 `unourl.cxx` 口径编码；实测中文、空格、`#` 路径均可正常加载/导出（M2 验收：`样 本#1.docx` → `中文 输出#1.pdf`）。目录白名单与符号链接穿越由 `internal/engine/limits.go` 在 URP 调用前拦截，不向 LO 传递任意用户 URL。
 
@@ -106,5 +111,5 @@ TypeDetection.getByName(Type) → Extensions 关联 → 规范化后并入 Filte
 ## 8. 参考
 
 - 官方文档/源码：`references/libreoffice/core` 下 `offapi/com/sun/star/**/*.idl`、`udkapi/com/sun/star/**/*.idl`、`cppuhelper/source/`、`remotebridges/`（sparse-checkout，本地研究用）。
-- 测试向量：`urp/*_test.go`（golden 字节流）、`uno/wirecapture_test.go`、`uno/conversion_test.go`（真实 Runtime 接口编号验证）。
+- 测试向量：`internal/urp/*_test.go`（`message_test.go` / `encode_test.go` 等 golden 字节流）、`internal/uno/wirecapture_test.go`、`internal/uno/conversion_test.go`（真实 Runtime 接口编号验证）、`internal/uno/interfaces_test.go`（FunctionID 与 IDL 锁定）。
 - 决策与偏差：`docs/decisions-and-open-questions.md` §5/§6。

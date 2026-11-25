@@ -27,13 +27,13 @@
 | 接口 | 形态 | 语义 |
 | --- | --- | --- |
 | `ConvertStream(ctx, <-chan *Request) <-chan *Result` | channel | 逐项产出、**输入同序**、并发 ≤ `MaxWorkers`、in-flight ≤ `MaxWorkers + Prefetch` |
-| `ConvertIter(ctx, func(yield func(*Request) bool)) iter.Seq2[*Result, error]` | 迭代器 | `ConvertStream` 的薄适配；break 出循环即取消生产与在途任务 |
+| `ConvertIter(ctx, iter.Seq[*Request]) iter.Seq2[*Result, error]` | 迭代器 | `ConvertStream` 的薄适配；break 出循环即取消生产与在途任务 |
 | `ConvertBatch(ctx, []*Request) ([]*Result, error)` | 切片 | 小批量便利接口；等长同序，单项失败不中断 |
 
 - **背压**：输入读取、任务派发、结果写出都受通道容量约束；消费端放慢速度会反向压住生产端，不会堆积全量结果。
-- **取消**：`ctx` 取消停止生产 goroutine 与派发；在途任务按各自期限收敛；未派发项标记 context 错误，不静默丢弃。
+- **取消**：`ctx` 取消停止生产 goroutine 与派发，并通过取消传播中止在途任务（以 context 错误返回，已排入执行器的结果仍会被排空后再关闭输出通道）；「在途任务脱离批次取消、按各自期限收敛，未派发项标记 context 错误」属于 `ConvertBatch` 语义。
 - **关闭语义**：关闭输入 channel 正常结束流；**已 `Close` 的 Converter 恰好发一条 `Result{Err: SDK_CLOSED}` 后关闭结果通道**（与 `ConvertBatch` 的整体不可用口径对齐）。
-- **逐项错误**：单项失败随对应 `Result.Err` 返回，不中断整个流；根包校验失败的项保留**原始根包错误**（不被引擎错误覆盖）。
+- **逐项错误**：单项失败随对应 `Result.Err` 返回，不中断整个流；根包校验失败的项**不送入引擎**（避免污染 `Metrics` 与日志），按输入序号保序归并并保留**原始根包错误**。
 - **每请求独立密码**：`Options["password"]` 随每个请求进入它自己的加载属性，流式中可混合明文文件与不同密码的加密文件（实测 `ConvertStream` 三文件不同密码全部成功）。
 - CLI `batch` 复用同一流式管道，不另实现批量路径（FR-19）。
 
@@ -54,17 +54,18 @@
 | Option | 默认 | 作用 |
 | --- | --- | --- |
 | `WithStreamBufferSize(n)` | 64 KiB | staging/复制块大小（同时影响配额预留粒度）；根包校验 ≤ 8 MiB（上限固定，引擎层另有 `WithMaxBufferSize` 可调） |
-| `WithSpillThreshold(n)` | 8 MiB | L2/L3 分类阈值（须 ≥ 生效块大小） |
+| `WithSpillThreshold(n)` | 8 MiB | L2/L3 分类阈值（非零时须 ≥ 生效块大小） |
 | `WithMaxTempFileSize(n)` | 256 MiB | 单 staged 输入上限 |
 | `WithTempFileQuota(n)` | 1 GiB | 全局 staging 字节配额（含导出临时文件计费）、背压触发点 |
 | `WithTempDir(path)` | 自动创建 0700 子目录 | 私有 staging 目录（指定时须存在、可写、权限 0700） |
-| `WithStreamPrefetch(n)` | `min(MaxWorkers, 2)` | 结果预取深度（也限制 in-flight 上限），1 ≤ n ≤ 生效 `MaxWorkers` |
+| `WithStreamPrefetch(n)` | `2` | 流式结果预取/缓冲深度（与 `MaxWorkers` 解耦，非并发度）；`≥ 0` 合法，零值使用默认 `2` |
+| `WithExportWatchInterval(d)` | `100ms` | 导出看门狗初始轮询间隔（`≥ 1ms`，零值使用默认 `100ms`；稳定后指数退避至 `1s`，B7） |
 
-非法值在 `New()` 阶段报 `INVALID_CONFIG`（AC-013）：块大小为正且 ≤ 8 MiB、`SpillThreshold ≥ StreamBufferSize`、大小/配额为正、Prefetch 在范围内。
+非法值在 `New()` 阶段报 `INVALID_CONFIG`（AC-013）：根包配置各字段须 `≥ 0`（零值保留引擎默认），`BufferSize ≤ 8 MiB`、`SpillThreshold > 0` 时须 `≥ 生效 StreamBufferSize`、`ExportWatchInterval > 0` 时须 `≥ 1ms`。
 
 ## 6. 可观测性：`Converter.Metrics()`
 
-AC-030 新增的累计计数器快照，**根包公共 API**：`loconvert.Converter.Metrics()` 返回纯值别名 `loconvert.Metrics`（无 UNO 类型；原子读，跨字段不构成一致快照），`Close` 后仍可读以便报告最终资源占用：
+AC-030 新增的累计计数器与时点快照，**根包公共 API**：`loconvert.Converter.Metrics()` 返回纯值别名 `loconvert.Metrics`（无 UNO 类型；累计计数器为独立原子读，`Workers` 在池锁下拷贝，跨字段不构成一致快照），`Close` 后仍可读以便报告最终资源占用：
 
 | 字段 | 含义 |
 | --- | --- |
@@ -74,7 +75,13 @@ AC-030 新增的累计计数器快照，**根包公共 API**：`loconvert.Conver
 | `StagedBytes` / `BufferedBytes` | 累计 staged 字节 / 其中 L2 部分 |
 | `Spills` | L3 spill 次数 |
 | `BackpressureNs` | 累计 `reserve()` 背压等待纳秒（可转 `time.Duration`） |
+| `IOLeaks` | 超过任务期限仍未返回的 `io.Reader` / `io.Writer` 回调次数（Go 无法强制终止阻塞 IO goroutine，故使其可观测） |
 | `TempFilesLive` / `TempBytesLive` | 当前在册暂存文件数 / 字节 |
+| `QueueDepth` / `ActiveTasks` | 时点快照：单次 `Convert` 有界准入队列当前等待数 / 全部入口当前在飞任务数 |
+| `WorkersIdle` / `WorkersBusy` / `WorkersUnhealthy` / `WorkersReconnecting` / `WorkersRemoved` | 时点快照：池内各状态 Worker 数量 |
+| `Reconnects` | 启动以来 Worker 成功重连累计次数 |
+| `Workers` | 时点快照：逐 Worker 明细（`[]WorkerMetric`：`Endpoint` / `State` / `Tasks` / `ConnectedAt`；无池的单元测试中为 `nil`） |
+| `ExportCount` / `ExportTotalNs` / `ExportMaxNs` | 导出阶段耗时分布摘要（含成功与失败尝试的次数 / 总纳秒 / 最大纳秒） |
 
 ## 7. 实测资源上界（AC-030，摘要）
 
