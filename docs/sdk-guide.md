@@ -149,6 +149,8 @@ req := &loconvert.Request{
   - `ObserveInteractionHandler`（`NewObserveInteractionHandler()`，并发安全的 `Events()`）：记录所有脱敏事件并一律 abort，用于诊断（对应 CLI `--interaction-policy=observe`）。
   - `PasswordAwareInteractionHandler`（`NewPasswordAwareInteractionHandler(password)`）：对密码家族事件回复密码；当 `Mode == "PASSWORD_REENTER"` 时中止并返回 `WRONG_PASSWORD`，其余一律 abort（对应 CLI `--interaction-policy=password`）。
 
+可运行的 `interaction` 场景通过 `Request.InteractionHandler` 为单次转换注入自定义回调，演示首次密码应答与密码被拒后的处理。所需环境见[示例指南](../examples/README.md#自定义交互策略)。
+
 ## 4. API 一览
 
 | 方法 | 语义 |
@@ -208,7 +210,7 @@ CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--pas
 | `INVALID_CONFIG` | `ErrInvalidConfig` | 配置/路径/Options 键值拒绝 |
 | `LO_NOT_FOUND` | `ErrLibreOfficeNotFound` | Standalone 探测不到 soffice |
 | `PROCESS_START_FAILED` | `ErrProcessStart` | Standalone 启动失败 |
-| `PROCESS_EXITED` | `ErrProcessExit` | 自有进程意外退出（`standalone.ErrProcessExited` 已导出，根包 `mapRuntimeError` 预留待合入后接入） |
+| `PROCESS_EXITED` | `ErrProcessExit` | Standalone 启动的 LibreOffice 在监听端口就绪前退出。SDK 保留原始错误链。 |
 | `TRANSPORT_DIAL_FAILED` | `ErrTransportDial` | TCP 拨号失败（仅限 `dial` 操作，避免将读/写断连误报为拨号失败） |
 | `SSH_AUTH_FAILED` | `ErrSSHAuthentication` | SSH 公钥认证失败 |
 | `SSH_HOST_KEY_INVALID` | `ErrSSHHostKey` | Host Key 校验失败 |

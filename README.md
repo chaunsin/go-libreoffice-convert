@@ -2,7 +2,7 @@
 
 纯 Go 实现的 LibreOffice 文档转换 SDK 与 CLI。通过 LibreOffice 原生 **UNO/URP** 二进制网络协议直接与实例通信，支持将 DOCX、XLSX、PPTX 等常见办公文档导出为 PDF 及其他目标格式。
 
-不同于传统通过子进程频繁调用 `soffice --convert-to` 的方案，本项目基于协议层常驻长连接通信，无冷启动开销，且**无需 CGO、无需 Python-UNO 桥接、无需 Java 环境**。唯一可选的外部依赖为用于 SSH 隧道的 `golang.org/x/crypto`。
+不同于传统通过子进程频繁调用 `soffice --convert-to` 的方案，本项目基于协议层常驻长连接通信，无冷启动开销，且**无需 CGO、无需 Python-UNO 桥接、无需 Java 环境**。唯一直接 Go 模块依赖是用于 SSH 隧道的 `golang.org/x/crypto`，`golang.org/x/sys` 为间接依赖。
 
 - **两种运行模式**：
   - **Standalone**：由 SDK 自动发现、启动并管理本机 LibreOffice 进程（使用独立配置目录与回环地址端口），随用随起、自动回收。
@@ -106,7 +106,7 @@ func main() {
 - **结构化错误分类**：错误统一封装为 `*loconvert.Error`，保留完整的底层调用因果链。按公开错误码匹配用 `errors.Is(err, &loconvert.Error{Code: loconvert.ErrDocumentLoad})`（`ErrorCode` 是字符串类型，须包装成 `*Error` 才能用于 `errors.Is`）。
 - **批量与流式处理**：提供 `ConvertBatch`（并行批量转换）、`ConvertStream`（`<-chan *Request` → `<-chan *Result` 的流式管道，逐项流控）与 `ConvertIter`（按需迭代）；字节流通过 `Request.SourceReader` / `Request.DestinationWriter` 字段传入。
 
-> **完整代码示例**：[examples/](examples/README.md) 提供了 14 个可直接运行的场景代码（包含流式管道、批量多密码、能力探测、监控指标与 Worker 调优等）：
+> **完整代码示例**：[examples/](examples/README.md) 提供了 15 个可直接运行的场景（包含流式管道、批量多密码、自定义交互策略、能力探测、监控指标与 Worker 调优等）：
 > ```sh
 > go run ./examples scenes      # 查看支持的所有示例场景
 > go run ./examples basic       # 运行基础转换示例（需本地已启动 LibreOffice）
@@ -163,13 +163,14 @@ lo-convert --version
 | 分类 | 核心文档 | 内容说明 |
 | --- | --- | --- |
 | **使用指南** | [SDK 开发指南](docs/sdk-guide.md) | 完整 API 说明、配置项列表、错误码规范与流式接口细节 |
-| | [可运行示例集](examples/README.md) | 涵盖单文件、流式、批量、监控、密码等 14 个场景代码 |
+| | [可运行示例集](examples/README.md) | 涵盖单文件、流式、批量、监控、密码与交互策略等 15 个场景 |
 | | [流式与缓冲策略](docs/streaming.md) | 数据流动路径、临时文件配额、背压机制与性能配置建议 |
 | **部署与运维** | [部署契约](docs/deployment.md) | 实例启动参数、隔离 Profile 配置、端口安全与环境约定 |
 | | [版本兼容性说明](docs/compatibility.md) | 版本测试矩阵、长稳测试验证结果与环境要求 |
 | | [性能基准报告](docs/reports/m4-bench-report.md) | 并发转换吞吐量、延迟表现与基准测试数据 |
 | | [纯 Go 验证报告](docs/reports/ac-012-purego.md) | 跨平台静态编译与依赖纯净度验证 |
 | | [M6 交互处理器报告](docs/reports/m6-interaction-report.md) | URP 双向回调实测、CFB 兜底基准与密码误判修复 |
+| | [M6 跨项目调研](docs/reports/m6-interaction-research.md) | 上游转换工具的密码处理与 M6 选型依据 |
 | **需求与规格** | [PRD-002 交互处理器](docs/prd/prd-002-interaction-handler.md) | 双向交互能力需求、AC-031~040 与文档同步清单 |
 | | [SPEC-005 M6 实施规格](docs/spec/spec-005-m6-interaction-handler.md) | M6a/M6b/M6c 分阶段设计、协议门禁与验收口径 |
 | **架构与协议** | [系统架构设计](docs/architecture.md) | 分层包设计、转换生命周期、Worker 状态机与错误流转 |

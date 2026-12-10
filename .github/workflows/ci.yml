@@ -39,7 +39,6 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go }}
-          # Zero third-party deps and no go.sum: setup-go cannot key its module cache here.
           cache: false
       - name: Install golangci-lint v2.15.0
         run: |
@@ -59,14 +58,13 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: 'stable'
-          # Zero third-party deps and no go.sum: setup-go cannot key its module cache here.
           cache: false
       - name: make cross
         run: make cross
       - name: Record pure-Go result
         run: |
           echo "### Pure-Go cross compilation" >> "$GITHUB_STEP_SUMMARY"
-          echo "6/6 platforms built with CGO_ENABLED=0; no cgo, no third-party deps." >> "$GITHUB_STEP_SUMMARY"
+          echo '6/6 platforms built with CGO_ENABLED=0. Dependency allowlist checks passed (golang.org/x/crypto and golang.org/x/sys).' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: lo-convert-cross-binaries
@@ -96,7 +94,6 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: 'stable'
-          # Zero third-party deps and no go.sum: setup-go cannot key its module cache here.
           cache: false
       - name: Resolve LibreOffice package URL
         id: pkg

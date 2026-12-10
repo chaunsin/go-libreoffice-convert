@@ -14,19 +14,30 @@ import (
 	"testing"
 )
 
-// TestScenesComplete keeps the scenario table in sync with the dispatcher and
-// the README.
+// TestScenesComplete keeps the documented scenarios in sync with the dispatcher.
 func TestScenesComplete(t *testing.T) {
-	want := []string{
-		"basic", "batch", "capabilities", "errors", "filter-data", "iter",
-		"metrics", "multiworker", "options", "passwords", "pipeline", "remote",
-		"standalone", "stream-io",
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	got := sceneNames()
+	_, table, _ := strings.Cut(strings.ReplaceAll(string(readme), "\r\n", "\n"), "## 场景一览\n")
+	table, _, _ = strings.Cut(table, "\n## ")
 
-	if !slices.Equal(got, want) {
-		t.Fatalf("sceneNames() = %v, want %v", got, want)
+	var documented []string
+
+	for line := range strings.SplitSeq(table, "\n") {
+		entry, ok := strings.CutPrefix(line, "| `")
+		if ok {
+			name, _, _ := strings.Cut(entry, "` |")
+			documented = append(documented, name)
+		}
+	}
+
+	slices.Sort(documented)
+
+	if got := sceneNames(); !slices.Equal(got, documented) {
+		t.Fatalf("registered scenarios = %v, documented in README.md = %v", got, documented)
 	}
 
 	for name, fn := range sceneFuncs() {

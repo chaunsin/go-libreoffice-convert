@@ -57,7 +57,7 @@ type Method struct { Name; FunctionID; In; Out; Return; OneWay; Exceptions }
 
 - `MemberTypes()` 递归展开基类成员，保证异常/结构体解码顺序正确。
 - Registry 链：`unotype.NewRegistry()`（内置+核心类型）→ `urp.NewRegistry()`（+协议类型，握手自足）→ `uno.NewRegistry()`（+业务类型）；`NewConn` / `Dial` / `DialConn` 接受 `*unotype.Registry`。`unotype.Registry.Lookup` 错误消息带 `"unotype: "` 前缀（presentation detail；协议边界错误由 `urp.MarkProtocol` 标记，调用方统一用 `errors.Is(err, urp.ErrProtocol)` 分类，不匹配文本前缀）。
-- **FunctionID 编号规则**（`cppu/source/typelib/typelib.cxx:297-359`）：按 `ppAllMembers` 顺序编号，基接口方法在前、自身方法按 IDL 声明顺序，且读写属性各占额外槽位；`XInterface` 贡献 `queryInterface=0`、`acquire=1`（保留）、`release=2`。所有方法 ID 均从官方 IDL 核验并在 `internal/uno/interfaces_test.go` 锁定，再经真实 Runtime 验证。
+- **FunctionID 编号规则**（`cppu/source/typelib/typelib.cxx:297-359`）。按 `ppAllMembers` 顺序编号，基接口方法在前，自身方法按 IDL 声明顺序，读写属性各占额外槽位。`XInterface` 贡献 `queryInterface=0`、`acquire=1`（保留）、`release=2`。方法编号按官方 IDL 与 typelib 映射推导，注册表测试见 `internal/uno/interfaces_test.go`，已经实测的调用及回调见第 7 节。
 
 ## 4. 接口与方法表（`internal/uno/interfaces.go`、`internal/uno/interaction.go`）
 
@@ -76,6 +76,8 @@ type Method struct { Name; FunctionID; In; Out; Return; OneWay; Exceptions }
 | `XInteractionRequest` | 交互请求对象 | `getRequest`、`getContinuations` |
 | `XInteractionContinuation` / `XInteractionApprove` / `XInteractionDisapprove` / `XInteractionAbort` / `XInteractionRetry` | 交互续延与选择子接口 | `select` |
 | `XInteractionPassword` | 密码交互续延接口 | `select`、`setPassword`（`SetPassword`） |
+
+UNO 注册表也登记了 `XInteractionHandler2`，包括继承的 `handle`（FID 3）和返回 `boolean` 的 `handleInteractionRequest`（FID 4）。转换任务导出的处理器声明 `XInteractionHandler`，实际回调使用 `handle`。注册关系见 `TestInteractionHandlerTypesRegistered`。
 
 结构体/异常：`PropertyValue`、`NamedValue`、`PropertyState`、`IOException`、`IllegalArgumentException`、`DisposedException`、`CloseVetoException`、`NoSuchElementException`、`WrappedTargetException`；密码交互异常链（`PasswordRequest` / `DocumentPasswordRequest(2)` / `DocumentMSPasswordRequest(2)` / `ClassifiedInteractionRequest` / `InteractionClassification` / `PasswordRequestMode`）；以及 `internal/uno/interaction.go` 注册的交互异常族（`ErrorCodeRequest` / `ErrorCodeRequest2`、`DocumentMacroConfirmationRequest`、`InteractiveIOException` / `InteractiveAugmentedIOException`，及辅助类型 `XStorage` / `XCertificate` / `XGraphic` / `DocumentSignatureInformation` / `IOErrorCode`，须在 `NewConn` 前注册以保证 `getRequest()` 遇未知交互请求时降级为 `"unhandled"` 而不撕断 bridge）。
 
@@ -101,7 +103,7 @@ TypeDetection.getByName(Type) → Extensions 关联 → 规范化后并入 Filte
 
 | 事实 | 结论 |
 | --- | --- |
-| 无 `InteractionHandler` 的 headless 加载加密文档 / 损坏文件 | `loadComponentFromURL` 都返回**空引用**，不抛密码异常族；M6 起加密判定交给 `container.ProbeEncrypted`（`internal/container/probe.go`，CFB 目录流名 / ODF manifest `encryption-data`），不再用 OLE2 8 字节 magic；`interaction` 只提供交互证据 |
+| 无 `InteractionHandler` 的 headless 加载失败 | `loadComponentFromURL` 可能返回空引用或 UNO 异常，例如 OOXML 的类型检测中止。`Object.Call` 保留远程异常。缺少明确故障与交互证据时，加载分类使用 `container.ProbeEncrypted` 检查 CFB 加密流名或 ODF manifest 的 `encryption-data`。 |
 | 导出对象与反向回调（M6，26.8.3.1 实测） | Go 可导出 `XInteractionHandler` 并把 OID 放进 `MediaDescriptor`；LO 在 load 期间以**同一 TID** 回调 `handle`(FID=3)。`queryInterface` 的「不支持」用 **void any（nil 值）** 表示而非异常，误判后向 Abort continuation 发 `setPassword`(FID=4) 会让 binaryurp 断开 bridge。细节见 [M6 报告](reports/m6-interaction-report.md) |
 | 垃圾字节/空 `.docx` | LO 文本回退会**成功导入**，不能作为失败素材；确定性失败素材 = 合法 zip 含非文档条目 |
 | `BuildID` / `Platform` | 无稳定远程 UNO 来源（references 裁剪树不含 officecfg/Setup.xcs），`RuntimeInfo.BuildID` 与 `RuntimeInfo.Platform` 恒空，不用本地 `version.ini` / 客户端 OS 冒充（PRD H8） |

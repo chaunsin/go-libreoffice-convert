@@ -31,7 +31,6 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: 'stable'
-          # Zero third-party deps and no go.sum: setup-go cannot key its module cache here.
           cache: false
       - name: Install golangci-lint v2.15.0
         run: |

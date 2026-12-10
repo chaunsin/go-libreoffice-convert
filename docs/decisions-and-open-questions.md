@@ -2,31 +2,26 @@
 
 - 建立时间: 2026-11-15
 - 用途: 记录按 `docs/prd/` 编写代码过程中做出的实现决策、以及需要用户拍板或尚不清晰的问题。
-- 依据优先级: `AGENTS.md` / `docs/prd/`（PRD v1.2 定稿）> `.agents/skills/lo-source-reference` > 官方源码。冲突时以 PRD 为准并在此登记。
+- 当前实现以 `AGENTS.md`、`docs/design.md` 和本文已定决策为准。PRD 保留需求基线，获批的修订见 D14、D15 及后续条目。
 - 官方源码基线: `references/libreoffice/core` @ `34554daa75201720d66f503661ab6a6ea558eb73`（2026-11-08，master 浅克隆，仅本地参考，不提交）。
 - 状态标记: `已定` = 已按下述方案实现；`待确认` = 需要用户确认；`待实测` = 需要真实 LibreOffice Runtime 验证（M0/M2）。
 
 ---
 
-## 0. 当前阻塞
+## 0. 当前状态
 
-**无阻塞。** 原 Q1（本机没有 LibreOffice Runtime，M0 一票否决门槛无法验证）已于 2026-11-15 解除：
-用户在本机安装了 LibreOffice，M0 门槛已对真实 Runtime 通过并完成官方客户端交叉验证。
-完整结论见 [第 5 节 M0 报告](#5-m0-可行性验证报告ac-001)。
+对外 Go API 由根包 `loconvert` 和 `transport/` 提供。UNO 客户端、线协议与类型系统分别归 `internal/uno`、`internal/urp`、`internal/unotype`。D15 取代 D1/Q2 的早期公开包布局，D20 补齐类型系统归属。
 
-**待用户决策（不阻塞当前编码，但影响后续里程碑）**:
+Q7 已按 D17 定案，v1.0 会拒绝非零的任务级重试配置。Q12 的 `sal` 源码核验与 URL 解码回归测试已完成。
 
-1. **D1 / Q2 与治理文档冲突**（见第 1 节 D1）: 用户已定「导出」，`uno`/`urp` 已成为公开包，但 `AGENTS.md`「Keep UNO references out of public APIs」与 PRD H6 仍未同步。**修改治理文档需要单独授权**，未擅自改动。
-2. **Q2 导出后的语义边界**（见第 2 节 Q2）: `converter` 保持业务高层 API、不出现 UNO 类型 —— 此边界建议待确认。
-3. **Q7 `WithRetryPolicy` 形态**（见第 2 节 Q7）: 预留配置位是「接受并校验后忽略」还是「接受即报错」（已定案 fail-fast，见 D17）。
-4. **Q12 已彻底闭环**（见第 2 节 Q12）: 经用户授权检出 `sal` 模块，完成 `sal/rtl/uri.cxx` 源码核验并升级 Go 侧状态机与测试，残留项已结清。
+M0 于 2026-11-15 在真实 LibreOffice 上通过，并与官方 UNO 客户端交叉验证。近期审查修复与回归记录见 §6.26。
 
 ### Q1 [已解决] 本机 LibreOffice Runtime 与 M0 门槛
 
 **解除经过**: 用户告知「本地我已经安装了 libreoffice 如果有需要可以使用」。实测版本
 `LibreOffice 26.8.3.1 861effc5289d539f15c4c18d1ba8579ffd78728b`，正是 PRD A3 的 v1.0 主线版本 26.8.x。
 
-**测试环境准备**（由人工/测试侧执行，SDK 代码不启动 LO，遵守 H3）:
+**M0 测试环境**（由测试侧启动独立实例）
 
 ```bash
 /Applications/LibreOffice.app/Contents/MacOS/soffice --headless --norestore --nodefault \
@@ -37,17 +32,18 @@
 **M0 可自动化部分**:
 
 ```bash
-LO_TEST_ENDPOINT=127.0.0.1:2002 go test ./uno/ -run TestM0RealLibreOffice -v -count=1
+LO_TEST_ENDPOINT=127.0.0.1:2002 go test ./internal/uno -run TestM0RealLibreOffice -v -count=1
 ```
 
-**注意**: 本机另有一个用户自己的 LibreOffice 实例在运行（PID 77756，启动时间早于测试实例）。
-测试只使用独立 profile + 独立端口的实例，**不得 kill 用户自己的进程**。
+M0 当时另有桌面实例在运行。复现使用独立 profile 和端口，测试仅操作自己启动的实例。
 
 ---
 
 ## 1. 已做出的实现决策
 
 ### D1 [已修订] 包布局：`uno` / `urp` 公开，`pool` / `stream` 内部
+
+> D1 记录 M0 阶段的布局。现行布局由 D15 与 D20 定义，协议实现位于 `internal/`。
 
 ```
 converter/            公共 SDK API（package converter）
@@ -62,13 +58,7 @@ cmd/lo-convert/       CLI（M3）
 **修订（2026-11-15，用户答复 Q2「导出」）**: `uno` / `urp` 移出 `internal/`，成为可被外部 import 的公开包。
 依赖方向 `converter → pool → uno → urp` 不变（H7），`pool` / `stream` 仍留在 `internal/`。
 
-**⚠️ 与现行治理文档冲突，需用户处置**: 此决定与以下两处**直接矛盾**，已按用户指示执行，但文档尚未同步：
-- `AGENTS.md`「Keep UNO references out of public APIs.」
-- PRD FR-01「本 FR 为内部能力，不对外暴露 `ObjectRef` / `Any` 等协议类型」与 H6。
-
-`urp.Any` / `urp.Interface` / `urp.Type` / `uno.Object` 现在都是公开导出类型。
-**需要用户确认是否授权我同步修改 `AGENTS.md` 与 PRD FR-01/H6 的措辞**（例如改为「`converter` 公共 API 不暴露 UNO 引用；`uno`/`urp` 作为高级/底层公开包，自行负责协议语义」）。
-在同步前，本文件登记该冲突为**已知偏差**，不擅自改动治理文档。详见 Q2。
+**历史偏差**。当时外部调用方可导入 `urp`、`uno`，这与原 `AGENTS.md` 的公共 API 约束及 PRD FR-01/H6 的协议边界冲突。D14 记录了过渡布局，D15 把协议包迁回 `internal/`，现行布局符合 FR-01/H6 的边界。
 
 ### D2 [已修订] UNO 类型描述归属 `urp` 层
 
@@ -179,7 +169,7 @@ FR-03 起的转换链路、池、流式、CLI 属 M2~M4，**尚未实现**，不
 
 **x/crypto 依赖审计**（A5 §4.2 #7 口径）: `golang.org/x/crypto/ssh` 与 `ssh/knownhosts` 为纯 Go 实现，无 cgo、无 Python/Java、无本地动态库、不启动 CLI；仅用于 Remote SSH 隧道。`CGO_ENABLED=0` 六平台编译与 `scripts/check-purego.sh` 需同步放行该依赖。
 
-**同步修订的治理文档**: `AGENTS.md`（模块描述、依赖策略、UNO 公共 API 边界、架构约束三处）。D1/Q2 遗留的「Keep UNO references out of public APIs」冲突一并修订为「`converter` 与根包 `loconvert` 不暴露 UNO 引用；`uno`/`urp` 为公开底层包」。
+**当时同步的治理文档**。`AGENTS.md` 更新了模块描述、依赖与运行时约束，以及当时「高层 SDK 隐藏 UNO 引用，`uno`/`urp` 为公开底层包」的过渡边界。当前边界见 D15。
 
 **实施范围**（design.md Gate 映射，增量）:
 - Gate 0（URP/UNO）已由现有 `urp`/`uno` 完成并对真实 LO 26.8.3.1 验证，不重做。
@@ -351,23 +341,15 @@ FR-03 起的转换链路、池、流式、CLI 属 M2~M4，**尚未实现**，不
 
 ---
 
-## 2. 待用户确认 / 待实测问题
+## 2. 问题与验证记录
 
-### Q2 [已定] `uno` / `urp` 作为公开包导出
+### Q2 [已由 D15 取代] `uno` / `urp` 的公开范围
 
 **用户答复（2026-11-15）**: 「导出」。
 
-**已执行**: `internal/uno` → `uno`、`internal/urp` → `urp`，删除空的 `internal/` 目录，
-重写全部 import 路径与注释中的路径引用。`make check` 全绿、`golangci-lint run` → `0 issues.`，
-`go test -race` 通过，包路径现为 `github.com/chaunsin/go-libreoffice-convert/uno` 与 `.../urp`。
+**当时的实施**。两个包曾迁到仓库根目录，import 与注释路径随之调整。该版本通过了 `make check`。
 
-**遗留待用户处置（见 D1 的冲突说明）**: `AGENTS.md` 与 PRD FR-01/H6 仍写着「公共 API 不暴露 UNO 引用」。
-代码已按用户决定导出，但治理文档未同步。**是否授权修改这两处措辞，请明确指示**；
-未获授权前不擅自改动 `AGENTS.md` / `docs/prd/`。
-
-**导出后的语义边界建议**（待确认）: `converter` 仍是面向业务的高层 API，不出现 UNO 类型；
-`uno` / `urp` 定位为底层/高级公开包，使用方自行承担协议与对象生命周期语义。
-`urp` 的 `Conn` 并发约束（D8：不得在持锁时做阻塞 I/O）应写入其包文档，因为外部使用方现在会直接碰到它。
+**当前边界**。D15 将 UNO 与 URP 重新迁入 `internal/`。根包提供转换 API，`transport/` 提供可扩展的网络传输接口。D1 所记的公共协议类型冲突已经关闭。
 
 ### Q3 [已实测] `FilterFactory.getByName` 返回的 `Flags` 运行时类型
 
@@ -519,8 +501,7 @@ A8/FR-13 规定 v1.0 不实现任务级重试，仅预留配置位。预留为�
 - 迭代器提前 `break` 必须能取消底层生产（等价于 `ctx` 取消），否则会泄漏 Worker 与临时文件（A21 全路径清理）。
 - Go 1.26 兼容（H1）：`iter.Seq2` 自 Go 1.23 起可用，满足下限。
 
-**状态**: 决策已定，**代码未实现**。流式属 M3，依赖 M2 的转换链路先落地；本轮不实现。
-具体签名（类型参数、`Request`/`Result` 复用 A6 的形态）在 M3 开工时按上述约束定稿。
+**当前状态**。M3 已交付两种流式形态，D15 将它们统一到根包。当前签名及取消语义见 [SDK 指南](sdk-guide.md#4-api-一览)。
 
 ### Q9 [已处理] `Makefile` 为空
 
@@ -566,14 +547,14 @@ A8/FR-13 规定 v1.0 不实现任务级重试，仅预留配置位。预留为�
 
 Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 apt 仓库的「latest」不确定性。
 
-#### 建议的 CI 形态（待用户批准后落地）
+#### 调研时建议的 CI 形态
 
 - `matrix: version × os` = `[26.8.3, 26.2.7] × [ubuntu-latest, macos-latest]`，跑 `LO_TEST_ENDPOINT` 门控的集成测试。
 - Windows 单独 job，只做 `CGO_ENABLED=0` 交叉编译校验（A4：不做运行时功能验证）。
 - 每个版本用**独立 profile + 独立端口**启动 headless LO（Skill 第 7 节），由 workflow 脚本启动，**SDK 不启动 LO**（H3）。
 - 记录 `soffice --version` 到测试日志，满足 AC-019 的版本留痕。
 
-#### 未验证 / 待办
+#### 调研时待验证项
 
 - **Docker Hub 是否有官方 LO 镜像：未验证**（`hub.docker.com` API 请求超时）。若改用 service container 需先确认。
 - macOS runner 上 headless URP 是否稳定、是否需要额外权限：**未实测**（本机 macOS 已验证可用，但 CI runner 环境不同）。
@@ -581,7 +562,7 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
 - `26.2.7` 上的协议与 Filter 属性是否与 `26.8.3` 一致：**未实测**，这是 AC-019 的核心，必须在 CI 上真跑。
 - 归档只保留在架版本；`26.2.7` 未来可能下架，需要 CI 缓存或固定镜像兜底（A3 已提到 EOL 后换线）。
 
-**状态**: 平台与获取方式已定，**workflow 文件尚未创建**。是否现在落地 `.github/`，请指示。
+**当前状态**。M5 已落地 GitHub Actions 与 LibreOffice 官方归档下载。当前版本矩阵在 Ubuntu runner 上运行。配置见 [CI 工作流](../.github/workflows/ci.yml)，验收运行见 §6.26。
 
 ### Q11 [已定·暂时保留] `.golangci.yaml` 无法通过 schema 校验，已做修复
 
@@ -657,9 +638,11 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
 
 ---
 
-## 3. 本轮交付与验证状态
+## 3. M0/M1 交付与验证快照
 
-**已落地代码**（`uno` / `urp` 为公开包，见 D1 修订与 Q2）:
+> 2026-11-15 的阶段记录。下方路径、依赖与实测范围以当时提交为准。现行包布局见 D15、D20，后续里程碑验证见 §6。
+
+当时的交付包括以下代码。
 
 | 包 | 文件 | 内容 |
 | --- | --- | --- |
@@ -676,7 +659,7 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
 
 测试文件与实现同目录：`urp` 有 `cache_test.go` / `codec_test.go` / `message_test.go` / `conn_test.go` / `realwire_test.go`；`uno` 有 `url_test.go` / `interfaces_test.go` / `session_test.go` / `integration_test.go` / `wirecapture_test.go`。
 
-门控约定（三个环境变量，未设置时 `t.Skip`，纯 Go 单元测试不需要 LO）:
+当时使用以下环境变量启用集成测试，未设置时由测试跳过。纯 Go 单元测试无需 LO。
 
 | 变量 | 作用 |
 | --- | --- |
@@ -694,7 +677,7 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
 - **M0 门槛对真实 LO 通过**，并与官方 Java UNO 客户端交叉验证一致（第 5 节）。
 - **真实字节流 golden 向量通过**：`go test ./urp/ -run TestReal -v -count=1`（Q5）。
 
-**明确未验证 / 未实现**（不得记为已完成）:
+**M0/M1 交付时尚未覆盖的内容**
 
 - 26.2.x 兼容下限**未测**：本机只有 26.8.3.1，AC-019 的版本矩阵仍待 CI 落地（Q10）。
 - `loadComponentFromURL` / `storeToURL` **未实际调用**：M0 只走到 `queryInterface(XComponentLoader)`，
@@ -737,6 +720,7 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
 | 2026-11-23 | **D20**：UNO 类型系统抽离为 `internal/unotype`（方案 B，取代 D2 归属结论，闭环 D15 对 design.md §16 的未登记偏离）；D2 标记 [已修订]。Registry 链 unotype→urp→uno，`NewConn`/`Dial`/`DialConn` 接受 `*unotype.Registry`；XCurrentContext/RemoteError 留 urp，Lookup 错误前缀不变，官方向量与安全测试断言零改动。`make check` / `make cover`（87.1%，unotype 100%）/ `make purego` / `make cross` 全绿。AGENTS/design §16/architecture/protocol/prd-002 同步，design-landing 追加状态注记；prd-001/spec/reports 保留为决策时基线（差异见 D20 同步清单）。 |
 | 2026-11-24 | **D21**：`interaction` 保持独立包（Q3 闭环，对照官方 binaryurp 通用分发 / comphelper·uui 职责划分）；加密兜底探测 `ProbeEncrypted` 迁入 `internal/container`、`setPassword` 方法描述归 `uno.SetPassword`（兑现 AC-034 单一真值源）；按所有权合并文件（fileurl→url、load→session、health→pool/option、spike 测试并入 integration 等，行为零变化）。修复合并引入的 17 处 `funcorder`。build/vet/test 全绿、`make lint` 0 issues；protocol.md 更新当前事实，spec/prd/reports 旧路径保留为决策时基线（详见 D21 同步清单）。 |
 | 2026-11-24 | **D22**：文档分类下沉 `internal/container`（`Classify`/`Class` 词汇），与 `ProbeEncrypted` 共用 `walkCFBDirectory`/`openBoundedZip`/`readBoundedEntry` 骨架，消除 4 处边界常量分叉（统一取 probe 的 8 MiB 目录上限，对 classifier 安全）；`engine/sourceclass.go` 瘦身为纯族映射层，删除 `classifySource` 薄包装。测试随实现迁移（`TestClassify` 入 container、`TestServiceFamilyConsistency` 留 engine）。`make check` 全绿、`make lint` 0 issues、覆盖率 87.3%→87.4%（container 91.1%→95.4%）；architecture.md 更新包职责表，历史文档旧路径登记为决策时基线（详见 D22 同步清单）。 |
+| 2026-11-24 至 2026-11-25 | 完成 Runtime、Worker、引擎、UNO/URP、SDK 与 CLI 审查修复。接入 `PROCESS_EXITED` 映射并登记 `XInteractionHandler2`，保留加载失败的远程异常链。详见 §6.26。 |
 
 ---
 
@@ -1353,3 +1337,20 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
   对照 AC-030 单次转换约 25–27 ms（本地 LO、5 KB DOCX→PDF，报告 §2）：命中消除的两次往返约占 1.9%（loopback）至 9%（SSH）的单任务耗时；批量同类文档按命中次数线性累积。命中路径自身仅 17 ns，无额外负担。**决策**：本地部署收益有限但为正，SSH + 批量同类场景有实际价值；考虑实现已交付、质量门全绿且正确性缺口已堵，保留当前方案，不再追加方案 2（能力表派生族服务集）或方案 3（合成 XServiceInfo 引用省 1 RTT）的改造。
 
 **验证**：`make check`（含 race，lint 0 issues）/ `make cover`（87.2%，≥85%）/ `make purego` / `make cross` 全绿；新增 `sourceclass.go`（内容嗅探与族校验，10 类 / 有界读取）、`internal/container`（CFB/zip 有界解析共享包）、`servicecache.go`（连接级缓存，16 条上限 / RWMutex / 命中零 UNO 调用）、`task.go` 缓存接入 + miss 时一致性校验 + 失败回退 + 分类前 B2 复核，配套分类器表驱动测试、共享容器解析测试、缓存命中/失效/失败清缓存/并发/回退单测与引擎脚本化集成测试（同连接同文档类第二次不再发起服务查询、陈旧条目回退、按类隔离、auto-detect 错类 miss 不污染缓存）。
+
+<a id="review-2026-11-25"></a>
+
+### 6.26 实现审查修复与回归（2026-11-24 至 2026-11-25）
+
+| 领域 | 已落地内容 | 提交 |
+| --- | --- | --- |
+| Go API 与协议边界 | `ConvertIter` 接收 `iter.Seq[*Request]`。CLI 改用 `Request` 的类型化字段。URP 缓存索引拒绝 `cacheIgnore`，握手随机数生成失败会返回错误。单次任务开始执行时即释放其排队槽位。 | `8fb5c8d`、`e1084ce`、`392740e` |
+| Runtime 与 Worker | 收敛 Worker 重连状态转移。池关闭会取消在途探针与重连。Standalone 安全回收自有进程，等待监听期间进程提前退出时向上返回 `standalone.ErrProcessExited`。 | `709967d` |
+| 引擎与交互 | 完善暂存 I/O 超时后的清理，收紧容器探测边界，并处理交互结束时的在途回包。 | `7fc12c9` |
+| UNO 与 URP | 修正握手与读循环的竞态，补齐远程对象的引用释放。写缓存通过撤销记录回滚，服务名缓存用 `epoch` 防止刷新后写回旧条目。 | `9c80eae` |
+| SDK、SSH 与 CLI | `WithConfig` 保留单独注入的交互策略。流式转换将根包校验错误按输入顺序合并。SSH 建连和 CLI 参数处理补齐错误路径。运行说明见 SDK、协议与流式指南。 | `bf31324`、`0a5027f` |
+| `PROCESS_EXITED` | `mapRuntimeError` 将启动就绪等待阶段的 `standalone.ErrProcessExited` 映射成公共 `ErrProcessExit`，保留原错误链。`TestMapRuntimeError` 覆盖该映射。 | `9d4a523` |
+| 交互注册与加载错误 | UNO 注册表识别 `XInteractionHandler2`，包含继承的 `handle`（FID 3）和返回 `boolean` 的 `handleInteractionRequest`（FID 4）。当前导出处理器声明 `XInteractionHandler`。`Object.Call` 保留远程异常与 context 错误，使加载失败能依据交互和容器证据分类。 | `378432d` |
+| 集成测试 | 调整迭代器用例关闭 Converter 与删除输出目录的顺序。生成加密夹具时对短时握手失败作有限重试。 | `01de2b7` |
+
+2026-11-25 的 CI 运行 `45537749556` 对 `378432d` 通过了双版本 Go 质量检查、六平台纯 Go 构建及 LibreOffice 版本矩阵作业。`XInteractionHandler2` 的注册表断言见 `TestInteractionHandlerTypesRegistered`，加载错误链回归见 `TestObjectCallErrorClassification` 和 `TestClassifyLoadFailure`。

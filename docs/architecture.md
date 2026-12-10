@@ -154,10 +154,12 @@ Config 校验（校验 ModeRemote 端点/传输与 MaxWorkers 上限；WithConfi
 | `internal/uno` | 远程引用全部 `defer Release`（含枚举探针逐项立即释放）；`NewCapabilities` 深拷贝；协议形状违约统一 `urp.MarkProtocol` 标记；服务名缓存带 `epoch` 防 ABA 过期写回 |
 | `internal/worker` | dial 由 `DialTimeout` 兜底；并发启动拨号；`Close` 用 `errors.Join` 并以 `stopContext()` 取消在途探针/重连；`w.state` 单一状态源原子转入重连；能力刷新并发化；`WorkerStats()` 暴露逐 Worker 状态 |
 | `internal/engine` | staging `runIO` 无缓冲 channel + `abandoned` 清理防超时泄漏、ctx 感知 + `IOLeaks` 可观测；白名单在文件操作前再解析（TOCTOU）；读侧加载前 `sourceRef` + `verifySource`（`Lstat/Stat/SameFile` + 白名单再解析）复核符号链接/inode 替换，复核点紧贴 `LoadComponent`（残余窗口见 `decisions-and-open-questions.md` §6.19）；`LoadOptions` 拒绝重复敏感键；导出看门狗增长期紧盯/稳定期退避；zip 嗅探入口与解压大小双重有界；`Overwrite=false` 用 `os.Lstat` 双重检查；fsync 持久化；Metrics 增准入/Worker/导出耗时维度；成功日志 Debug、失败 Warn |
-| `internal/runtime/standalone` | 独立进程组，SIGTERM→SIGKILL 按 `kill(-pgid)` 回收（`Pid<=0` 防护）；`RuntimeDir`/`ProfileDir` 强制 `0700` 且将 `dirs.tmp` 注入子进程 `TMPDIR`/`TEMP`/`TMP`；`waitReady` 提前退出包装 `ErrProcessExited`（待根包 `mapRuntimeError` 合入后接入） |
+| `internal/runtime/standalone` | 独立进程组，SIGTERM→SIGKILL 按 `kill(-pgid)` 回收（`Pid<=0` 防护）；`RuntimeDir`/`ProfileDir` 强制 `0700` 且将 `dirs.tmp` 注入子进程 `TMPDIR`/`TEMP`/`TMP`。自有进程在 `waitReady` 阶段提前退出时，根包将 `ErrProcessExited` 映射为 `ErrProcessExit`（`PROCESS_EXITED`）。 |
 
 - **Standalone 端口冒充残余风险（C14，已接受）**：`allocPort` 先绑定 `127.0.0.1:0` 取端口再关闭，关闭与 LO 重新绑定之间存在 TOCTOU 窗口，同主机具备 loopback 绑定权限的进程可抢占并冒充 LO。无 portable 修复（LO 自管 acceptor，TCP loopback 不提供可校验监听方 PID 的对端凭证）。缓解体现在检测而非阻止：`waitReady` 端口探测只能证明有进程监听，身份/协议校验依赖引擎后续的 UNO/URP 握手（协议属性协商 + `StarOffice.ComponentContext` 解析）——不实现 URP 的占位进程会在会话建立时失败，但能实现 URP 并提供组件上下文的本地攻击者仍可冒充。因此 Standalone 仅建议在受信任的单租户主机使用（design.md §6.6、deployment.md §1）。
 
 ## 9. 决策索引
 
 实现决策与实测记录见 `docs/decisions-and-open-questions.md` D20（UNO 类型系统抽离为 `internal/unotype`）、§5（M0）、§6（M2~M6）、§6.14~§6.25（架构复核 Phase 0/1/2/3 与后续审查修复，含 P3 遗留项修复 §6.24 与 C7 连接级服务名缓存 §6.25；SSH 复用评估结论见 `deployment.md` §1.1）；协议层细节见 [URP 协议与 UNO 类型](protocol.md)，性能与资源数据见 [AC-030 基准报告](reports/m4-bench-report.md)。
+
+2026-11-24 至 2026-11-25 的审查修复、进程退出映射与交互接口注册见 [实现决策 §6.26](decisions-and-open-questions.md#review-2026-11-25)。

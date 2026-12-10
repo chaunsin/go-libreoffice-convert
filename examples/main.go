@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command examples demonstrates the go-libreoffice-convert SDK across common
-// scenarios, using only the public root loconvert API. Except for
+// scenarios, using the public loconvert and transport packages. Except for
 // "standalone", it never starts LibreOffice: point LO_ENDPOINT (or
 // EXAMPLE_ENDPOINT) at an already-running headless URP instance. The
 // "standalone" scene shows the root loconvert API starting and managing its
@@ -69,6 +69,7 @@ func sceneFuncs() map[string]sceneFunc {
 		"capabilities": sceneCapabilities,
 		"options":      sceneOptions,
 		"passwords":    scenePasswords,
+		"interaction":  sceneInteraction,
 		"errors":       sceneErrors,
 		"metrics":      sceneMetrics,
 		"multiworker":  sceneMultiWorker,
@@ -91,7 +92,7 @@ func usage(w *os.File) {
 	_, _ = fmt.Fprintln(w, "usage: go run ./examples <scenario> [args]")
 	_, _ = fmt.Fprintln(w, "\nscenarios:")
 	_, _ = fmt.Fprintln(w, "  "+strings.Join(sceneNames(), "\n  "))
-	_, _ = fmt.Fprintln(w, "\nenv: LO_ENDPOINT / EXAMPLE_ENDPOINT, EXAMPLE_FIXTURE_DIR, EXAMPLE_ENDPOINTS, LO_EXECUTABLE (standalone only)")
+	_, _ = fmt.Fprintln(w, "\nenv: LO_ENDPOINT / EXAMPLE_ENDPOINT, EXAMPLE_FIXTURE_DIR, EXAMPLE_ENDPOINTS, LO_EXECUTABLE (standalone only), LO_PASSWORD (interaction only)")
 }
 
 // endpoint resolves the URP endpoint shared by every scenario.

@@ -15,9 +15,9 @@
 
 PRD-001 v1.0 交付后，遗留一条已知限制：**legacy `.doc` 加载失败可能被容器嗅探误判为"加密"**（`internal/engine/sniff.go`）。根因是加密文档与损坏文档在 headless 且无 `InteractionHandler` 时都表现为 `loadComponentFromURL` 返回空引用，SDK 只能用"文件前 8 字节是否为 OLE2 复合文件签名"来猜测，而所有 legacy `.doc/.xls/.ppt` 都是 OLE2 容器，因此误判不可避免。
 
-跨库调研（context7 网页库 + GitHub 源码，结论摘要见本节与 §4.1；**调研报告尚未独立落档，交付时按 §7.1 补齐**）表明：unoconv / unoserver 不区分、统一报 "could not be opened"；而 JODConverter 通过向 `loadComponentFromURL` 注入一个客户端实现的 `XInteractionHandler`，让 LibreOffice 在需要密码时**主动回调客户端**，从而精确区分"加密 / 密码错误 / 普通加载失败"。这正是官方 UNO 为所有"需要人做决定或补充信息"场景提供的通用通道（密码、宏确认、网络认证、证书校验、IO 错误、覆盖确认等）——后四类属**后续扩展方向**，不在本 PRD 首期实现范围（见 §1.4）。
+源码对照中，unoconv 和 unoserver 将密码作为加载属性传给 LibreOffice，空文档结果走各自的通用加载错误。JODConverter 在 `loadComponentFromURL` 的属性中注入 `XInteractionHandler`，并使用回调记录区分密码请求与一般加载失败。该回调机制是 §4.1 方案 C 的选型依据。源码版本、各项目行为与选型理由见 [M6 跨项目调研](../reports/m6-interaction-research.md)。
 
-当前 `internal/urp` 是**纯单向**协议栈：`reader.go` 明确注明 "The Go client exports no UNO service object"，`conn.go:serve()` 对任何非协议 OID 直接返回 `no exported object`。因此实现 InteractionHandler 需要先补齐"客户端导出 UNO 对象并接收服务端回调"的双向能力。
+立项时 `internal/urp` 只支持由客户端发起业务调用。M6 先补齐客户端导出 UNO 对象与服务端回调，再将 `InteractionHandler` 接入转换链路。实测见 [M6 交付报告](../reports/m6-interaction-report.md)。
 
 ### 1.2 为什么现在做
 
@@ -305,6 +305,7 @@ type InteractionHandler interface {
 - `docs/sdk-guide.md` §5（错误码表新增 `WRONG_PASSWORD`，21→22）、§9（已知限制删除对应条目）
 - `docs/decisions-and-open-questions.md` §6.5 / §6.10（偏差登记更新，显式记录对 A13 1:1 契约与"不新增 Code/哨兵"的偏离）、§4 变更记录加一条
 - `README.md` 已知限制条目、`docs/protocol.md`、`docs/deployment.md`、`docs/compatibility.md` §4（质量门与兼容性口径）
+- 跨项目源码对照、调研范围及选型依据见 [M6 跨项目调研](../reports/m6-interaction-research.md)。
 - 文档体系衔接：`README.md` 文档索引、`prd-001` 主文档文档族导航表各加一行指向本 PRD；在主 PRD 里程碑表登记 M6（子阶段 M6a/M6b/M6c 命名规则：以里程碑 + 小写字母表示同一里程碑内的顺序子阶段）
 - 新增错误码须同步 `errors.go` 的 `ErrorCode` 常量、`convertError` 映射、`errors_test.go`、SDK 文档与 CLI 帮助文本
 
@@ -353,9 +354,8 @@ type InteractionHandler interface {
 - LibreOffice 内置 `InteractionHandler` 服务文档（内置处理的请求清单）
 - UCB 错误处理概念规范（`api.libreoffice.org` 对应页面；旧 `openoffice.org/ucb/docs/errorhandling.html` 链接可能失效，引用前须验证）：未处理请求的降级语义
 
-**外部实现参考（非本仓库内容，链接可用性待验证）**
-- JODConverter `AbstractLocalOfficeTask.java` / `PasswordInteractionHandler.java`（回调与二次探针实现）
-- unoconv / unoserver 源码（不区分策略对照组）
+**外部实现参考**
+- JODConverter、unoconv 和 unoserver 的固定版本源码入口见 [M6 跨项目调研](../reports/m6-interaction-research.md)。
 
 **本项目**
 - `docs/decisions-and-open-questions.md` §6.5 / §6.10、`docs/prd/prd-001-fr-ac.md`（FR-03/FR-07/FR-08、A13 错误码）、`docs/sdk-guide.md` §5/§9

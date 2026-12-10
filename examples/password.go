@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -67,5 +68,47 @@ func scenePasswords(ctx context.Context, args []string) error {
 	}
 
 	_, _ = fmt.Fprintf(os.Stdout, "passwords: %d files, each with its own password; outputs in %s\n", len(requests), dir)
+	return nil
+}
+
+// sceneInteraction answers the first password prompt with a request-level
+// policy. A repeated prompt means LibreOffice rejected the supplied password.
+func sceneInteraction(ctx context.Context, args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: go run ./examples interaction FILE (set LO_PASSWORD)")
+	}
+
+	password := os.Getenv("LO_PASSWORD")
+	if password == "" {
+		return errors.New("set LO_PASSWORD to the test document password")
+	}
+
+	c, err := newConverter()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close() }()
+
+	dir, err := outputDir()
+	if err != nil {
+		return err
+	}
+
+	req := baseRequest(args[0], filepath.Join(dir, "interaction.pdf"))
+	req.InteractionHandler = loconvert.InteractionHandlerFunc(func(ctx context.Context, event loconvert.InteractionEvent) loconvert.InteractionResponse {
+		_, _ = fmt.Fprintf(os.Stdout, "interaction: type=%s mode=%s\n", event.Type, event.Mode)
+		if ctx.Err() == nil && event.Mode == "PASSWORD_ENTER" {
+			return loconvert.InteractionResponse{Choice: loconvert.InteractionPassword, Password: password}
+		}
+		return loconvert.InteractionResponse{Choice: loconvert.InteractionAbort}
+	})
+
+	result, err := c.Convert(ctx, req)
+	if err != nil {
+		return fmt.Errorf("convert encrypted document: %w", err)
+	}
+
+	printResult("interaction", result)
+	_, _ = fmt.Fprintf(os.Stdout, "interaction: PDF saved to %s\n", result.OutputPath)
 	return nil
 }
