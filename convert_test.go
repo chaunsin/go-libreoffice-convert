@@ -837,7 +837,10 @@ func TestConvertStreamCancelDrainsUpstream(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 
-		in := make(chan *Request)
+		// Buffer all queued requests so synchronous sends on the test goroutine
+		// cannot deadlock with ConvertStream's merger when the first engine result
+		// blocks on out before invalidCh is drained.
+		in := make(chan *Request, 3)
 		out := c.ConvertStream(ctx, in)
 
 		// Send several valid and invalid requests, then cancel without reading
