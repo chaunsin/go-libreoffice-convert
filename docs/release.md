@@ -88,7 +88,7 @@ go build ./...
 | `lo-matrix` 26.2.7.2 | 硬门禁（2026-12-10 运行 `48538321165` 实测通过并已回填 `docs/compatibility.md` §1.2）。上游已于 2026-11-30 EOL，待 27.2.0 正式发布后按 A3 切换为 `27.2.x + 26.8.x` |
 | `windows-smoke`（Windows 真机冒烟） | 硬门禁，作业与用例已就位；**待 CI 首次运行回填**，本机无 Windows 真机 |
 | `ssh-e2e`（真实 sshd + LibreOffice） | 硬门禁，作业与用例已就位；**待 CI 首次运行回填**，本机非 root 无法完成 sshd 沙箱初始化 |
-| `lo-matrix` 26.2.7.2 小值冒烟与破坏性 step | 硬门禁，step 已就位；**待 CI 首次运行回填**。同版本长稳/基准/破坏性用例已于 2026-12-11 在本机 macOS arm64 实测通过，见 `docs/compatibility.md` §2/§3 |
+| `lo-matrix` 26.2.7.2 小值冒烟与破坏性 step | 硬门禁。2026-12-11 首次运行 `48776675558`：小值冒烟通过、破坏性用例 1 通过、用例 2 因 Linux 上 `spawnLO` 未回收 `soffice.bin`（端口 2003 占用）失败；已修复清理逻辑并加 CI 防御性回收，**待 CI 重跑回填通过结论**。同版本长稳/基准/破坏性用例已于 2026-12-11 在本机 macOS arm64 实测通过，见 `docs/compatibility.md` §2/§3 |
 
 「未验证版本不得宣称兼容」（AC-019 / A3）。后续新增任何 LibreOffice 分支时，须先记录 CI 实测结果到 `docs/compatibility.md`，再更新对外文档与硬门禁配置。
 

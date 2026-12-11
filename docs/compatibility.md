@@ -48,7 +48,7 @@
 
 同一作业也通过了 `internal/uno` 的全部 `TestM2*` 与 `internal/engine` 的全部非破坏性集成用例，涵盖 FilterData、流式 IO、迭代器取消、ODF/OOXML 密码矩阵、多密码批量/流式、`XInteractionHandler` 密码与错密码回调、6 种真实容器探测、损坏 `.doc` 归类 IO 及加密 legacy `.doc` 交互加载。该 CI 作业跳过了 `TestIntegrationReconnectLifecycle` 与 `TestStabilityMidFlightDisconnect`，也未在 CI 上运行 1000 次长稳与三通道基准；**2026-12-11 本机 macOS arm64 已补齐这些项目**（见下文与 §2.1 / §3），两者互相独立，不混写为同一环境结论。
 
-**v1.0 发布就绪补齐（2026-12-11）**：`lo-matrix` 新增两个阻断 step——稳定性/基准小值冒烟（`LO_TEST_STABILITY_N=20`、`LO_TEST_BENCH_N=5`，跑 `TestStabilityConversions` 与 `TestBenchChannels`）与 26.2.7.2 专属破坏性 step（端口 2003，**每个用例一个全新一次性实例**，跑 `TestIntegrationReconnectLifecycle` 与 `TestStabilityMidFlightDisconnect`）。CI 侧两者结论以 CI 运行回填为准，在 CI 实测通过前不宣称 step 已通过。
+**v1.0 发布就绪补齐（2026-12-11）**：`lo-matrix` 新增两个阻断 step——稳定性/基准小值冒烟（`LO_TEST_STABILITY_N=20`、`LO_TEST_BENCH_N=5`，跑 `TestStabilityConversions` 与 `TestBenchChannels`）与 26.2.7.2 专属破坏性 step（端口 2003，**每个用例一个全新一次性实例**，跑 `TestIntegrationReconnectLifecycle` 与 `TestStabilityMidFlightDisconnect`）。CI 侧两者结论以 CI 运行回填为准，在 CI 实测通过前不宣称 step 已通过。**首次 CI 运行（2026-12-11，run `48776675558` / job `149954225423`）**：小值冒烟 step 通过（`STABILITY 20 conversions … failed=0`、`BENCH` 完成）；破坏性 step 的 `TestIntegrationReconnectLifecycle` 通过（1.11 s），但第二个用例未启动——`wait_port_free` 等待 60 s 后报 `URP endpoint 2003 is still occupied` 并失败。根因是 Linux 上 `soffice` 启动器 fork 出的 `soffice.bin` 才是 URP 监听者，`spawnLO` 的清理只 kill 了启动器，留下 orphan（作业日志显示 pid 6359）。已修复清理逻辑并给 CI step 增加防御性端口回收，**待 CI 重跑回填通过结论**，不把本次失败写成通过。
 
 **本机 26.2.7.2 补齐（2026-12-11，W5，非 CI）**：官方 aarch64 dmg 下载完成并校验 SHA-256 `7bbacb5a6b9960e99a9632445c33cff03fe30f3128d5ce26193c12d3982772cc`（与官方 `.sha256` 一致），解压至 `/tmp/lo-262/app/LibreOffice.app`（**未覆盖 `/Applications` 下 26.8.3.1**），`soffice --version` = `LibreOffice 26.2.7.2 8d7f06143746b5cba8a2a22e6ebe1708753266c8`。本机在该版本上完成：1000 次长稳、三通道基准（N=50）、两个破坏性用例（各用全新一次性实例），全部 PASS；明细见 §2.1 / §3 / §2.2。本机未重跑 FR-16 六步矩阵（该部分仍以上述 CI 运行为准）。
 
@@ -118,6 +118,7 @@
 2. **破坏性用例不可共用一次实例（CI step 已修）**：`spawnLO` 注册 `t.Cleanup` 回收自己拉起的进程，前一个破坏性用例结束时端点已无监听者，后一个在 `New()` 阶段即 `connection refused`（本地实测复现）。`lo-matrix` 破坏性 step 已改为**每个用例一个全新一次性实例**（端口 2003、profile 按用例名区分、起实例前等待端口释放）。
 3. **scratch 实例复用会导致加载挂起（运行约定，非缺陷）**：复用带有残留打开文档的实例时，`loadComponentFromURL` 对同一文档 URL 会无限阻塞（无 InteractionHandler 时 LO 不再返回），表现为 `context deadline exceeded`。对照实测：被污染实例上 `internal/uno` 300 s 超时失败（`TestM2LoadStoreClose` 120 s、`TestM2ConvertOfficeDocumentsToPDF/Writer` 179.96 s），**完全相同的命令**在全新实例上 `ok 0.310 s`；同一被污染实例上 `internal/engine` 仍可正常推进，说明并非实例整体卡死。结论：每次运行必须使用全新 profile + 独立端口的一次性实例（见 §5 约定）。
 4. **A17 首尾均值差口径超限（如实记录，未改阈值）**：见 §2.1——三次运行首尾均值差 +24% ~ +54%，超出 A17 建议的 15%；N=3000 判别显示堆在固定区间锯齿振荡、无单调增长，峰值、goroutine 与残留判定全部满足。本轮不修改测试与阈值，是否调整口径由维护者决定。
+5. **Linux 上 `spawnLO` 清理留下监听进程（CI 首跑暴露，已修）**：2026-12-11 CI run `48776675558` 的破坏性 step 中，第一个用例 PASS 后端口 2003 仍被占用 60 s，第二个用例无法起实例。根因是 Linux `soffice` 启动器 fork 的 `soffice.bin` 才是 URP 监听者，原 `t.Cleanup` 只 kill 启动器。已将监听 PID 发现/回收抽成公共辅助函数，`spawnLO` 清理时按端口 kill 真实监听者并等待端口关闭；CI step 另加 `release_port` 防御性回收并输出 warning（不静默跳过）。本机 26.2.7.2 两用例复测均 PASS 且端口释放；CI 重跑结论待回填。
 
 ## 3. 资源上界基准（AC-030）
 
@@ -188,6 +189,7 @@ make check
 > 1. 每次运行都必须使用**全新**的一次性实例（全新 profile 目录 + 独立端口）。复用带有残留打开文档的实例时，`loadComponentFromURL` 对同一文档 URL 会无限阻塞（无 InteractionHandler 时 LO 不再返回），表现为 `context deadline exceeded`。本轮实测对照：被污染实例上 `internal/uno` 300 s 超时失败，完全相同的命令在全新实例上 0.31 s 通过。
 > 2. `TestIntegrationReconnectLifecycle` 与 `TestStabilityMidFlightDisconnect` **不能共用一次实例**：`spawnLO` 注册 `t.Cleanup` 回收自己拉起的进程，前一个用例结束时端点已无监听者，后一个用例在 `New()` 阶段即 `connection refused`。每个破坏性用例需要各自一个全新实例（CI 破坏性 step 已按此实现）。
 > 3. `lsof` 是必需依赖（`exec.LookPath("lsof")`，缺失即 `t.Fatalf`，不 Skip）。
+> 4. Linux 上 `soffice` 启动器与 URP 监听者（`soffice.bin`）不是同一进程：清理一次性实例时必须按端口定位并 kill 真实监听者，只 kill 启动器会留下 orphan 占用端点（2026-12-11 CI 首跑实测，见 §2.4 第 5 条）。
 
 ## 6. 平台与传输边界（v1.0）
 

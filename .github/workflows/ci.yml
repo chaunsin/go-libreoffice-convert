@@ -194,6 +194,19 @@ jobs:
             return 1
           }
 
+          # Defensive net after each case: on Linux soffice is a launcher that
+          # forks soffice.bin, which is the process holding the URP listener.
+          # The test cleanup now kills that listener, but a leftover must never
+          # block the next case (or silently skip it).
+          release_port() {
+            leftover=$(lsof -t -iTCP:2003 -sTCP:LISTEN 2>/dev/null || true)
+            if [ -n "$leftover" ]; then
+              echo "warning: leftover URP listener(s) on 2003 after $1: $leftover" >&2
+              kill -9 $leftover 2>/dev/null || true
+              wait_port_free
+            fi
+          }
+
           start_instance() {
             profile="$1"
             mkdir -p "$profile"
@@ -215,6 +228,7 @@ jobs:
             echo "=== $tc ===" | tee -a /tmp/lo-matrix-destructive.log
             go test ./internal/engine -run "^${tc}$" \
               -v -count=1 -timeout 10m 2>&1 | tee -a /tmp/lo-matrix-destructive.log
+            release_port "$tc"
           done
 
           echo "### LO $LO_VERSION destructive cases (port 2003, one disposable instance per case)" >> "$GITHUB_STEP_SUMMARY"

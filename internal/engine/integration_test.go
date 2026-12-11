@@ -968,17 +968,19 @@ func portListens(lsof, endpoint string) bool {
 	return err == nil && len(bytes.TrimSpace(out)) > 0
 }
 
-// killLO terminates the process listening on the endpoint port. Only a
-// scratch instance pointed at by LO_TEST_ENDPOINT may be killed.
-func killLO(t *testing.T, endpoint string) {
+// listenerPIDs returns the PIDs listening on endpoint. An empty result is not
+// an error: callers decide whether a missing listener is fatal.
+func listenerPIDs(t *testing.T, endpoint string) []int {
 	t.Helper()
 
 	lsof := lsofPath(t)
 
 	out, err := exec.Command(lsof, "-t", "-iTCP:"+portOf(endpoint), "-sTCP:LISTEN").Output() //nolint:gosec // lsof and endpoint come from the test-controlled environment.
 	if err != nil || len(bytes.TrimSpace(out)) == 0 {
-		t.Fatalf("no process listens on %s: %v", endpoint, err)
+		return nil
 	}
+
+	var pids []int
 
 	for field := range strings.FieldsSeq(string(out)) {
 		pid, perr := strconv.Atoi(field)
@@ -986,6 +988,17 @@ func killLO(t *testing.T, endpoint string) {
 			t.Fatalf("lsof printed %q: %v", field, perr)
 		}
 
+		pids = append(pids, pid)
+	}
+
+	return pids
+}
+
+// killPIDs terminates scratch runtime processes by PID.
+func killPIDs(t *testing.T, pids []int) {
+	t.Helper()
+
+	for _, pid := range pids {
 		proc, perr := os.FindProcess(pid)
 		if perr != nil {
 			t.Fatalf("find pid %d: %v", pid, perr)
@@ -997,9 +1010,22 @@ func killLO(t *testing.T, endpoint string) {
 
 		t.Logf("killed scratch runtime pid %d", pid)
 	}
+}
+
+// killLO terminates the process listening on the endpoint port. Only a
+// scratch instance pointed at by LO_TEST_ENDPOINT may be killed.
+func killLO(t *testing.T, endpoint string) {
+	t.Helper()
+
+	pids := listenerPIDs(t, endpoint)
+	if len(pids) == 0 {
+		t.Fatalf("no process listens on %s", endpoint)
+	}
+
+	killPIDs(t, pids)
 
 	waitFor(t, 10*time.Second, "endpoint port to close", func() bool {
-		return !portListens(lsof, endpoint)
+		return !portListens(lsofPath(t), endpoint)
 	})
 }
 
@@ -1037,6 +1063,15 @@ func spawnLO(t *testing.T, endpoint string) {
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
+
+		// On Linux the soffice launcher forks soffice.bin, which is the
+		// process that actually holds the URP listener. Killing only the
+		// launcher leaves the endpoint occupied and breaks the next
+		// destructive case, so release the listener as well.
+		killPIDs(t, listenerPIDs(t, endpoint))
+		waitFor(t, 10*time.Second, "spawned runtime endpoint to close", func() bool {
+			return !portListens(lsofPath(t), endpoint)
+		})
 	})
 
 	t.Logf("spawned scratch runtime pid %d", cmd.Process.Pid)
