@@ -16,10 +16,10 @@ func TestInteractionHandlerOption(t *testing.T) {
 	})
 
 	req := &Request{
-		InputPath:    "in.docx",
-		OutputPath:   "out.pdf",
-		OutputFormat: "pdf",
-		Options:      map[string]any{"interactionHandler": h},
+		InputPath:          "in.docx",
+		OutputPath:         "out.pdf",
+		OutputFormat:       "pdf",
+		InteractionHandler: h,
 	}
 
 	er, err := req.toConverterRequest()
@@ -29,12 +29,6 @@ func TestInteractionHandlerOption(t *testing.T) {
 
 	if er.InteractionHandler == nil {
 		t.Fatal("request-level interactionHandler not applied")
-	}
-
-	// Wrong type is rejected.
-	req.Options["interactionHandler"] = "not a handler"
-	if _, err := req.toConverterRequest(); err == nil {
-		t.Fatal("non-InteractionHandler option value accepted")
 	}
 }
 

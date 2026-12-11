@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
@@ -17,33 +18,21 @@ import (
 // a local path (OutputPath) or a byte stream (DestinationWriter). The engine
 // detects the input type, so InputFormat is informational only.
 //
-// Options carries optional per-task settings. Supported keys:
-//
-//	"password"  string        password for an encrypted input
-//	"filter"    string        exact internal FilterName (overrides format matching)
-//	"readOnly"  bool          load the source read-only (zero value false; the
-//	                          lo-convert CLI defaults it to true)
-//	"overwrite" bool          replace an existing destination (default true);
-//	                          false refuses when the destination already exists
-//	"timeout"   time.Duration per-task deadline
-//	"interactionHandler" InteractionHandler per-task interaction policy,
-//	                     overrides Config-level WithInteractionHandler
-//
-// The typed fields on Request (Password, FilterName, Timeout, ReadOnly,
-// Overwrite, InteractionHandler) are preferred alternatives to their map
-// entries; a set typed field overrides the matching key. Unknown keys and
-// mismatched value types are rejected by Convert.
+// The typed fields on Request control the SDK's common per-task behavior.
+// LoadOptions carries open-ended LibreOffice load properties. StoreOptions
+// carries open-ended top-level LibreOffice store properties. FilterData carries
+// filter-specific export properties. These maps preserve access to properties
+// added by newer LibreOffice versions without expanding the root API for every
+// filter or office release.
 type Request struct {
 	InputPath    string
 	OutputPath   string
 	InputFormat  string
 	OutputFormat string
-	Options      map[string]any
 
-	// Typed alternatives to the Options keys below. A non-zero typed value
-	// wins over the matching map entry, so existing map-based callers keep
-	// working while new code gets compile-time types and IDE completion.
-	// Pointer bools distinguish "unset" from an explicit false.
+	// Per-task typed controls. ReadOnly and Overwrite both default to true when
+	// nil; pointer bools distinguish "unset" from an explicit false (e.g.
+	// new(false)). Timeout must be >= 0; zero disables the per-task L2 deadline.
 	Password           string
 	FilterName         string
 	Timeout            time.Duration
@@ -66,9 +55,17 @@ type Request struct {
 	// and must match the filter's declaration; nil keeps the filter defaults.
 	FilterData map[string]any
 	// LoadOptions adds optional MediaDescriptor load properties (name→value).
-	// Hidden/MacroExecutionMode/UpdateDocMode are fixed by the engine for
-	// security and cannot be overridden.
+	// Hidden/MacroExecutionMode/UpdateDocMode/OpenFlags are fixed by the engine
+	// for security, and request-/source-owned keys (Password, ReadOnly,
+	// InteractionHandler, InputStream, Stream, URL, FileName, EncryptionData)
+	// are rejected.
 	LoadOptions map[string]any
+	// StoreOptions adds optional top-level MediaDescriptor store properties
+	// such as FilterOptions, SelectionOnly or NoThumbnail. FilterName,
+	// Overwrite, FilterData, InteractionHandler, output-target properties, and
+	// document-encryption keys owned by the SDK are rejected to preserve the
+	// staged-output and validation contract.
+	StoreOptions map[string]any
 }
 
 // TaskStatus is the terminal outcome of one conversion task (design.md §11.3).
@@ -168,30 +165,15 @@ func (r *Request) toConverterRequest() (engine.Request, error) {
 		Destination:       r.OutputPath,
 		DestinationWriter: r.DestinationWriter,
 		Format:            r.OutputFormat,
+		FilterName:        r.FilterName,
+		Password:          r.Password,
+		Timeout:           r.Timeout,
 		AutoDetectFilter:  true,
+		ReadOnly:          true,
 		Overwrite:         true,
-		FilterData:        r.FilterData,
-		LoadOptions:       r.LoadOptions,
-	}
-
-	for key, value := range r.Options {
-		if err := applyOption(&out, key, value); err != nil {
-			return engine.Request{}, newError(ErrInvalidConfig, "validate", "", err)
-		}
-	}
-
-	// Typed fields are applied last so they override the map. Unknown keys
-	// were already rejected above by applyOption.
-	if r.Password != "" {
-		out.Password = r.Password
-	}
-
-	if r.FilterName != "" {
-		out.FilterName = r.FilterName
-	}
-
-	if r.Timeout > 0 {
-		out.Timeout = r.Timeout
+		FilterData:        maps.Clone(r.FilterData),
+		LoadOptions:       maps.Clone(r.LoadOptions),
+		StoreOptions:      maps.Clone(r.StoreOptions),
 	}
 
 	if r.ReadOnly != nil {
@@ -207,61 +189,12 @@ func (r *Request) toConverterRequest() (engine.Request, error) {
 	}
 
 	if out.Format == "" && out.FilterName == "" {
-		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("OutputFormat, FilterName, or Options[\"filter\"] is required"))
+		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("OutputFormat or FilterName is required"))
 	}
+
+	if err := engine.ValidatePropertyMaps(out); err != nil {
+		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", err)
+	}
+
 	return out, nil
-}
-
-func applyOption(out *engine.Request, key string, value any) error {
-	switch key {
-	case "password":
-		s, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("option %q must be a string, got %T", key, value)
-		}
-
-		out.Password = s
-	case "filter":
-		s, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("option %q must be a string, got %T", key, value)
-		}
-
-		out.FilterName = s
-	case "readOnly":
-		b, ok := value.(bool)
-		if !ok {
-			return fmt.Errorf("option %q must be a bool, got %T", key, value)
-		}
-
-		out.ReadOnly = b
-	case "overwrite":
-		b, ok := value.(bool)
-		if !ok {
-			return fmt.Errorf("option %q must be a bool, got %T", key, value)
-		}
-
-		out.Overwrite = b
-	case "timeout":
-		d, ok := value.(time.Duration)
-		if !ok {
-			return fmt.Errorf("option %q must be a time.Duration, got %T", key, value)
-		}
-
-		if d < 0 {
-			return fmt.Errorf("option %q must be >= 0, got %v", key, d)
-		}
-
-		out.Timeout = d
-	case "interactionHandler":
-		h, ok := value.(InteractionHandler)
-		if !ok {
-			return fmt.Errorf("option %q must be an InteractionHandler, got %T", key, value)
-		}
-
-		out.InteractionHandler = toInternalPolicy(h)
-	default:
-		return fmt.Errorf("unknown option %q", key)
-	}
-	return nil
 }

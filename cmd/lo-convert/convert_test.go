@@ -446,6 +446,7 @@ func TestCmdConvertValidations(t *testing.T) {
 		{"missing password file", []string{"--format", "pdf", "--password-file", filepath.Join(dir, "no-pw"), src, dst}, exitUsage, "open password file"},
 		{"invalid filter-data json", []string{"--format", "pdf", "--filter-data", "null", src, dst}, exitUsage, "--filter-data"},
 		{"invalid load-options json", []string{"--format", "pdf", "--load-options", "{bad", src, dst}, exitUsage, "--load-options"},
+		{"invalid store-options json", []string{"--format", "pdf", "--store-options", "[]", src, dst}, exitUsage, "--store-options"},
 		{"invalid interaction policy", []string{"--format", "pdf", "--interaction-policy", "bogus", src, dst}, exitUsage, "unknown interaction policy"},
 		{"forbidden interaction log tilde", []string{"--format", "pdf", "--interaction-log", "~root/out.log", src, dst}, exitUsage, "--interaction-log"},
 	}
@@ -495,6 +496,39 @@ func TestCmdConvertExecutionAndExitCodes(t *testing.T) {
 		}
 
 		if gotReq == nil || gotReq.FilterData["Quality"] != int32(90) {
+			t.Fatalf("captured request = %+v", gotReq)
+		}
+	})
+
+	t.Run("forwards load-options and store-options", func(t *testing.T) {
+		var gotReq *loconvert.Request
+
+		withMockConverter(t, &fakeConverterClient{
+			convertFn: func(_ context.Context, req *loconvert.Request) (*loconvert.Result, error) {
+				gotReq = req
+				return &loconvert.Result{
+					InputPath:  req.InputPath,
+					OutputPath: req.OutputPath,
+					FilterName: "writer_pdf_Export",
+					Size:       64,
+					Status:     loconvert.TaskSucceeded,
+				}, nil
+			},
+		})
+
+		code := cmdConvert(t.Context(), []string{
+			"--format", "pdf",
+			"--load-options", `{"Zoom":100}`,
+			"--store-options", `{"FilterOptions":"UTF8,LF","NoThumbnail":true}`,
+			src, dst,
+		}, invalidConfig)
+		if code != exitOK {
+			t.Fatalf("exit = %d, want %d", code, exitOK)
+		}
+
+		if gotReq == nil || gotReq.LoadOptions["Zoom"] != int32(100) ||
+			gotReq.StoreOptions["FilterOptions"] != "UTF8,LF" ||
+			gotReq.StoreOptions["NoThumbnail"] != true {
 			t.Fatalf("captured request = %+v", gotReq)
 		}
 	})

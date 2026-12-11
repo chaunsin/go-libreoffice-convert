@@ -39,6 +39,7 @@ type scriptedTransport struct {
 	closeCalls  int
 	services    any
 	output      []byte
+	storeProps  []any
 	closed      bool
 }
 
@@ -81,6 +82,15 @@ func (s *scriptedTransport) Call(_ context.Context, oid string, _ *unotype.Type,
 	case uno.StoreToURL:
 		if s.storeErr != nil {
 			return nil, nil, s.storeErr
+		}
+
+		if len(args) > 1 {
+			if props, ok := args[1].([]any); ok {
+				s.mu.Lock()
+
+				s.storeProps = append([]any(nil), props...)
+				s.mu.Unlock()
+			}
 		}
 
 		raw, _ := args[0].(string)
@@ -158,6 +168,13 @@ func (s *scriptedTransport) setServices(services any) {
 	s.services = services
 }
 
+func (s *scriptedTransport) lastStoreProps() []any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return append([]any(nil), s.storeProps...)
+}
+
 func TestConvertPipelineSucceeds(t *testing.T) {
 	var (
 		tr  = newScriptedTransport()
@@ -185,6 +202,48 @@ func TestConvertPipelineSucceeds(t *testing.T) {
 
 	if tr.closeCount() != 1 {
 		t.Fatalf("close calls = %d, want 1", tr.closeCount())
+	}
+}
+
+func TestConvertPipelinePassesStoreOptionsAndFilterData(t *testing.T) {
+	var (
+		tr  = newScriptedTransport()
+		c   = newScriptedConverter(t, tr, scriptedCapabilities())
+		req = scriptedRequest(t)
+	)
+
+	req.FilterData = map[string]any{"PageRange": "1"}
+	req.StoreOptions = map[string]any{
+		"NoThumbnail":   true,
+		"FilterOptions": "UTF8,LF",
+	}
+
+	res, err := c.Convert(context.Background(), req)
+	if err != nil || res.Status != StatusSucceeded {
+		t.Fatalf("Convert = (%+v, %v), want succeeded", res, err)
+	}
+
+	props := tr.lastStoreProps()
+
+	wantNames := []string{"FilterName", "Overwrite", "FilterOptions", "NoThumbnail", "FilterData"}
+	if len(props) != len(wantNames) {
+		t.Fatalf("storeToURL props count = %d, want %d", len(props), len(wantNames))
+	}
+
+	for i, want := range wantNames {
+		if got := propName(t, props[i]); got != want {
+			t.Errorf("storeToURL prop[%d] = %q, want %q", i, got, want)
+		}
+	}
+
+	st, ok := props[2].(*unotype.Struct)
+	if !ok {
+		t.Fatalf("FilterOptions prop is %T, want *unotype.Struct", props[2])
+	}
+
+	val, ok := st.Values[2].(unotype.Any)
+	if !ok || val.Type != unotype.TypeString || val.Value != "UTF8,LF" {
+		t.Fatalf("FilterOptions value = %#v, want string UTF8,LF", st.Values[2])
 	}
 }
 

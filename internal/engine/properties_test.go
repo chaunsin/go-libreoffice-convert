@@ -104,7 +104,7 @@ func TestFilterDataValueSortedAndTyped(t *testing.T) {
 }
 
 func TestStorePropsFilterData(t *testing.T) {
-	plain, err := storeProps("writer_pdf_Export", nil)
+	plain, err := storeProps("writer_pdf_Export", nil, nil)
 	if err != nil {
 		t.Fatalf("storeProps: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestStorePropsFilterData(t *testing.T) {
 		t.Fatalf("plain storeProps has %d properties, want 2", len(plain))
 	}
 
-	withData, err := storeProps("writer_pdf_Export", map[string]any{"PageRange": "1"})
+	withData, err := storeProps("writer_pdf_Export", map[string]any{"PageRange": "1"}, nil)
 	if err != nil {
 		t.Fatalf("storeProps with FilterData: %v", err)
 	}
@@ -124,6 +124,28 @@ func TestStorePropsFilterData(t *testing.T) {
 
 	if name := propName(t, withData[2]); name != "FilterData" {
 		t.Fatalf("last property = %q, want FilterData", name)
+	}
+}
+
+func TestStorePropsStoreOptions(t *testing.T) {
+	props, err := storeProps(
+		"writer_pdf_Export",
+		map[string]any{"PageRange": "1"},
+		map[string]any{"SelectionOnly": true, "FilterOptions": "UTF8,LF"},
+	)
+	if err != nil {
+		t.Fatalf("storeProps with StoreOptions: %v", err)
+	}
+
+	if len(props) != 5 {
+		t.Fatalf("storeProps has %d properties, want 5", len(props))
+	}
+
+	wantNames := []string{"FilterName", "Overwrite", "FilterOptions", "SelectionOnly", "FilterData"}
+	for i, want := range wantNames {
+		if got := propName(t, props[i]); got != want {
+			t.Errorf("property %d name = %q, want %q", i, got, want)
+		}
 	}
 }
 
@@ -143,15 +165,19 @@ func TestLoadPropsLoadOptions(t *testing.T) {
 }
 
 func TestValidatePropertyMaps(t *testing.T) {
-	if err := validatePropertyMaps(Request{LoadOptions: map[string]any{"Hidden": true}}); !errors.Is(err, ErrInvalidRequest) {
+	if err := ValidatePropertyMaps(Request{LoadOptions: map[string]any{"Hidden": true}}); !errors.Is(err, ErrInvalidRequest) {
 		t.Errorf("protected LoadOptions err = %v, want INVALID_REQUEST", err)
 	}
 
-	if err := validatePropertyMaps(Request{FilterData: map[string]any{"X": []string{}}}); !errors.Is(err, ErrInvalidRequest) {
+	if err := ValidatePropertyMaps(Request{FilterData: map[string]any{"X": []string{}}}); !errors.Is(err, ErrInvalidRequest) {
 		t.Errorf("unsupported FilterData err = %v, want INVALID_REQUEST", err)
 	}
 
-	if err := validatePropertyMaps(Request{FilterData: map[string]any{"PageRange": "1"}}); err != nil {
+	if err := ValidatePropertyMaps(Request{
+		FilterData:   map[string]any{"PageRange": "1"},
+		LoadOptions:  map[string]any{"Zoom": int16(100)},
+		StoreOptions: map[string]any{"FilterOptions": "UTF8,LF", "SelectionOnly": true, "NoThumbnail": true},
+	}); err != nil {
 		t.Errorf("valid FilterData err = %v, want nil", err)
 	}
 }
@@ -170,7 +196,7 @@ func TestValidatePropertyMapsRequestOwnedKeys(t *testing.T) {
 	}
 
 	for _, c := range cases {
-		err := validatePropertyMaps(Request{LoadOptions: map[string]any{c.key: c.value}})
+		err := ValidatePropertyMaps(Request{LoadOptions: map[string]any{c.key: c.value}})
 		if !errors.Is(err, ErrInvalidRequest) {
 			t.Errorf("LoadOptions[%q] err = %v, want INVALID_REQUEST", c.key, err)
 		}
@@ -181,8 +207,64 @@ func TestValidatePropertyMapsRequestOwnedKeys(t *testing.T) {
 	}
 
 	// A benign key is still accepted; only the request-owned keys are rejected.
-	if err := validatePropertyMaps(Request{LoadOptions: map[string]any{"Zoom": int16(100)}}); err != nil {
+	if err := ValidatePropertyMaps(Request{LoadOptions: map[string]any{"Zoom": int16(100)}}); err != nil {
 		t.Errorf("benign LoadOptions err = %v, want nil", err)
+	}
+}
+
+func TestValidatePropertyMapsReservedKeys(t *testing.T) {
+	for key := range requestLoadOptions {
+		err := ValidatePropertyMaps(Request{LoadOptions: map[string]any{key: "value"}})
+		if !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("LoadOptions[%q] err = %v, want INVALID_REQUEST", key, err)
+		}
+	}
+
+	for key := range reservedLoadOptions {
+		err := ValidatePropertyMaps(Request{LoadOptions: map[string]any{key: "value"}})
+		if !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("reserved LoadOptions[%q] err = %v, want INVALID_REQUEST", key, err)
+		}
+	}
+
+	for key := range requestStoreOptions {
+		err := ValidatePropertyMaps(Request{StoreOptions: map[string]any{key: "value"}})
+		if !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("StoreOptions[%q] err = %v, want INVALID_REQUEST", key, err)
+		}
+	}
+
+	for key := range protectedStoreOptions {
+		err := ValidatePropertyMaps(Request{StoreOptions: map[string]any{key: "value"}})
+		if !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("protected StoreOptions[%q] err = %v, want INVALID_REQUEST", key, err)
+		}
+	}
+
+	for _, key := range []string{"EncryptFile", "DocumentOpenPassword"} {
+		err := ValidatePropertyMaps(Request{StoreOptions: map[string]any{key: true}})
+		if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "overwrites FilterData") {
+			t.Errorf("StoreOptions[%q] err = %v, want INVALID_REQUEST mentioning FilterData overwrite", key, err)
+		}
+	}
+
+	err := ValidatePropertyMaps(Request{StoreOptions: map[string]any{"InteractionHandler": "x"}})
+	if !errors.Is(err, ErrInvalidRequest) ||
+		!strings.Contains(err.Error(), "store-time interaction handler is unsupported") ||
+		strings.Contains(err.Error(), "set Request.InteractionHandler instead") {
+		t.Errorf("StoreOptions[InteractionHandler] err = %v, want unsupported store-time message", err)
+	}
+}
+
+func TestValidatePropertyMapsRejectsBlankNames(t *testing.T) {
+	for name, req := range map[string]Request{
+		"FilterData":   {FilterData: map[string]any{" ": "value"}},
+		"LoadOptions":  {LoadOptions: map[string]any{"\t": "value"}},
+		"StoreOptions": {StoreOptions: map[string]any{"": "value"}},
+	} {
+		if err := ValidatePropertyMaps(req); !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("%s blank key err = %v, want INVALID_REQUEST", name, err)
+		}
 	}
 }
 
@@ -258,6 +340,10 @@ func TestPropertyValuesEmptyAndError(t *testing.T) {
 	if !strings.Contains(err.Error(), `property "invalid"`) {
 		t.Fatalf("propertyValues error %q does not mention property name", err.Error())
 	}
+
+	if _, err := propertyValues(map[string]any{" ": true}); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("propertyValues blank key err = %v, want INVALID_REQUEST", err)
+	}
 }
 
 func TestFilterDataValueUnsupportedType(t *testing.T) {
@@ -281,7 +367,7 @@ func TestLoadPropsErrorOnUnsupportedType(t *testing.T) {
 }
 
 func TestStorePropsErrorOnUnsupportedType(t *testing.T) {
-	_, err := storeProps("writer_pdf_Export", map[string]any{
+	_, err := storeProps("writer_pdf_Export", nil, map[string]any{
 		"BadOption": make(chan int),
 	})
 	if !errors.Is(err, ErrInvalidRequest) {
@@ -293,7 +379,7 @@ func TestValidatePropertyMapsAllProtectedKeys(t *testing.T) {
 	for k := range protectedLoadOptions {
 		req := Request{LoadOptions: map[string]any{k: true}}
 
-		err := validatePropertyMaps(req)
+		err := ValidatePropertyMaps(req)
 		if !errors.Is(err, ErrInvalidRequest) {
 			t.Errorf("protected key %q err = %v, want ErrInvalidRequest", k, err)
 		}
@@ -311,9 +397,88 @@ func TestValidatePropertyMapsLoadOptionsUnsupportedType(t *testing.T) {
 		},
 	}
 
-	err := validatePropertyMaps(req)
+	err := ValidatePropertyMaps(req)
 	if !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("validatePropertyMaps with unsupported LoadOptions err = %v, want ErrInvalidRequest", err)
+	}
+}
+
+func TestValidatePropertyMapsStoreOptionsUnsupportedType(t *testing.T) {
+	req := Request{
+		StoreOptions: map[string]any{
+			"FilterOptions": complex(1, 2),
+		},
+	}
+
+	err := ValidatePropertyMaps(req)
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("ValidatePropertyMaps with unsupported StoreOptions err = %v, want ErrInvalidRequest", err)
+	}
+}
+
+func TestLoadPropsRejectsReservedKeys(t *testing.T) {
+	for k := range protectedLoadOptions {
+		if _, err := loadProps(Request{LoadOptions: map[string]any{k: true}}); !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("loadProps protected key %q err = %v, want INVALID_REQUEST", k, err)
+		}
+	}
+
+	for k, field := range requestLoadOptions {
+		_, err := loadProps(Request{LoadOptions: map[string]any{k: "v"}})
+		if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), field) {
+			t.Errorf("loadProps request key %q err = %v, want INVALID_REQUEST mentioning %s", k, err, field)
+		}
+	}
+
+	for k, reason := range reservedLoadOptions {
+		_, err := loadProps(Request{LoadOptions: map[string]any{k: "v"}})
+		if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), reason) {
+			t.Errorf("loadProps reserved key %q err = %v, want INVALID_REQUEST mentioning %s", k, err, reason)
+		}
+	}
+}
+
+func TestStorePropsRejectsReservedKeysAndInvalidFilterData(t *testing.T) {
+	for k, field := range requestStoreOptions {
+		_, err := storeProps("writer_pdf_Export", nil, map[string]any{k: "v"})
+		if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), field) {
+			t.Errorf("storeProps request key %q err = %v, want INVALID_REQUEST mentioning %s", k, err, field)
+		}
+	}
+
+	for k, reason := range protectedStoreOptions {
+		_, err := storeProps("writer_pdf_Export", nil, map[string]any{k: "v"})
+		if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), reason) {
+			t.Errorf("storeProps protected key %q err = %v, want INVALID_REQUEST mentioning %s", k, err, reason)
+		}
+	}
+
+	if _, err := storeProps("writer_pdf_Export", map[string]any{"Bad": []string{"a"}}, nil); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("storeProps invalid FilterData err = %v, want INVALID_REQUEST", err)
+	}
+}
+
+func TestValidatePropertyMapsDeterministicOrder(t *testing.T) {
+	for range 16 {
+		err := ValidatePropertyMaps(Request{
+			StoreOptions: map[string]any{
+				"URL":        "file:///tmp/x",
+				"FilterName": "writer_pdf_Export",
+			},
+		})
+		if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), `StoreOptions["FilterName"]`) {
+			t.Fatalf("reserved key error = %v, want FilterName first", err)
+		}
+
+		err = ValidatePropertyMaps(Request{
+			StoreOptions: map[string]any{
+				"ZBad": []string{"z"},
+				"ABad": []string{"a"},
+			},
+		})
+		if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), `property "ABad"`) {
+			t.Fatalf("unsupported value error = %v, want ABad first", err)
+		}
 	}
 }
 

@@ -89,7 +89,9 @@ func sceneStreamIO(ctx context.Context, args []string) error {
 // parameters). FilterData is a name→value map encoded as a
 // sequence<PropertyValue>; the Go value type selects the UNO type (string,
 // int32=long, bool=boolean here). The root SDK offers loconvert.PDFExportOptions
-// as a typed helper for the common PDF case.
+// as a typed helper for the common PDF case. Top-level storeToURL
+// MediaDescriptor properties (such as FilterOptions or NoThumbnail) go in
+// Request.StoreOptions instead.
 func sceneFilterData(ctx context.Context, args []string) error {
 	src, err := firstSource(args)
 	if err != nil {

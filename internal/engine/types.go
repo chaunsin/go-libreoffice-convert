@@ -56,7 +56,7 @@ type Request struct {
 	// false, a path-mode destination that already exists is refused with
 	// ErrInvalidRequest instead of being replaced; the converter-owned export
 	// temp file is always replaced regardless. The root SDK defaults this to
-	// true when Options["overwrite"] is absent. DestinationWriter mode has no
+	// true when the root request leaves it unset. DestinationWriter mode has no
 	// destination path, so the flag does not apply there.
 	Overwrite bool
 	// Timeout is the L2 per-request deadline; the effective deadline is the
@@ -74,10 +74,21 @@ type Request struct {
 	FilterData map[string]any
 	// LoadOptions adds optional MediaDescriptor load properties (name→value).
 	// The engine fixes Hidden/MacroExecutionMode/UpdateDocMode for security and
-	// rejects overriding them. Password and ReadOnly are rejected here too,
-	// since loadProps already emits them from Request.Password / Request.ReadOnly
-	// and a duplicate key would conflict on the wire; set those Request fields.
+	// rejects overriding them (along with OpenFlags). Request- and source-owned
+	// keys (Password, ReadOnly, InteractionHandler, InputStream, Stream, URL,
+	// FileName, EncryptionData) are rejected here too so the wire never carries
+	// conflicting duplicates.
 	LoadOptions map[string]any
+	// StoreOptions adds optional top-level MediaDescriptor properties for
+	// storeToURL (e.g. FilterOptions, SelectionOnly, NoThumbnail). Keys owned by
+	// typed Request fields or the converter's staged-output and validation
+	// contract (FilterName, Overwrite, FilterData, InteractionHandler, URL,
+	// FileName, ExportDirectory, OutputStream, StreamForOutput, InputStream,
+	// Stream, AsTemplate, SaveTo, SaveACopy, CopyStreamIfPossible, Unpacked,
+	// Password, PasswordToModify, ModifyPasswordInfo, EncryptionData,
+	// EncryptFile, DocumentOpenPassword) are
+	// rejected before URP traffic.
+	StoreOptions map[string]any
 
 	// InteractionHandler is the per-task interaction policy (SPEC M6b Q1). When
 	// non-nil it overrides the Config-level default and causes the engine to

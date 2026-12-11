@@ -51,7 +51,6 @@ func sceneStandalone(ctx context.Context, args []string) error {
 		InputPath:    src,
 		OutputPath:   filepath.Join(dir, "standalone.pdf"),
 		OutputFormat: "pdf",
-		Options:      map[string]any{"readOnly": true},
 	})
 	if err != nil {
 		return fmt.Errorf("convert (standalone): %w", err)
@@ -103,7 +102,6 @@ func sceneRemote(ctx context.Context, args []string) error {
 		InputPath:    src,
 		OutputPath:   filepath.Join(dir, "remote.pdf"),
 		OutputFormat: "pdf",
-		Options:      map[string]any{"readOnly": true},
 	})
 	if err != nil {
 		return fmt.Errorf("convert (remote): %w", err)

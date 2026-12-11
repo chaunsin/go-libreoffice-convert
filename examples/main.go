@@ -197,7 +197,6 @@ func baseRequest(src, dst string) *loconvert.Request {
 		InputPath:    src,
 		OutputPath:   dst,
 		OutputFormat: "pdf",
-		Options:      map[string]any{"readOnly": true},
 	}
 }
 

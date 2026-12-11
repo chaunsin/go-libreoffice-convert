@@ -604,6 +604,8 @@ func TestCmdBatchValidations(t *testing.T) {
 		{"destination collision", []string{"--format", "pdf", "--outdir", outDir, src, dup}, exitUsage, "map to the same output path"},
 		{"invalid interaction policy", []string{"--format", "pdf", "--interaction-policy", "invalid", src}, exitUsage, "unknown interaction policy"},
 		{"invalid filter-data json", []string{"--format", "pdf", "--filter-data", "null", src}, exitUsage, "--filter-data"},
+		{"invalid load-options json", []string{"--format", "pdf", "--load-options", "{bad", src}, exitUsage, "--load-options"},
+		{"invalid store-options json", []string{"--format", "pdf", "--store-options", "[]", src}, exitUsage, "--store-options"},
 		{"forbidden interaction log tilde", []string{"--format", "pdf", "--interaction-log", "~root/out.log", src}, exitUsage, "--interaction-log"},
 	}
 
@@ -641,6 +643,55 @@ func TestCmdBatchExecutionAndExitCodes(t *testing.T) {
 		code := cmdBatch(t.Context(), []string{"--format", "pdf", "--outdir", outDir, srcA, srcB}, invalidConfig)
 		if code != exitOK {
 			t.Fatalf("exit = %d, want %d", code, exitOK)
+		}
+	})
+
+	t.Run("forwards filter-data, load-options and store-options", func(t *testing.T) {
+		var gotReqs []*loconvert.Request
+
+		withMockConverter(t, &fakeConverterClient{
+			convertStreamFn: func(_ context.Context, in <-chan *loconvert.Request) <-chan *loconvert.Result {
+				out := make(chan *loconvert.Result)
+				go func() {
+					defer close(out)
+
+					for req := range in {
+						gotReqs = append(gotReqs, req)
+						out <- &loconvert.Result{
+							InputPath:  req.InputPath,
+							OutputPath: req.OutputPath,
+							FilterName: "writer_pdf_Export",
+							Status:     loconvert.TaskSucceeded,
+						}
+					}
+				}()
+				return out
+			},
+		})
+
+		code := cmdBatch(t.Context(), []string{
+			"--format", "pdf",
+			"--outdir", outDir,
+			"--filter-data", `{"Quality":85}`,
+			"--load-options", `{"Zoom":100}`,
+			"--store-options", `{"FilterOptions":"UTF8,LF","NoThumbnail":true}`,
+			srcA, srcB,
+		}, invalidConfig)
+		if code != exitOK {
+			t.Fatalf("exit = %d, want %d", code, exitOK)
+		}
+
+		if len(gotReqs) != 2 {
+			t.Fatalf("captured %d requests, want 2", len(gotReqs))
+		}
+
+		for i, req := range gotReqs {
+			if req.FilterData["Quality"] != int32(85) ||
+				req.LoadOptions["Zoom"] != int32(100) ||
+				req.StoreOptions["FilterOptions"] != "UTF8,LF" ||
+				req.StoreOptions["NoThumbnail"] != true {
+				t.Fatalf("request[%d] = %+v", i, req)
+			}
 		}
 	})
 

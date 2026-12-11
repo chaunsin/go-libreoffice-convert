@@ -482,12 +482,6 @@ func (c *Converter) invalidResult(req *Request, err error) *Result {
 		res.InputFormat = req.InputFormat
 		res.OutputFormat = req.OutputFormat
 		res.FilterName = req.FilterName
-
-		if res.FilterName == "" {
-			if f, ok := req.Options["filter"].(string); ok {
-				res.FilterName = f
-			}
-		}
 	}
 	return res
 }

@@ -455,7 +455,7 @@ func TestConvertStreamValidationErrorsVisible(t *testing.T) {
 	reqs := []*Request{
 		{InputPath: src, OutputPath: dst},                      // no format/filter: root validation
 		{InputPath: src, OutputPath: dst, OutputFormat: "pdf"}, // valid root, fails in engine
-		{InputPath: src, OutputPath: dst, OutputFormat: "pdf", Options: map[string]any{"bogus": true}},
+		{InputPath: src, OutputPath: dst, OutputFormat: "pdf", StoreOptions: map[string]any{"FilterName": "bogus"}},
 	}
 
 	in := make(chan *Request)
@@ -492,16 +492,16 @@ func TestConvertStreamValidationErrorsVisible(t *testing.T) {
 		}
 	}
 
-	if !strings.Contains(results[0].Err.Error(), "OutputFormat, FilterName, or Options") {
+	if !strings.Contains(results[0].Err.Error(), "OutputFormat or FilterName") {
 		t.Errorf("result 0 lost the original validation error: %v", results[0].Err)
 	}
 
-	if strings.Contains(results[1].Err.Error(), "OutputFormat, FilterName, or Options") {
+	if strings.Contains(results[1].Err.Error(), "OutputFormat or FilterName") {
 		t.Errorf("result 1 carries a validation error, want the engine failure: %v", results[1].Err)
 	}
 
-	if !strings.Contains(results[2].Err.Error(), "unknown option") {
-		t.Errorf("result 2 lost the original validation error: %v", results[2].Err)
+	if !strings.Contains(results[2].Err.Error(), "StoreOptions") {
+		t.Errorf("result 2 lost the original property validation error: %v", results[2].Err)
 	}
 }
 
@@ -712,7 +712,7 @@ func TestConvertBatchInvalidItemsMetadata(t *testing.T) {
 			InputFormat:  "docx",
 			OutputFormat: "pdf",
 			FilterName:   "writer_pdf_Export",
-			Options:      map[string]any{"bogus": true},
+			StoreOptions: map[string]any{"FilterName": "bogus"},
 		},
 		nil,
 	})
@@ -744,8 +744,8 @@ func TestConvertStreamInvalidRequestsBypassEngineMetrics(t *testing.T) {
 		{InputPath: src, OutputPath: filepath.Join(dir, "0.pdf")},                      // invalid
 		{InputPath: src, OutputPath: filepath.Join(dir, "1.pdf"), OutputFormat: "pdf"}, // valid -> engine
 		nil, // invalid
-		{InputPath: src, OutputPath: filepath.Join(dir, "3.pdf"), Options: map[string]any{"filter": "f"}}, // valid -> engine
-		{InputPath: src, OutputPath: filepath.Join(dir, "4.pdf"), OutputFormat: "pdf", Timeout: -1},       // invalid
+		{InputPath: src, OutputPath: filepath.Join(dir, "3.pdf"), FilterName: "f"},                  // valid -> engine
+		{InputPath: src, OutputPath: filepath.Join(dir, "4.pdf"), OutputFormat: "pdf", Timeout: -1}, // invalid
 	}
 
 	go func() {
@@ -779,6 +779,54 @@ func TestConvertStreamInvalidRequestsBypassEngineMetrics(t *testing.T) {
 
 	if got[4].OutputPath != reqs[4].OutputPath || !errors.Is(got[4].Err, &Error{Code: ErrInvalidConfig}) {
 		t.Errorf("result[4] = %+v", got[4])
+	}
+}
+
+func TestInvalidStoreOptionsBypassEngineMetrics(t *testing.T) {
+	c := newFakeEngineConverter(t)
+	dir := t.TempDir()
+	src := filepath.Join(dir, "in.docx")
+
+	if err := os.WriteFile(src, []byte("fixture"), 0o600); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	badReq := &Request{
+		InputPath:    src,
+		OutputPath:   filepath.Join(dir, "out.pdf"),
+		OutputFormat: "pdf",
+		StoreOptions: map[string]any{"Unpacked": true},
+	}
+
+	if res, err := c.Convert(t.Context(), badReq); res != nil || !errors.Is(err, &Error{Code: ErrInvalidConfig}) {
+		t.Fatalf("Convert = (%+v, %v), want (nil, INVALID_CONFIG)", res, err)
+	}
+
+	batchRes, err := c.ConvertBatch(t.Context(), []*Request{badReq})
+	if err != nil || len(batchRes) != 1 || !errors.Is(batchRes[0].Err, &Error{Code: ErrInvalidConfig}) {
+		t.Fatalf("ConvertBatch = (%+v, %v), want single INVALID_CONFIG item", batchRes, err)
+	}
+
+	in := make(chan *Request, 1)
+	in <- badReq
+
+	close(in)
+
+	var streamCount int
+	for res := range c.ConvertStream(t.Context(), in) {
+		streamCount++
+
+		if !errors.Is(res.Err, &Error{Code: ErrInvalidConfig}) {
+			t.Fatalf("ConvertStream result = %+v, want INVALID_CONFIG", res)
+		}
+	}
+
+	if streamCount != 1 {
+		t.Fatalf("ConvertStream emitted %d results, want 1", streamCount)
+	}
+
+	if m := c.Metrics(); m.TasksStarted != 0 {
+		t.Fatalf("TasksStarted = %d, want 0 (invalid StoreOptions must fail at root validation)", m.TasksStarted)
 	}
 }
 

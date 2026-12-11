@@ -422,6 +422,21 @@ func TestValidateRequestComprehensive(t *testing.T) {
 		}
 	})
 
+	t.Run("reserved StoreOptions fails validateRequest", func(t *testing.T) {
+		for _, key := range []string{"FilterName", "Unpacked", "URL"} {
+			req := Request{
+				Source:           sourceFile,
+				Destination:      destFile,
+				Format:           "pdf",
+				AutoDetectFilter: true,
+				StoreOptions:     map[string]any{key: "override"},
+			}
+			if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
+				t.Fatalf("reserved StoreOptions[%q] err = %v, want ErrInvalidRequest", key, err)
+			}
+		}
+	})
+
 	t.Run("destination outside whitelist fails validateRequest", func(t *testing.T) {
 		conv := &Converter{opts: defaultOptions()}
 		conv.opts.Limits.AllowedDirs = []string{dir}

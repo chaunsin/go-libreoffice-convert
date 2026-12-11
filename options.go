@@ -46,7 +46,7 @@ type Config struct {
 	Reconnect  ReconnectPolicy
 
 	// interactionHandler is the process-wide default interaction policy (SPEC
-	// M6b Q1). A request-level Options["interactionHandler"] overrides it.
+	// M6b Q1). A request-level Request.InteractionHandler overrides it.
 	interactionHandler InteractionHandler
 
 	logger *slog.Logger
@@ -353,7 +353,7 @@ func WithTaskTimeout(d time.Duration) Option {
 }
 
 // WithInteractionHandler sets the process-wide default interaction policy
-// (SPEC M6b Q1 / FR-24). A request-level Options["interactionHandler"] overrides
+// (SPEC M6b Q1 / FR-24). A request-level Request.InteractionHandler overrides
 // it. Without either no XInteractionHandler is exported and behavior matches
 // v1.0 (AC-036).
 func WithInteractionHandler(h InteractionHandler) Option {

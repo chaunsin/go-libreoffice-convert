@@ -13,14 +13,15 @@ import (
 )
 
 // parseOptionMap decodes a CLI JSON object (e.g. '{"Quality":90,"PageRange":"1-3"}')
-// into the flat name→value map the engine expects for FilterData/LoadOptions.
+// into the flat name→value map the engine expects for FilterData, LoadOptions
+// and StoreOptions.
 // An empty spec yields an empty map (no options). Values are mapped to
 // UNO-friendly Go types: JSON integers become int32 (UNO long, the common
 // filter-property type) or int64 (hyper) when out of int32 range, fractional
 // numbers become float64 (double), and bool/string pass through. Nested objects,
-// arrays and null are rejected because filter/load properties are flat scalars.
-// For exact UNO types use the SDK (loconvert.PDFExportOptions or typed FilterData
-// values).
+// arrays and null are rejected because filter, load and store properties are
+// flat scalars. For exact UNO types use the SDK (loconvert.PDFExportOptions or
+// typed FilterData/LoadOptions/StoreOptions values).
 func parseOptionMap(spec string) (map[string]any, error) {
 	if strings.TrimSpace(spec) == "" {
 		return map[string]any{}, nil

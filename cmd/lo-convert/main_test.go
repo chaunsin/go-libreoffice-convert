@@ -383,19 +383,26 @@ func TestHelpCommand(t *testing.T) {
 				"Usage:\n  lo-convert [global flags] <command> [command flags]",
 				"-h, --help",
 				"help     [command]                    display help for a command",
+				"--store-options",
 			},
 		},
 		{
 			name:     "help convert",
 			args:     []string{"help", "convert"},
 			wantCode: exitOK,
-			mustHave: []string{"Usage:\n  lo-convert convert SRC DST --format F [flags]"},
+			mustHave: []string{
+				"Usage:\n  lo-convert convert SRC DST --format F [flags]",
+				"--store-options",
+			},
 		},
 		{
 			name:     "help batch",
 			args:     []string{"help", "batch"},
 			wantCode: exitOK,
-			mustHave: []string{"Usage:\n  lo-convert batch --format F [flags] FILE..."},
+			mustHave: []string{
+				"Usage:\n  lo-convert batch --format F [flags] FILE...",
+				"--store-options",
+			},
 		},
 		{
 			name:     "help filters",

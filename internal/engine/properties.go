@@ -8,10 +8,52 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
 	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
+
+// ValidatePropertyMaps fails fast on empty property names, on LoadOptions that
+// would override security-fixed or request/source-owned load properties, on
+// StoreOptions keys owned by typed fields or the converter's staged-output
+// contract, and on unsupported UNO scalar value types. It runs before any URP
+// traffic (AC-018) and is called by both the root SDK and the engine.
+func ValidatePropertyMaps(req Request) error {
+	for _, m := range []map[string]any{req.FilterData, req.LoadOptions, req.StoreOptions} {
+		if len(m) == 0 {
+			continue
+		}
+
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			if strings.TrimSpace(k) == "" {
+				return fmt.Errorf("%w: property name must not be empty", ErrInvalidRequest)
+			}
+		}
+	}
+
+	if err := validateLoadOptions(req.LoadOptions); err != nil {
+		return err
+	}
+
+	if err := validateStoreOptions(req.StoreOptions); err != nil {
+		return err
+	}
+
+	for _, m := range []map[string]any{req.FilterData, req.LoadOptions, req.StoreOptions} {
+		if len(m) == 0 {
+			continue
+		}
+
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			if _, err := unoAny(m[k]); err != nil {
+				return fmt.Errorf("property %q: %w", k, err)
+			}
+		}
+	}
+
+	return nil
+}
 
 // loadProps builds the mandatory load properties (FR-05): hidden, the
 // requested ReadOnly mode, macros never executed (MacroExecMode.NEVER_EXECUTE
@@ -20,6 +62,10 @@ import (
 // loading and storing encrypted documents, so the SDK never decrypts content
 // itself.
 func loadProps(req Request) ([]any, error) {
+	if err := validateLoadOptions(req.LoadOptions); err != nil {
+		return nil, err
+	}
+
 	props := []any{
 		uno.PropertyValueOf("Hidden", unoBool(true)),
 		uno.PropertyValueOf("ReadOnly", unoBool(req.ReadOnly)),
@@ -40,15 +86,26 @@ func loadProps(req Request) ([]any, error) {
 }
 
 // storeProps builds the export properties for the converter-owned temporary
-// output: the resolved internal Filter name, Overwrite=true and, when present,
-// the per-filter FilterData options. The temp file always pre-exists
-// (os.CreateTemp), so the export must be allowed to replace it (spec §2 step 8);
+// output: the resolved internal Filter name, Overwrite=true, caller-provided
+// top-level StoreOptions and, when present, per-filter FilterData options. The
+// temp file always pre-exists, so the export must be allowed to replace it;
 // the final destination is replaced atomically afterwards.
-func storeProps(filterName string, filterData map[string]any) ([]any, error) {
+func storeProps(filterName string, filterData, storeOptions map[string]any) ([]any, error) {
+	if err := validateStoreOptions(storeOptions); err != nil {
+		return nil, err
+	}
+
 	props := []any{
 		uno.PropertyValueOf("FilterName", unoString(filterName)),
 		uno.PropertyValueOf("Overwrite", unoBool(true)),
 	}
+
+	extra, err := propertyValues(storeOptions)
+	if err != nil {
+		return nil, err
+	}
+
+	props = append(props, extra...)
 
 	if len(filterData) > 0 {
 		v, err := filterDataValue(filterData)
@@ -76,48 +133,114 @@ func withInteractionHandler(props []any, oid string) []any {
 		unotype.Any{Type: uno.XInteractionHandler, Value: ref}))
 }
 
-// validatePropertyMaps fails fast on unsupported value types, on LoadOptions
-// that would override the engine's security-fixed load properties, and on
-// LoadOptions keys owned by Request fields (Password/ReadOnly) that would
-// duplicate a PropertyValue on the wire. It runs before any URP traffic (AC-018).
-func validatePropertyMaps(req Request) error {
-	for _, m := range []map[string]any{req.FilterData, req.LoadOptions} {
-		for k, v := range m {
-			if _, err := unoAny(v); err != nil {
-				return fmt.Errorf("property %q: %w", k, err)
-			}
-		}
+// protectedLoadOptions are MediaDescriptor keys the engine fixes for security
+// (FR-05): hidden load, macros never execute, no external updates, and no
+// legacy OpenFlags string that can override Hidden/ReadOnly
+// (MediaDescriptor.idl:280-295). LoadOptions must not override them.
+var protectedLoadOptions = map[string]bool{
+	"Hidden":             true,
+	"MacroExecutionMode": true,
+	"OpenFlags":          true,
+	"UpdateDocMode":      true,
+}
+
+// requestLoadOptions are MediaDescriptor keys already controlled by typed
+// Request fields during load. Accepting them in LoadOptions would emit a
+// conflicting duplicate or bypass Request-level staging/policy wiring (C-L6).
+var requestLoadOptions = map[string]string{
+	"InputStream":        "Request.SourceReader",
+	"InteractionHandler": "Request.InteractionHandler",
+	"Password":           "Request.Password",
+	"ReadOnly":           "Request.ReadOnly",
+	"Stream":             "Request.SourceReader",
+}
+
+// reservedLoadOptions are MediaDescriptor load keys owned by the converter's
+// source URL contract or unsupported structured UNO types.
+var reservedLoadOptions = map[string]string{
+	"EncryptionData": "structured UNO encryption data is unsupported; set Request.Password instead",
+	"FileName":       "converter-owned source URL",
+	"URL":            "converter-owned source URL",
+}
+
+// requestStoreOptions are top-level MediaDescriptor store keys already owned by
+// typed Request fields or the resolved runtime filter.
+var requestStoreOptions = map[string]string{
+	"FilterData":   "Request.FilterData",
+	"FilterName":   "Request.FilterName",
+	"OutputStream": "Request.DestinationWriter",
+	"Overwrite":    "Request.Overwrite",
+	"Stream":       "Request.DestinationWriter",
+}
+
+// protectedStoreOptions are top-level store properties that would override
+// the converter's staged-output destination, export semantics, FilterData
+// isolation, or output validation contract. In particular, LibreOffice's
+// SfxObjectShell::PreDoSaveAs_Impl (sfx2/source/doc/objstor.cxx:3244-3269,
+// commit 34554daa75201720d66f503661ab6a6ea558eb73) scans top-level args for
+// EncryptFile/DocumentOpenPassword on writer_pdf_Export and replaces
+// SID_FILTER_DATA outright; InteractionHandler is only wired on load.
+// Other scalar store properties remain open for LibreOffice and
+// filter-specific extensions such as FilterOptions, SelectionOnly, or
+// NoThumbnail.
+var protectedStoreOptions = map[string]string{
+	"AsTemplate":           "storeToURL export semantics",
+	"CopyStreamIfPossible": "converter output lifecycle",
+	"DocumentOpenPassword": "output encryption is unsupported and overwrites FilterData for writer_pdf_Export",
+	"EncryptFile":          "output encryption is unsupported and overwrites FilterData for writer_pdf_Export",
+	"EncryptionData":       "structured UNO encryption data is unsupported",
+	"ExportDirectory":      "converter-owned destination directory",
+	"FileName":             "converter-owned destination URL",
+	"InputStream":          "converter-owned export stream",
+	"InteractionHandler":   "store-time interaction handler is unsupported; Request.InteractionHandler applies to load only",
+	"ModifyPasswordInfo":   "output encryption is unsupported",
+	"Password":             "output encryption is unsupported",
+	"PasswordToModify":     "output encryption is unsupported",
+	"SaveACopy":            "storeToURL export semantics",
+	"SaveTo":               "storeToURL export semantics",
+	"StreamForOutput":      "converter-owned output stream",
+	"Unpacked":             "regular-file output validation",
+	"URL":                  "converter-owned destination URL",
+}
+
+func validateLoadOptions(options map[string]any) error {
+	if len(options) == 0 {
+		return nil
 	}
 
-	for k := range req.LoadOptions {
-		if protectedLoadOptions[k] {
-			return fmt.Errorf("%w: LoadOptions[%q] is fixed by the engine for security", ErrInvalidRequest, k)
+	for _, key := range slices.Sorted(maps.Keys(options)) {
+		if protectedLoadOptions[key] {
+			return fmt.Errorf("%w: LoadOptions[%q] is fixed by the engine for security", ErrInvalidRequest, key)
 		}
 
-		if field, ok := requestLoadOptions[k]; ok {
-			return fmt.Errorf("%w: LoadOptions[%q] is not allowed; set %s instead", ErrInvalidRequest, k, field)
+		if field, ok := requestLoadOptions[key]; ok {
+			return fmt.Errorf("%w: LoadOptions[%q] is not allowed; set %s instead", ErrInvalidRequest, key, field)
+		}
+
+		if reason, ok := reservedLoadOptions[key]; ok {
+			return fmt.Errorf("%w: LoadOptions[%q] is reserved by the converter (%s)", ErrInvalidRequest, key, reason)
 		}
 	}
 
 	return nil
 }
 
-// protectedLoadOptions are MediaDescriptor keys the engine fixes for security
-// (FR-05): hidden load, macros never execute, no external updates. LoadOptions
-// must not override them.
-var protectedLoadOptions = map[string]bool{
-	"Hidden":             true,
-	"MacroExecutionMode": true,
-	"UpdateDocMode":      true,
-}
+func validateStoreOptions(options map[string]any) error {
+	if len(options) == 0 {
+		return nil
+	}
 
-// requestLoadOptions are MediaDescriptor keys loadProps already emits from
-// Request fields. Accepting them in LoadOptions would append a second,
-// conflicting PropertyValue for the same key on the wire, so they are rejected
-// and callers directed to the owning Request field (C-L6).
-var requestLoadOptions = map[string]string{
-	"Password": "Request.Password",
-	"ReadOnly": "Request.ReadOnly",
+	for _, key := range slices.Sorted(maps.Keys(options)) {
+		if field, ok := requestStoreOptions[key]; ok {
+			return fmt.Errorf("%w: StoreOptions[%q] is not allowed; set %s instead", ErrInvalidRequest, key, field)
+		}
+
+		if reason, ok := protectedStoreOptions[key]; ok {
+			return fmt.Errorf("%w: StoreOptions[%q] is reserved by the converter (%s)", ErrInvalidRequest, key, reason)
+		}
+	}
+
+	return nil
 }
 
 // propertyValues encodes a name→value map as PropertyValue structs in sorted key
@@ -132,6 +255,10 @@ func propertyValues(m map[string]any) ([]any, error) {
 	out := make([]any, 0, len(keys))
 
 	for _, k := range keys {
+		if strings.TrimSpace(k) == "" {
+			return nil, fmt.Errorf("%w: property name must not be empty", ErrInvalidRequest)
+		}
+
 		v, err := unoAny(m[k])
 		if err != nil {
 			return nil, fmt.Errorf("property %q: %w", k, err)

@@ -30,6 +30,7 @@ Flags:
   -P, --password-file F      file with one password per line, in FILE order (mode 0600 required; '-' for stdin)
       --filter-data JSON     per-filter export options applied to every FILE
       --load-options JSON    MediaDescriptor load properties applied to every FILE
+      --store-options JSON   MediaDescriptor store properties applied to every FILE
       --interaction-policy P interaction policy: observe|abort|password (default password)
       --interaction-log F    write de-identified interaction events to F (only with --interaction-policy=observe)
   -h, --help                 help for batch
@@ -213,6 +214,7 @@ func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option)
 				InteractionHandler: policy,
 				FilterData:         common.filterData,
 				LoadOptions:        common.loadOptions,
+				StoreOptions:       common.storeOptions,
 			}
 
 			select {

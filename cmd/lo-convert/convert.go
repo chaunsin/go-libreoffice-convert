@@ -29,6 +29,7 @@ Flags:
   -P, --password-file F      read password from first line of F (mode 0600 required; '-' for stdin)
       --filter-data JSON     per-filter export options (e.g. '{"Quality":90}')
       --load-options JSON    MediaDescriptor load properties
+      --store-options JSON   MediaDescriptor store properties
       --interaction-policy P interaction policy: observe|abort|password (default password)
       --interaction-log F    write de-identified interaction events to F (only with --interaction-policy=observe)
   -h, --help                 help for convert
@@ -58,6 +59,7 @@ type commonConvertFlags struct {
 	passwordFile      string
 	filterData        string
 	loadOptions       string
+	storeOptions      string
 	interactionPolicy string
 	interactionLog    string
 }
@@ -69,7 +71,7 @@ func (f *commonConvertFlags) register(fs *flag.FlagSet, pwFileUsage, optionSuffi
 	fs.StringVar(&f.filterName, "filter", "", "explicit internal Filter name")
 	fs.StringVar(&f.filterName, "n", "", "explicit internal Filter name (shorthand)")
 
-	fs.BoolVar(&f.readOnly, "read-only", true, "load the source read-only (CLI default true; the SDK Request zero value is false)")
+	fs.BoolVar(&f.readOnly, "read-only", true, "load the source read-only (default true)")
 	fs.BoolVar(&f.readOnly, "r", true, "load the source read-only (shorthand)")
 
 	fs.StringVar(&f.passwordFile, "password-file", "", pwFileUsage)
@@ -77,6 +79,7 @@ func (f *commonConvertFlags) register(fs *flag.FlagSet, pwFileUsage, optionSuffi
 
 	fs.StringVar(&f.filterData, "filter-data", "", "JSON object of per-filter export options"+optionSuffix+" (e.g. '{\"Quality\":90}')")
 	fs.StringVar(&f.loadOptions, "load-options", "", "JSON object of MediaDescriptor load properties"+optionSuffix)
+	fs.StringVar(&f.storeOptions, "store-options", "", "JSON object of MediaDescriptor store properties"+optionSuffix)
 
 	fs.StringVar(&f.interactionPolicy, "interaction-policy", "password", "interaction policy: observe|abort|password")
 	fs.StringVar(&f.interactionLog, "interaction-log", "", "write de-identified interaction events to this file (only with --interaction-policy=observe)")
@@ -85,6 +88,7 @@ func (f *commonConvertFlags) register(fs *flag.FlagSet, pwFileUsage, optionSuffi
 type parsedCommonConvert struct {
 	filterData     map[string]any
 	loadOptions    map[string]any
+	storeOptions   map[string]any
 	interactionLog string
 }
 
@@ -107,6 +111,11 @@ func (f *commonConvertFlags) validate(cmd string) (parsedCommonConvert, error) {
 		return parsedCommonConvert{}, fmt.Errorf("--load-options: %w", err)
 	}
 
+	sopts, err := parseOptionMap(f.storeOptions)
+	if err != nil {
+		return parsedCommonConvert{}, fmt.Errorf("--store-options: %w", err)
+	}
+
 	if _, err := interactionPolicy(f.interactionPolicy, ""); err != nil {
 		return parsedCommonConvert{}, err
 	}
@@ -127,6 +136,7 @@ func (f *commonConvertFlags) validate(cmd string) (parsedCommonConvert, error) {
 	return parsedCommonConvert{
 		filterData:     fdata,
 		loadOptions:    lopts,
+		storeOptions:   sopts,
 		interactionLog: logPath,
 	}, nil
 }
@@ -246,6 +256,7 @@ func cmdConvert(ctx context.Context, args []string, cfg func() []loconvert.Optio
 		InteractionHandler: policy,
 		FilterData:         common.filterData,
 		LoadOptions:        common.loadOptions,
+		StoreOptions:       common.storeOptions,
 	})
 	if err != nil {
 		_, _ = fmt.Fprint(os.Stderr, convertFailureLine(src, res, err))

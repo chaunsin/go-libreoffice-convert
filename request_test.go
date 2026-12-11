@@ -21,12 +21,13 @@ func TestToConverterRequest(t *testing.T) {
 		OutputPath:   "out.pdf",
 		InputFormat:  "docx",
 		OutputFormat: "pdf",
-		Options: map[string]any{
-			"password":  "secret",
-			"filter":    "writer_pdf_Export",
-			"readOnly":  true,
-			"overwrite": true,
-			"timeout":   5 * time.Second,
+		Password:     "secret",
+		FilterName:   "writer_pdf_Export",
+		ReadOnly:     new(true),
+		Overwrite:    new(true),
+		Timeout:      5 * time.Second,
+		StoreOptions: map[string]any{
+			"FilterOptions": "UTF8,LF",
 		},
 	}
 
@@ -47,24 +48,23 @@ func TestToConverterRequest(t *testing.T) {
 		t.Fatalf("flags = %+v", creq)
 	}
 
-	if creq.Timeout != 5*time.Second {
+	if creq.Timeout != 5*time.Second || creq.StoreOptions["FilterOptions"] != "UTF8,LF" {
 		t.Fatalf("timeout = %v", creq.Timeout)
 	}
 }
 
 func TestToConverterRequestFilterOnly(t *testing.T) {
-	req := &Request{InputPath: "in", OutputPath: "out", Options: map[string]any{"filter": "writer_pdf_Export"}}
+	req := &Request{InputPath: "in", OutputPath: "out", FilterName: "writer_pdf_Export"}
 	if _, err := req.toConverterRequest(); err != nil {
 		t.Fatalf("filter-only request rejected: %v", err)
 	}
 }
 
-// TestToConverterRequestOverwriteDefault verifies A3: the root SDK defaults
-// Overwrite to true when the option is absent (backward compatible), and maps
-// an explicit false through to the engine request.
+// TestToConverterRequestOverwriteDefault verifies the root SDK default and
+// explicit typed overrides.
 func TestToConverterRequestOverwriteDefault(t *testing.T) {
-	base := func(opts map[string]any) engine.Request {
-		creq, err := (&Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf", Options: opts}).toConverterRequest()
+	base := func(overwrite *bool) engine.Request {
+		creq, err := (&Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf", Overwrite: overwrite}).toConverterRequest()
 		if err != nil {
 			t.Fatalf("toConverterRequest: %v", err)
 		}
@@ -75,12 +75,52 @@ func TestToConverterRequestOverwriteDefault(t *testing.T) {
 		t.Fatal("absent overwrite option must default to true")
 	}
 
-	if !base(map[string]any{"overwrite": true}).Overwrite {
+	if !base(new(true)).Overwrite {
 		t.Fatal("overwrite=true not mapped")
 	}
 
-	if base(map[string]any{"overwrite": false}).Overwrite {
+	if base(new(false)).Overwrite {
 		t.Fatal("overwrite=false not mapped")
+	}
+}
+
+// TestToConverterRequestReadOnlyDefault verifies A4: the root SDK defaults
+// ReadOnly to true (matching the CLI and design.md §14.1), while explicit
+// false via the typed field loads editable.
+func TestToConverterRequestReadOnlyDefault(t *testing.T) {
+	cases := []struct {
+		name string
+		req  *Request
+		want bool
+	}{
+		{
+			name: "absent defaults true",
+			req:  &Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf"},
+			want: true,
+		},
+		{
+			name: "typed true",
+			req:  &Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf", ReadOnly: new(true)},
+			want: true,
+		},
+		{
+			name: "typed false",
+			req:  &Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf", ReadOnly: new(false)},
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			creq, err := tc.req.toConverterRequest()
+			if err != nil {
+				t.Fatalf("toConverterRequest: %v", err)
+			}
+
+			if creq.ReadOnly != tc.want {
+				t.Fatalf("ReadOnly = %t, want %t", creq.ReadOnly, tc.want)
+			}
+		})
 	}
 }
 
@@ -93,14 +133,11 @@ func TestToConverterRequestValidation(t *testing.T) {
 		{"no input", &Request{OutputPath: "out", OutputFormat: "pdf"}},
 		{"no output", &Request{InputPath: "in", OutputFormat: "pdf"}},
 		{"no format or filter", &Request{InputPath: "in", OutputPath: "out"}},
-		{"unknown option", &Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf", Options: map[string]any{"bogus": 1}}},
-		{"wrong type", &Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf", Options: map[string]any{"password": 42}}},
 		{"path and reader", &Request{InputPath: "in", SourceReader: strings.NewReader("x"), OutputPath: "out", OutputFormat: "pdf"}},
 		{"path and writer", &Request{InputPath: "in", OutputPath: "out", DestinationWriter: io.Discard, OutputFormat: "pdf"}},
 		{"reader without output", &Request{SourceReader: strings.NewReader("x"), OutputFormat: "pdf"}},
 		{"writer without input", &Request{DestinationWriter: io.Discard, OutputFormat: "pdf"}},
 		{"negative typed timeout", &Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf", Timeout: -time.Second}},
-		{"negative option timeout", &Request{InputPath: "in", OutputPath: "out", OutputFormat: "pdf", Options: map[string]any{"timeout": -time.Second}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -124,7 +161,7 @@ func TestToConverterRequestStream(t *testing.T) {
 		SourceReader:      reader,
 		DestinationWriter: writer,
 		OutputFormat:      "pdf",
-		Options:           map[string]any{"readOnly": true},
+		ReadOnly:          new(true),
 	}
 
 	creq, err := req.toConverterRequest()
@@ -188,23 +225,17 @@ func TestToConverterRequestTypedFields(t *testing.T) {
 		}
 	})
 
-	t.Run("typed overrides map", func(t *testing.T) {
+	t.Run("typed fields", func(t *testing.T) {
 		overwrite := true
 		req := &Request{
 			InputPath:    "in.docx",
 			OutputPath:   "out.pdf",
 			OutputFormat: "pdf",
-			Options: map[string]any{
-				"password":  "map-secret",
-				"filter":    "map_filter",
-				"timeout":   time.Second,
-				"readOnly":  false,
-				"overwrite": false,
-			},
-			Password:   "typed-secret",
-			FilterName: "typed_filter",
-			Timeout:    2 * time.Second,
-			Overwrite:  &overwrite,
+			Password:     "typed-secret",
+			FilterName:   "typed_filter",
+			Timeout:      2 * time.Second,
+			Overwrite:    &overwrite,
+			ReadOnly:     new(false),
 		}
 
 		creq, err := req.toConverterRequest()
@@ -217,29 +248,24 @@ func TestToConverterRequestTypedFields(t *testing.T) {
 		}
 
 		if !creq.Overwrite {
-			t.Fatal("typed overwrite=true did not win over map false")
+			t.Fatal("typed overwrite=true was not mapped")
 		}
-	})
 
-	t.Run("unknown key still rejected", func(t *testing.T) {
-		req := &Request{
-			InputPath:    "in.docx",
-			OutputPath:   "out.pdf",
-			OutputFormat: "pdf",
-			Options:      map[string]any{"bogus": 1},
-		}
-		if _, err := req.toConverterRequest(); err == nil {
-			t.Fatal("unknown option was accepted")
+		if creq.ReadOnly {
+			t.Fatal("typed readOnly=false was not mapped")
 		}
 	})
 }
 
-func TestToConverterRequestCarriesOptions(t *testing.T) {
+func TestToConverterRequestCarriesPropertyMaps(t *testing.T) {
 	req := &Request{
 		InputPath: "in.docx", OutputPath: "out.pdf", OutputFormat: "pdf",
+		Password:    "secret",
 		FilterData:  map[string]any{"PageRange": "1"},
 		LoadOptions: map[string]any{"Zoom": int16(100)},
-		Options:     map[string]any{"password": "secret"},
+		StoreOptions: map[string]any{
+			"FilterOptions": "UTF8,LF",
+		},
 	}
 
 	creq, err := req.toConverterRequest()
@@ -247,8 +273,108 @@ func TestToConverterRequestCarriesOptions(t *testing.T) {
 		t.Fatalf("toConverterRequest: %v", err)
 	}
 
-	if creq.Password != "secret" || creq.FilterData["PageRange"] != "1" || creq.LoadOptions["Zoom"] != int16(100) {
+	if creq.Password != "secret" || creq.FilterData["PageRange"] != "1" ||
+		creq.LoadOptions["Zoom"] != int16(100) || creq.StoreOptions["FilterOptions"] != "UTF8,LF" {
 		t.Fatalf("mapped request = %+v", creq)
+	}
+
+	req.FilterData["PageRange"] = "2"
+	req.LoadOptions["Zoom"] = int16(200)
+	req.StoreOptions["FilterOptions"] = "UTF16,LF"
+
+	if creq.FilterData["PageRange"] != "1" ||
+		creq.LoadOptions["Zoom"] != int16(100) ||
+		creq.StoreOptions["FilterOptions"] != "UTF8,LF" {
+		t.Fatal("property maps were not cloned during request conversion")
+	}
+}
+
+func TestToConverterRequestRejectsInvalidPropertyMaps(t *testing.T) {
+	cases := []struct {
+		name string
+		req  *Request
+	}{
+		{
+			name: "protected load option OpenFlags",
+			req: &Request{
+				InputPath:    "in.docx",
+				OutputPath:   "out.pdf",
+				OutputFormat: "pdf",
+				LoadOptions:  map[string]any{"OpenFlags": "-H"},
+			},
+		},
+		{
+			name: "request-owned store option FilterName",
+			req: &Request{
+				InputPath:    "in.docx",
+				OutputPath:   "out.pdf",
+				OutputFormat: "pdf",
+				StoreOptions: map[string]any{"FilterName": "writer_pdf_Export"},
+			},
+		},
+		{
+			name: "protected store option Unpacked",
+			req: &Request{
+				InputPath:    "in.docx",
+				OutputPath:   "out.pdf",
+				OutputFormat: "pdf",
+				StoreOptions: map[string]any{"Unpacked": true},
+			},
+		},
+		{
+			name: "protected store option EncryptFile",
+			req: &Request{
+				InputPath:    "in.docx",
+				OutputPath:   "out.pdf",
+				OutputFormat: "pdf",
+				StoreOptions: map[string]any{"EncryptFile": true},
+			},
+		},
+		{
+			name: "protected store option DocumentOpenPassword",
+			req: &Request{
+				InputPath:    "in.docx",
+				OutputPath:   "out.pdf",
+				OutputFormat: "pdf",
+				StoreOptions: map[string]any{"DocumentOpenPassword": "secret"},
+			},
+		},
+		{
+			name: "protected store option InteractionHandler",
+			req: &Request{
+				InputPath:    "in.docx",
+				OutputPath:   "out.pdf",
+				OutputFormat: "pdf",
+				StoreOptions: map[string]any{"InteractionHandler": "x"},
+			},
+		},
+		{
+			name: "blank FilterData key",
+			req: &Request{
+				InputPath:    "in.docx",
+				OutputPath:   "out.pdf",
+				OutputFormat: "pdf",
+				FilterData:   map[string]any{" ": "1"},
+			},
+		},
+		{
+			name: "unsupported StoreOptions value type",
+			req: &Request{
+				InputPath:    "in.docx",
+				OutputPath:   "out.pdf",
+				OutputFormat: "pdf",
+				StoreOptions: map[string]any{"FilterOptions": []string{"UTF8"}},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.req.toConverterRequest()
+			if !errors.Is(err, &Error{Code: ErrInvalidConfig}) {
+				t.Fatalf("toConverterRequest err = %v, want INVALID_CONFIG", err)
+			}
+		})
 	}
 }
 

@@ -233,7 +233,7 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 		return fail(OpExport, err)
 	}
 
-	sprops, err := storeProps(filter.Name, req.FilterData)
+	sprops, err := storeProps(filter.Name, req.FilterData, req.StoreOptions)
 	if err != nil {
 		return fail(OpExport, err)
 	}
@@ -474,7 +474,7 @@ func uncertainStage(op string) bool {
 // sources the returned sourceRef is threaded to sourcePath and re-verified
 // immediately before the load; for byte-stream sources it is nil.
 func (c *Converter) validateRequestWithSource(req Request) (*sourceRef, error) {
-	if err := validatePropertyMaps(req); err != nil {
+	if err := ValidatePropertyMaps(req); err != nil {
 		return nil, err
 	}
 
