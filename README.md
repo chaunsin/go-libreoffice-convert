@@ -77,14 +77,11 @@ func main() {
 	}
 	defer func() { _ = client.Close() }()
 
-	// 执行文档转换
+	// 执行文档转换（默认只读加载源文档）
 	res, err := client.Convert(context.Background(), &loconvert.Request{
 		InputPath:    "input.docx",
 		OutputPath:   "output.pdf",
 		OutputFormat: "pdf",
-		Options: map[string]any{
-			"readOnly": true,
-		},
 	})
 	if err != nil {
 		log.Fatalf("文档转换失败: %v", err)
@@ -96,8 +93,8 @@ func main() {
 
 ### 进阶功能与配置
 
-- **密码保护文档**：在 `Request.Options["password"]` 中设置密码，密码将透传给 LibreOffice 进行内存解密，不会在磁盘留存或记录在日志中。
-- **导出参数定制**：通过 `Request.FilterData` 传递内部属性（如 PDF 页面范围、图片压缩质量等），SDK 提供了类型化辅助构建器：
+- **密码保护文档**：在 `Request.Password` 中设置密码，密码将透传给 LibreOffice 进行内存解密，不会在磁盘留存或记录在日志中。
+- **加载与导出参数定制**：通过 `Request.FilterData` 传递过滤器级导出参数（如 PDF 页面范围、图片压缩质量等，并提供类型化辅助构建器 `PDFExportOptions`），通过 `Request.LoadOptions` / `Request.StoreOptions` 传递开放式顶层 `MediaDescriptor` 属性（如 `FilterOptions`、`SelectionOnly`、`NoThumbnail`）；CLI 对应 `--filter-data` / `--load-options` / `--store-options`：
   ```go
   filterData := loconvert.PDFExportOptions{
       Quality: loconvert.Ptr(int32(90)),
@@ -185,7 +182,7 @@ lo-convert --version
 本项目要求严格的代码质量保证，在提交代码前请通过本地门禁验证：
 
 ```sh
-# 运行完整质量门禁（配置校验、构建、静态分析、单元测试、数据竞争检测与代码检查）
+# 运行完整质量门禁（配置校验、构建、静态分析、单元测试、数据竞争检测、覆盖率门禁与代码检查）
 make check
 
 # 验证六平台静态交叉编译与纯 Go 规范检查

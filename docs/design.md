@@ -1136,6 +1136,8 @@ type Request struct {
 
 第一版只支持文件路径，不要求直接支持 Reader、Writer。
 
+> **实现现状（2026-12-11，见 [决策 §6.28](decisions-and-open-questions.md#gate-a4-a5-2026-12-11)）**：上文为最初设计基线。实际公开 `Request` 已支持 `SourceReader`/`DestinationWriter` 字节流，并移除弱类型 `Options` map——将 6 个高频任务参数收敛为强类型字段（`Password`/`FilterName`/`Timeout`/`ReadOnly`/`Overwrite`/`InteractionHandler`，其中 `ReadOnly`/`Overwrite` 默认 `true`），同时通过 `LoadOptions`、`StoreOptions` 与 `FilterData`（加 `PDFExportOptions` 助手）保留对 LibreOffice 开放式 `MediaDescriptor` 与过滤器属性的跨版本扩展能力。
+
 ## 8.7 Result
 
 ```go

@@ -72,8 +72,8 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `WithExportWatchInterval(d)` | 100ms | 导出看门狗初始轮询间隔（≥1ms；稳定后指数退避至 1s，B7） |
 | `WithHealthCheck(interval, timeout, failures)` | 10s / 5s / 3 次 | 健康仲裁节奏（零值字段各自取默认） |
 | `WithReconnectPolicy(p)` | 3 次 / 200ms / ×2 / 5s / 30s | 重连退避（非零值时 `MaxAttempts≥1`、间隔为正、`BackoffFactor≥1`、`MaxInterval≥InitialInterval`、`TotalWindow>0`） |
-| `WithTaskTimeout(d)` | 90s | 每任务 L3 期限，与 `ctx`、`Options["timeout"]` 取最严格 |
-| `WithInteractionHandler(h)` | nil（不导出处理器） | 进程级默认交互策略（`InteractionHandler`）；请求级 `Request.InteractionHandler` / `Options["interactionHandler"]` 可覆盖。未注入时保持 v1.0 无头语义（AC-036） |
+| `WithTaskTimeout(d)` | 90s | 每任务 L3 期限，与 `ctx`、`Request.Timeout` 取最严格 |
+| `WithInteractionHandler(h)` | nil（不导出处理器） | 进程级默认交互策略（`InteractionHandler`）；请求级 `Request.InteractionHandler` 可覆盖。未注入时保持 v1.0 无头语义（AC-036） |
 
 非法值一律在 `New` 阶段以 `INVALID_CONFIG` 拒绝（AC-013），不推迟到首个任务。流式调优的完整语义见 [流式与缓冲策略](streaming.md)。
 
@@ -90,21 +90,15 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `DestinationWriter` | `io.Writer` 字节流输出，与 `OutputPath` 互斥；导出先落 staging 目录、经校验后再拷贝给 writer |
 | `InputFormat` | 仅信息性；引擎自动探测输入类型 |
 | `OutputFormat` | 目标格式，`.PDF` / ` PDF ` / `pdf` 等价；只参与能力表匹配 |
-| `Options` | 可选每任务设置（见下；未知键/类型不符在 `Convert` 拒绝） |
-| `Password` / `FilterName` / `Timeout` / `ReadOnly` / `Overwrite` / `InteractionHandler` | 类型化替代字段：非零值覆盖同名 `Options` 键（布尔用指针区分「未设置」与显式 false；负 `Timeout` 在校验阶段以 `INVALID_CONFIG` 拒绝），推荐新代码使用 |
-| `FilterData` | 按文档类型的导出参数 `map[string]any`（编码为 `sequence<PropertyValue>`） |
-| `LoadOptions` | 可选加载属性 `map[string]any`（`Hidden`/`MacroExecutionMode`/`UpdateDocMode` 由引擎固定，不可覆盖；`Password`/`ReadOnly` 键也被拒绝——它们由 `Options["password"]`/`Options["readOnly"]` 专有，重复键会在 wire 上冲突） |
-
-`Options` 支持的键（未知键或类型不符在 `Convert` 拒绝，`INVALID_CONFIG`）：
-
-| 键 | 类型 | 说明 |
-| --- | --- | --- |
-| `"password"` | `string` | 加密文档密码，作为 `MediaDescriptor.Password` 传给 LO；**解密在 LO 进程内完成**，SDK 不接触明文/密钥、不落盘/缓存/记录日志 |
-| `"filter"` | `string` | 显式内部 FilterName（优先级最高，覆盖格式匹配） |
-| `"readOnly"` | `bool` | 只读加载，建议 true 避免 LO 生成锁文件。**SDK 零值为 false；`lo-convert` CLI 默认 true（安全默认），两者差异是显式设计** |
-| `"overwrite"` | `bool` | 是否允许替换已存在的目标路径（默认 `true`）；为 `false` 时若 path 模式的目标已存在则拒绝替换（`INVALID_CONFIG`）。`DestinationWriter` 模式没有目标路径，该键不适用 |
-| `"timeout"` | `time.Duration` | 每任务期限（L2） |
-| `"interactionHandler"` | `InteractionHandler` | 每任务交互策略，覆盖 `WithInteractionHandler` 进程级默认 |
+| `Password` | 加密文档密码（`string`），作为 `MediaDescriptor.Password` 传给 LO；**解密在 LO 进程内完成**，SDK 不接触明文/密钥、不落盘/缓存/记录日志 |
+| `FilterName` | 显式内部 FilterName（`string`，优先级最高，覆盖格式匹配） |
+| `Timeout` | 每任务期限（`time.Duration`，L2；负值在校验阶段以 `INVALID_CONFIG` 拒绝） |
+| `ReadOnly` | 只读加载（`*bool`，默认 `true`，与 `lo-convert` CLI 及 `design.md §14.1` 一致，避免 LO 在源文件旁生成锁文件）；传 `new(false)` 或 `Ptr(false)` 以可写方式加载 |
+| `Overwrite` | 是否允许替换已存在的目标路径（`*bool`，默认 `true`）；为 `false` 时若 path 模式的目标已存在则拒绝替换（`INVALID_CONFIG`）。`DestinationWriter` 模式没有目标路径，该字段不适用 |
+| `InteractionHandler` | 每任务交互策略，覆盖 `WithInteractionHandler` 进程级默认 |
+| `FilterData` | 过滤器级导出参数 `map[string]any`（编码为 `storeToURL` 的嵌套 `FilterData` `sequence<PropertyValue>`；空白键与非法标量类型在根校验阶段即以 `INVALID_CONFIG` 拒绝） |
+| `LoadOptions` | 开放式顶层加载 `MediaDescriptor` 属性 `map[string]any`；引擎安全固定键（`Hidden`/`MacroExecutionMode`/`OpenFlags`/`UpdateDocMode`）、强类型字段专有键（`InputStream`/`InteractionHandler`/`Password`/`ReadOnly`/`Stream`）及源 URL/结构化加密保留键（`EncryptionData`/`FileName`/`URL`）会被拒绝 |
+| `StoreOptions` | 开放式顶层导出 `MediaDescriptor` 属性 `map[string]any`（如 `FilterOptions`、`SelectionOnly`、`NoThumbnail`）；强类型字段专有键（`FilterData`/`FilterName`/`OutputStream`/`Overwrite`/`Stream`）及破坏暂存输出/校验/输出加密/交互契约的保留键（`AsTemplate`/`CopyStreamIfPossible`/`DocumentOpenPassword`/`EncryptFile`/`EncryptionData`/`ExportDirectory`/`FileName`/`InputStream`/`InteractionHandler`/`ModifyPasswordInfo`/`Password`/`PasswordToModify`/`SaveACopy`/`SaveTo`/`StreamForOutput`/`Unpacked`/`URL`）会被拒绝 |
 
 `Result`：`InputPath/OutputPath/InputFormat/OutputFormat`、`FilterName`（引擎实际解析使用的内部过滤器）、`Size`、`Duration`（端到端墙钟）、`LoadDuration`/`ExportDuration`（加载/导出阶段耗时，FR-06 基准用）、`OutputValidated`（静态签名表是否校验了输出；未注册格式降级为存在+非空并标 false，A10）、`WorkerID`、`LibreOfficeVersion`、`Err`（批量/流式/迭代器的单项失败，nil 即成功）、`Status`（终态 `TaskStatus`，见 §3.2）。`Convert` 同时把失败作为第二个返回值。
 
@@ -113,7 +107,8 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 LibreOffice 不同过滤器接受不同导出/加载参数。SDK 采用**动态 map 底座 + 类型化助手**（不用泛型）：
 
 - `Request.FilterData`：name→value，Go 值类型选择 UNO 类型（`string`→string、`int32`/`int`→long、`int64`→hyper、`bool`→boolean、`float32`→float、`float64`→double 等），必须与过滤器声明一致；nil 保持过滤器默认。
-- `Request.LoadOptions`：加载阶段的 `MediaDescriptor` 属性。
+- `Request.LoadOptions`：加载阶段的顶层 `MediaDescriptor` 属性（见上表保留键边界）。
+- `Request.StoreOptions`：导出阶段（`storeToURL`）的顶层 `MediaDescriptor` 属性（例如文本/CSV/HTML 过滤器的 `FilterOptions`、表格/演示的 `SelectionOnly`、`NoThumbnail` 等；保留键见上表）。
 - `loconvert.PDFExportOptions`：常见 PDF 导出的类型化、可选字段助手，只渲染非 nil 字段：
 
 ```go
@@ -127,7 +122,7 @@ req := &loconvert.Request{
 }
 ```
 
-`PDFExportOptions` 覆盖 `PageRange`/`Quality`/`MaxImageResolution`/`ExportBookmarks`/`ExportNotesPages`/`UseTaggedPDF`/`ExportFormFields`/`PDFUACompliance`/`ReduceImageResolution`/`SinglePageSheets`/`IsSkipEmptyPages`/`ExportPlaceholders`（依据 `filter/source/pdf/pdfexport.cxx`，references commit `34554daa75201720d66f503661ab6a6ea558eb73`）。其它过滤器直接设 `FilterData`。CLI 对应 `--filter-data JSON` / `--load-options JSON`（JSON 数字按范围映射为 long/hyper/double）。
+`PDFExportOptions` 覆盖 `PageRange`/`Quality`/`MaxImageResolution`/`ExportBookmarks`/`ExportNotesPages`/`UseTaggedPDF`/`ExportFormFields`/`PDFUACompliance`/`ReduceImageResolution`/`SinglePageSheets`/`IsSkipEmptyPages`/`ExportPlaceholders`（依据 `filter/source/pdf/pdfexport.cxx`，references commit `34554daa75201720d66f503661ab6a6ea558eb73`）。其它过滤器直接设 `FilterData`，顶层导出属性设 `StoreOptions`。根包在 `toConverterRequest` 阶段对三个 map 执行 `maps.Clone` 并前置校验，非法键/值在进入引擎前即返回 `INVALID_CONFIG`。CLI 对应 `--filter-data JSON` / `--load-options JSON` / `--store-options JSON`（JSON 数字按范围映射为 long/hyper/double）。
 
 ### 3.2 任务终态 `Result.Status`（design.md §11.3，D19）
 
@@ -139,7 +134,7 @@ req := &loconvert.Request{
 
 ### 3.3 交互策略（`InteractionHandler`，M6）
 
-通过 `WithInteractionHandler(h)`（进程级默认）或 `Request.InteractionHandler` / `Options["interactionHandler"]`（每任务覆盖）注入程序化交互策略后，SDK 会在加载阶段导出 `XInteractionHandler` 接收 LibreOffice 的反向回调（不阻塞弹窗）：
+通过 `WithInteractionHandler(h)`（进程级默认）或 `Request.InteractionHandler`（每任务覆盖）注入程序化交互策略后，SDK 会在加载阶段导出 `XInteractionHandler` 接收 LibreOffice 的反向回调（不阻塞弹窗）：
 
 - `InteractionHandler`：`Handle(ctx context.Context, ev InteractionEvent) InteractionResponse`（可用 `InteractionHandlerFunc` 适配函数）；回调耗时计入任务期限，禁止无限阻塞。
 - `InteractionEvent`：脱敏交互事件，含 `Type`（如 `"com.sun.star.task.DocumentPasswordRequest2"`）、`Document`、`Mode`（`"PASSWORD_CREATE"` / `"PASSWORD_ENTER"` / `"PASSWORD_REENTER"` 或空）与 `Continuations`；**绝不携带密码或凭据**。
@@ -188,12 +183,12 @@ for _, r := range results {
 
 **批次取消与 Deadline 语义**：`ConvertBatch` 的 `ctx` 取消只停止**派发**——尚未派发的项标记为 `ctx` 错误，已派发的任务在派发时即与批次取消**解耦**（`context.WithoutCancel`），不会因批次取消而中止，而是收敛到自身 Deadline。该 Deadline 取**调用方剩余 Deadline**、`Request.Timeout`、`WorkerTimeout` 三者最严者：调用方 Deadline 在批次执行期间**仍然生效**，因此已派发任务不会超出调用方期限。若三者均未设置，已派发任务将运行到完成。需要“取消即中止在途任务”的语义时，请改用 `ConvertStream`/`ConvertIter`（其 `ctx` 直接贯穿执行）。
 
-**加密文档 / 多文件不同密码**：官方 `MediaDescriptor.idl:317-328` 的 `Password` 同时用于加载与存储，26.8.3.1 实测 ODF（zip + manifest `encryption-data`）与 OOXML（OLE2 加密包）都能用正确密码直接加载。SDK **不做应用层解密**（避免第三方加密库、破坏纯 Go 约束，也不产生临时明文文件）。每个 Request 经 `Options["password"]` 独立携带密码，批量/流式天然支持混合明文/不同密码：
+**加密文档 / 多文件不同密码**：官方 `MediaDescriptor.idl:317-328` 的 `Password` 同时用于加载与存储，26.8.3.1 实测 ODF（zip + manifest `encryption-data`）与 OOXML（OLE2 加密包）都能用正确密码直接加载。SDK **不做应用层解密**（避免第三方加密库、破坏纯 Go 约束，也不产生临时明文文件）。每个 Request 经 `Request.Password` 独立携带密码，批量/流式天然支持混合明文/不同密码：
 
 ```go
 results, err := c.ConvertBatch(ctx, []*loconvert.Request{
-    {InputPath: "a.odt", OutputPath: "a.pdf", OutputFormat: "pdf", Options: map[string]any{"password": "alpha"}},
-    {InputPath: "b.docx", OutputPath: "b.pdf", OutputFormat: "pdf", Options: map[string]any{"password": "beta"}},
+    {InputPath: "a.odt", OutputPath: "a.pdf", OutputFormat: "pdf", Password: "alpha"},
+    {InputPath: "b.docx", OutputPath: "b.pdf", OutputFormat: "pdf", Password: "beta"},
     {InputPath: "plain.docx", OutputPath: "plain.pdf", OutputFormat: "pdf"},
 })
 // 单项密码错误 → 该项 Result.Err 为 DOCUMENT_LOAD_FAILED，其余正常完成
@@ -207,7 +202,7 @@ CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--pas
 
 | Code | 常量 | 典型原因 |
 | --- | --- | --- |
-| `INVALID_CONFIG` | `ErrInvalidConfig` | 配置/路径/Options 键值拒绝 |
+| `INVALID_CONFIG` | `ErrInvalidConfig` | 配置/路径/属性 map（`FilterData`/`LoadOptions`/`StoreOptions`）键值拒绝 |
 | `LO_NOT_FOUND` | `ErrLibreOfficeNotFound` | Standalone 探测不到 soffice |
 | `PROCESS_START_FAILED` | `ErrProcessStart` | Standalone 启动失败 |
 | `PROCESS_EXITED` | `ErrProcessExit` | Standalone 启动的 LibreOffice 在监听端口就绪前退出。SDK 保留原始错误链。 |
@@ -218,7 +213,7 @@ CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--pas
 | `UNO_CONNECT_FAILED` | `ErrUNOConnect` | UNO 握手/连接失败 |
 | `UNO_PROTOCOL_ERROR` | `ErrUNOProtocol` | URP/UNO 解码或未知类型 |
 | `QUEUE_FULL` | `ErrQueueFull` | 有界队列已满 |
-| `CONVERSION_TIMEOUT` | `ErrTimeout` | `ctx`/`Options["timeout"]`/`TaskTimeout` 任一到期 |
+| `CONVERSION_TIMEOUT` | `ErrTimeout` | `ctx`/`Request.Timeout`/`TaskTimeout` 任一到期 |
 | `CONVERSION_CANCELED` | `ErrCanceled` | `ctx` 取消 |
 | `UNSUPPORTED_FORMAT` | `ErrUnsupportedFormat` | Format 无匹配 EXPORT Filter / FilterName 不存在 / 歧义 |
 | `DOCUMENT_LOAD_FAILED` | `ErrDocumentLoad` | 加载失败、加密文档缺密码、损坏文档 |
@@ -234,7 +229,7 @@ CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--pas
 
 ## 6. 超时（A9）
 
-有效任务期限 = **调用方 `ctx` 剩余期限、`Options["timeout"]`(L2)、`Timeout.TaskTimeout`(L3) 三者中最严格者**。超时任务一律摘除 Worker、不默认重试；摘除后由健康检查仲裁是否回池。密码/格式/IO/输出校验等请求级失败**立即回池保持可复用**（FR-08），不会让批量中的下一个任务等待健康检查周期。
+有效任务期限 = **调用方 `ctx` 剩余期限、`Request.Timeout`(L2)、`Timeout.TaskTimeout`(L3) 三者中最严格者**。超时任务一律摘除 Worker、不默认重试；摘除后由健康检查仲裁是否回池。密码/格式/IO/输出校验等请求级失败**立即回池保持可复用**（FR-08），不会让批量中的下一个任务等待健康检查周期。
 
 ## 7. 安全限制（FR-12 / AC-018）
 
@@ -264,7 +259,7 @@ LO_TEST_ENDPOINT=127.0.0.1:2002 LO_TEST_ENDPOINTS=127.0.0.1:2008,127.0.0.1:2009 
 
 - LO 侧恒经 `file://`，不实现 LO 内部零落地流式（FR-18 候选）；字节流 IO（`Request.SourceReader`/`DestinationWriter`）已是根包公共 API，但输入仍先 staging 到私有临时文件再交 LO（见 [流式与缓冲策略](streaming.md)）。
 - 加密/损坏文档的判定以**交互通道的三态证据**为主：注入 `InteractionHandler` 后，LO 通过 UNO `XInteractionHandler` 回调发起密码请求，SDK 可程序化应答；`PASSWORD_REENTER` 会精确区分 `WRONG_PASSWORD`。未注入策略时退化到有界的 CFB 目录流名 / ODF manifest 兜底探测，行为与 v1.0 一致。旧版「损坏 `.doc` 因 OLE2 magic 被误判为加密」的限制已在 M6 修复（见 [M6 报告](reports/m6-interaction-report.md)）。
-- 人工交互（弹窗/等待 stdin）仍不支持；交互策略是程序化的 UNO 回调应答。静态密码 `Options["password"]` 与策略注入可共存；密码不进入日志、`InteractionEvent` 或错误文本。加密的 legacy `.doc`（Word 自有加密）不携带 `EncryptionInfo` 流，只能靠交互通道识别，CFB 兜底不覆盖它。
+- 人工交互（弹窗/等待 stdin）仍不支持；交互策略是程序化的 UNO 回调应答。静态密码 `Request.Password` 与策略注入可共存；密码不进入日志、`InteractionEvent` 或错误文本。加密的 legacy `.doc`（Word 自有加密）不携带 `EncryptionInfo` 流，只能靠交互通道识别，CFB 兜底不覆盖它。
 - `VersionInfo.BuildID` 与 `RuntimeInfo.Platform`/`Capabilities.Platform` **恒空**：无稳定远程 UNO 来源（references 裁剪树不含 officecfg/Setup.xcs，Setup 模式无稳定的远端 platform/OS 属性），不用客户端本地安装事实冒充远端真相（镜像 BuildID 的 M2 决策，PRD H8）。
 - 任务级重试 v1.0 不实现（FR-13 延期 v1.1）：引擎 `RetryPolicy` 仅接受零值，非零值在 `New` 即报 "task retry not implemented in v1.0"（fail-fast，不静默忽略）；根包 `Config` 不暴露重试字段。
 - Worker 回收仅实现次数/生命周期两阈值（`PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime`）；design.md §19 的 RSS/`MaxMemoryBytes` 阈值延期，未实现。

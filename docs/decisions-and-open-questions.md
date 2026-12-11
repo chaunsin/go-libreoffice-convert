@@ -722,6 +722,7 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
 | 2026-11-24 | **D22**：文档分类下沉 `internal/container`（`Classify`/`Class` 词汇），与 `ProbeEncrypted` 共用 `walkCFBDirectory`/`openBoundedZip`/`readBoundedEntry` 骨架，消除 4 处边界常量分叉（统一取 probe 的 8 MiB 目录上限，对 classifier 安全）；`engine/sourceclass.go` 瘦身为纯族映射层，删除 `classifySource` 薄包装。测试随实现迁移（`TestClassify` 入 container、`TestServiceFamilyConsistency` 留 engine）。`make check` 全绿、`make lint` 0 issues、覆盖率 87.3%→87.4%（container 91.1%→95.4%）；architecture.md 更新包职责表，历史文档旧路径登记为决策时基线（详见 D22 同步清单）。 |
 | 2026-11-24 至 2026-11-25 | 完成 Runtime、Worker、引擎、UNO/URP、SDK 与 CLI 审查修复。接入 `PROCESS_EXITED` 映射并登记 `XInteractionHandler2`，保留加载失败的远程异常链。详见 §6.26。 |
 | 2026-12-11 | 回填 LibreOffice 26.2.7.2 CI 实测结果（运行 `48538321165`），按方案 A 将 CI 矩阵中的 26.2.7.2 升级为硬门禁，登记 26.2 EOL 后的 27.2.0 替换策略并同步全量兼容文档。详见 §6.27。 |
+| 2026-12-11 | 落地 85% 覆盖率自动门禁（方案 1A：`make cover-check` 接入 `make check` / CI / release）；A4 将根包 `Request.ReadOnly` 默认值统一为 `true`（与 CLI 及 `design.md §14.1` 对齐）；A5 确认维持 `Config` 公开结构与值传递；A2 采纳方案二移除 `Request.Options` 并新增顶层导出扩展 `Request.StoreOptions` 与 CLI `--store-options`（配齐安全/保留键边界、根包前置 `ValidatePropertyMaps` 与 `maps.Clone` 隔离）。Q11 暂不改动。详见 §6.28。 |
 
 ---
 
@@ -1368,3 +1369,20 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 - 将 `.github/workflows/ci.yml` 中的 `LO 26.2.7.2` 作业从 `observational` 升级为 `gate`，移除 `continue-on-error` 与观测提示步骤，在 27.2.0 正式发布前保持双大版本硬门禁。
 - 按 PRD A3 登记替换策略。27.2.0 正式发布并可从官方源获取后，将矩阵切换为 `27.2.x + 26.8.x`（26.8.x 接任兼容下限）并撤下 26.2.7.2 作业。
 - 同步更新 `README.md`、`AGENTS.md`、`docs/release.md`、`docs/deployment.md`、`docs/protocol.md`、`docs/sdk-guide.md`、`docs/design-landing.md`，并在 `docs/reports/m6-interaction-report.md` 顶部补充状态注记指向最新兼容性记录。
+
+<a id="gate-a4-a5-2026-12-11"></a>
+
+### 6.28 覆盖率自动门禁与架构复核 A4/A5/A2 拍板（2026-12-11）
+
+对 CI 覆盖率门禁与 §6.24 架构复核登记的公共 API 限制逐项复议并落地已拍板项：
+
+- **CI 覆盖率门禁（方案 1A）**：`Makefile` 新增 `MIN_COVERAGE ?= 85.0` 与 `cover-check` 目标（用临时 profile 计算不含 `examples/` 的总语句覆盖率，低于阈值则以非零退出并清理临时文件），并将其接入 `make check`；本地预提交、`.github/workflows/ci.yml` 的 `quality`（Go 1.26 & stable）与 `.github/workflows/release.yml` 自动继承同一门禁。`make cover` 保持生成本地 `coverage.out` 供排查详情。
+- **A4（同意调整）**：根包 `Request` 在未显式设置 `Request.ReadOnly` 时默认以 `ReadOnly: true` 加载（此前 SDK 零值为 `false`），与 `lo-convert` CLI（`-r/--read-only` 默认 `true`）及 `docs/design.md` §14.1「只读加载原始文档」保持一致，避免默认在源文件旁产生 `.~lock` 锁文件；需要可写加载时通过 `Request.ReadOnly = new(false)` 显式关闭（`internal/engine.Request` 的显式布尔字段语义不变）。§6.24 原文保留为历史基线。
+- **A5（同意维持）**：确认保留 `Config` 公开结构体字段与 `WithConfig(Config)` 值传递（已保留 `WithLogger`/`WithInteractionHandler` 注入的私有字段），不引入私有字段 + 全套构造器的破坏性改造。
+- **A2（采纳方案二）**：对照 LibreOffice 官方源码 `references/libreoffice/core` commit `34554daa75201720d66f503661ab6a6ea558eb73`（`MediaDescriptor.idl` 54 项、`sfx2/source/appl/appuno.cxx` 80+ 项、`sfxbasemodel.cxx` `impl_store`/`storeToURL`、`pdfexport.cxx` 77–80 项过滤器参数）以及 JODConverter、unoserver、unoconv、Gotenberg 的分层实践，核实原 `Request.Options` 仅为 6 键封闭白名单，从不透传给 LibreOffice，真正承载跨版本扩展的是 `MediaDescriptor` 顶层属性与 `FilterData`。
+  - 移除根包 `Request.Options` 与 `applyOption`，统一由强类型字段（`Password`/`FilterName`/`Timeout`/`ReadOnly`/`Overwrite`/`InteractionHandler`）承载 SDK 高频任务控制。
+  - 保留 `FilterData`（配 `PDFExportOptions` 助手）与 `LoadOptions`，并在根包与 `internal/engine.Request` 新增对称的顶层导出扩展 `StoreOptions map[string]any`（用于 `FilterOptions`/`SelectionOnly`/`NoThumbnail` 等顶层 `storeToURL` 属性），CLI `convert`/`batch` 同步新增 `--store-options JSON`。
+  - `internal/engine/properties.go` 导出 `ValidatePropertyMaps`，按字典序确定性校验空白键与标量类型，并补齐保留键边界：`LoadOptions` 拒绝安全固定键（`Hidden`/`MacroExecutionMode`/`OpenFlags`/`UpdateDocMode`）、强类型专有键（`InputStream`/`InteractionHandler`/`Password`/`ReadOnly`/`Stream`）及源 URL/结构化加密保留键（`EncryptionData`/`FileName`/`URL`）；`StoreOptions` 拒绝强类型专有键（`FilterData`/`FilterName`/`OutputStream`/`Overwrite`/`Stream`）及破坏暂存输出/签名校验/输出加密/交互契约的保留键（`AsTemplate`/`CopyStreamIfPossible`/`DocumentOpenPassword`/`EncryptFile`/`EncryptionData`/`ExportDirectory`/`FileName`/`InputStream`/`InteractionHandler`/`ModifyPasswordInfo`/`Password`/`PasswordToModify`/`SaveACopy`/`SaveTo`/`StreamForOutput`/`Unpacked`/`URL`；其中 `EncryptFile`/`DocumentOpenPassword` 依据 `sfx2/source/doc/objstor.cxx:3244-3269` 会在 `writer_pdf_Export` 路径覆盖 `SID_FILTER_DATA`，`InteractionHandler` 仅在加载阶段挂载）。
+  - 根包 `toConverterRequest()` 对 `FilterData`/`LoadOptions`/`StoreOptions` 执行 `maps.Clone` 消除调用方并发改写竞争，并前置调用 `engine.ValidatePropertyMaps`，使非法属性在进入引擎前即统一返回 `INVALID_CONFIG`、不污染 `Metrics().TasksStarted`。
+- **暂缓项**：Q11（`.golangci.yaml` 的 `exhaustruct_v5` 全量忽略）按用户安排暂不处理。
+- **验证**：`make check`（`lint-config`/`build`/`vet`/`test`/`race`/`cover-check`/`lint`）、`make purego`、`make cross`（六平台 `CGO_ENABLED=0`）全绿，总语句覆盖率 `90.7%`（≥ 85.0% 门禁），`golangci-lint` 0 issues。

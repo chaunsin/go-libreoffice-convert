@@ -10,7 +10,7 @@
 
 1. **进程管理以 design.md 为准**：新增 Standalone Runtime，按 §6 探测/启动/管理自有 LO 进程；同步修订 PRD H3/D2 与 AGENTS.md（转换路径仍禁止 `exec.Command` 转换与语言桥，Standalone 进程管理除外）。
 2. **允许引入 `golang.org/x/crypto`**：用于 SSH Transport（§4），修订 A5。这是唯一第三方直接依赖（间接 `golang.org/x/sys`），纯 Go、无 cgo。
-3. **完全按 §16 迁入 `internal/`，根包统一暴露**（后续绑定决策，取代最初「增量保留公共包」设想）：引擎四层 `converter`/`pool`/`uno`/`urp` 重命名并迁入 `internal/engine`/`internal/worker`/`internal/uno`/`internal/urp`；根包 `loconvert` 成为唯一公共 SDK 表面，统一暴露 design.md 新功能与旧功能（`ConvertBatch`/`ConvertStream`/`ConvertIter`、每请求密码、按文档类型的 `FilterData`/`LoadOptions`/`PDFExportOptions`）；`transport/` 保持公共供自定义 Transport。这是对低层公共包的破坏性变更，README/SDK 指南/架构/CLI 引用已同步重写。
+3. **完全按 §16 迁入 `internal/`，根包统一暴露**（后续绑定决策，取代最初「增量保留公共包」设想）：引擎四层 `converter`/`pool`/`uno`/`urp` 重命名并迁入 `internal/engine`/`internal/worker`/`internal/uno`/`internal/urp`；根包 `loconvert` 成为唯一公共 SDK 表面，统一暴露 design.md 新功能与旧功能（`ConvertBatch`/`ConvertStream`/`ConvertIter`、每请求密码、按文档类型的 `FilterData`/`LoadOptions`/`StoreOptions`/`PDFExportOptions`）；`transport/` 保持公共供自定义 Transport。这是对低层公共包的破坏性变更，README/SDK 指南/架构/CLI 引用已同步重写。
 
 ## 2. 分层与目录映射（§2 / §16）
 
@@ -48,8 +48,8 @@
 | §15 | 兼容性 / 能力检测 | `internal/uno/capabilities.go` 运行时能力快照；`version.go` `parseVersion`；版本矩阵见 `docs/compatibility.md` | 已实现 |
 | §19 | 性能与资源回收 | `MaxTasksPerWorker`/`MaxWorkerLifetime` 回收（连接级，复用 reconnect singleflight）；`MaxMemoryBytes` 延期（见 §4） | 部分（可选项延期） |
 | §8.6 / 旧功能 | 批量 / 流式 / 迭代器 | 根包 `ConvertBatch`（等长同序、单项 `Result.Err`、整体 error 仅表整体不可用）/`ConvertStream`（背压同序）/`ConvertIter`（`iter.Seq2`，break 取消），委托 `internal/engine` | 已实现 |
-| 旧功能 | 每请求密码 | `Request.Options["password"]` → `MediaDescriptor.Password`；批量/流式混合明文/不同密码；ODF/OOXML 加密包 26.8.3.1 实测 | 已实现 |
-| 个性化参数 | 按文档类型导出/加载 | `Request.FilterData`/`LoadOptions`（动态 map 底座，Go 值类型→UNO 类型编码）+ 类型化助手 `PDFExportOptions`；CLI `--filter-data`/`--load-options` | 已实现 |
+| 旧功能 | 每请求密码 | `Request.Password` → `MediaDescriptor.Password`；批量/流式混合明文/不同密码；ODF/OOXML 加密包 26.8.3.1 实测 | 已实现 |
+| 个性化参数 | 按文档类型导出/加载 | `Request.FilterData`/`LoadOptions`/`StoreOptions`（动态 map 底座，Go 值类型→UNO 类型编码）+ 类型化助手 `PDFExportOptions`；CLI `--filter-data`/`--load-options`/`--store-options` | 已实现 |
 
 ## 4. 偏差与延期项（诚实记录）
 
@@ -60,6 +60,7 @@
 | Task 状态枚举（§11.3） | `TaskState`（Queued/Running/Succeeded/Failed/Canceled/Unknown） | **已落地（D19，2026-11-18）**：根包 `loconvert.TaskStatus`（`TaskUnknown` 零值/`TaskSucceeded`/`TaskFailed`/`TaskCanceled`）+ `Result.Status`，引擎 `engine.Status` 1:1 映射；Unknown 口径为「`storeToURL` 即将派发后未确认」（标志在调用前置位，偏保守），优先于 Canceled/Failed | 只暴露终态：Queued/Running 在同步 Convert/Batch/Stream 语义下不可观测，不实现（YAGNI）；无任务重试（FR-13 延后 v1.1）。`EXECUTION_UNKNOWN` 兜底拆分为 `INTERNAL_ERROR`（21 码）；`Metrics.TasksUnknown` 为 `TasksFailed` 子集。design.md §11.3/§13 已更新为落地基线，决策见 D19 |
 | RSS 内存回收（§19） | `RecyclingConfig.MaxMemoryBytes`，监控 LO 进程 RSS | 未实现；`MaxTasksPerWorker`/`MaxWorkerLifetime` 已实现 | §19 明确「建议支持」「初期可选配置，不预设未经压测参数」；RSS 监控延期，避免引入未经压测的阈值 |
 | Worker 接口/状态命名（§10.2 / §11.2） | `Worker` 接口 + `WorkerState` 细粒度状态 | `internal/worker.Worker` 为具体类型 + `State` 精简枚举（Idle/Busy/Unhealthy/Reconnecting/Removed） | 复用既有引擎（迁入 `internal/worker`）；状态机覆盖调度/故障/回收所需迁移，命名与粒度为适配差异 |
+| `Request` 参数形态（§8.6） | `Request.Options map[string]any` | 已移除 `Request.Options`；6 个核心参数采用强类型字段（`Password`/`FilterName`/`Timeout`/`ReadOnly`/`Overwrite`/`InteractionHandler`），开放扩展由 `LoadOptions`/`StoreOptions`/`FilterData` 承担 | 原 `Options` 仅为封闭 6 键白名单，并不透传 LibreOffice；改为分层强类型 + 开放式 `MediaDescriptor`/过滤器 map 后既消除双通道歧义又保留跨版本扩展性（详见 `decisions-and-open-questions.md` §6.28） |
 
 > 以上偏差均为**实现表达/可选项**层面，未改变设计的核心架构原则（§22）：转换与通信分离、Runtime 与 Transport 分离、Transport 与 UNO Bridge 分离、UNO 只依赖 `net.Conn`、SSH 全在 Transport 层、两模式共享引擎、Worker 独立生命周期、资源明确所有权、纯 Go 无 CGO。
 
@@ -69,7 +70,7 @@
 
 | 命令 | 结果 |
 | --- | --- |
-| `make check`（lint-config/build/vet/test/race/lint） | PASS，0 issues |
+| `make check`（lint-config/build/vet/test/race/cover-check/lint） | PASS，0 issues |
 | `make cross`（六平台 `CGO_ENABLED=0` + AC-012 静态检查） | PASS |
 | `make purego`（AC-012 静态检查） | PASS |
 
