@@ -90,7 +90,7 @@ go build ./...
 | `ssh-e2e`（真实 sshd + LibreOffice） | 硬门禁，**run `48779221869` 实测通过**（`TestSSHE2E` 2.24 s，四个子路径全 PASS）；本机非 root 无法完成 sshd 沙箱初始化 |
 | `lo-matrix` 26.2.7.2 小值冒烟与破坏性 step | 硬门禁，**run `48779221869` 实测通过**（20 次冒烟 0 失败 + 四通道 BENCH 完成；两个破坏性用例 PASS）。历史首跑 `48776675558` 因 Linux `spawnLO` 未回收 `soffice.bin`（端口 2003 占用）失败，已修复；同版本长稳/基准另在本机 macOS arm64 实测通过，见 `docs/compatibility.md` §2/§3 |
 
-2026-12-11 后续 run `48780516774`（commit `a7350a6`）在升级 `actions/cache@v6` / `actions/github-script@v9` 后再次七作业全绿且无 Node.js 20 弃用告警，Windows MSI 缓存仍命中。
+2026-12-11 后续 run `48780516774`（commit `a7350a6`）在升级 `actions/cache@v6` / `actions/github-script@v9` 后七作业全绿且无 Node.js 20 弃用告警，Windows MSI 缓存仍命中；最终 run `48782088339`（commit `0e02f01`）修复 `TestCallContextCancel` 的 `-race` 偶发竞态后再次全绿、无 annotations。
 
 「未验证版本不得宣称兼容」（AC-019 / A3）。后续新增任何 LibreOffice 分支时，须先记录 CI 实测结果到 `docs/compatibility.md`，再更新对外文档与硬门禁配置。
 

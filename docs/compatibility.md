@@ -121,6 +121,7 @@
 3. **scratch 实例复用会导致加载挂起（运行约定，非缺陷）**：复用带有残留打开文档的实例时，`loadComponentFromURL` 对同一文档 URL 会无限阻塞（无 InteractionHandler 时 LO 不再返回），表现为 `context deadline exceeded`。对照实测：被污染实例上 `internal/uno` 300 s 超时失败（`TestM2LoadStoreClose` 120 s、`TestM2ConvertOfficeDocumentsToPDF/Writer` 179.96 s），**完全相同的命令**在全新实例上 `ok 0.310 s`；同一被污染实例上 `internal/engine` 仍可正常推进，说明并非实例整体卡死。结论：每次运行必须使用全新 profile + 独立端口的一次性实例（见 §5 约定）。
 4. **A17 首尾均值差口径超限（如实记录，未改阈值）**：见 §2.1——三次运行首尾均值差 +24% ~ +54%，超出 A17 建议的 15%；N=3000 判别显示堆在固定区间锯齿振荡、无单调增长，峰值、goroutine 与残留判定全部满足。本轮不修改测试与阈值，是否调整口径由维护者决定。
 5. **Linux 上 `spawnLO` 清理留下监听进程（CI 首跑暴露，已修）**：2026-12-11 CI run `48776675558` 的破坏性 step 中，第一个用例 PASS 后端口 2003 仍被占用 60 s，第二个用例无法起实例。根因是 Linux `soffice` 启动器 fork 的 `soffice.bin` 才是 URP 监听者，原 `t.Cleanup` 只 kill 启动器。已将监听 PID 发现/回收抽成公共辅助函数，`spawnLO` 清理时按端口 kill 真实监听者并等待端口关闭；CI step 另加 `release_port` 防御性回收并输出 warning（不静默跳过）。本机 26.2.7.2 两用例复测均 PASS 且端口释放；CI 新运行 `48779221869`（commit `ff59e09`）上两个破坏性用例均 PASS，作业全绿。
+6. **`TestCallContextCancel` 偶发竞态（CI 复跑暴露，已修，仅测试侧）**：run `48781293687` 在 Go 1.26.x `-race` 下报 `expired = 1 after a late reply, want 0`。根因是对等端写入 late reply 后立刻断言连接状态，而 URP 读取在独立 goroutine 上异步处理；写入返回不代表状态表已更新。已加 `waitForCondition` 等待 `waiters`/`expired` 清空后再断言，不改运行时；本地 `-count=100` 竞态复测通过，CI run `48782088339`（commit `0e02f01`）七作业全绿、无 annotations。
 
 ## 3. 资源上界基准（AC-030）
 
@@ -162,7 +163,7 @@
 
 **26.2.7.2 本机补齐（2026-12-11，W5）** 官方 dmg 校验一致后，本机完成 1000 次长稳（0 失败、无残留、goroutine 7→7、首尾均值差 +10.8%、峰值 3433 KB）、三通道基准（N=50，全部结束 live=0）与两个破坏性用例（各自独立实例，均 PASS）。数据见 §2.1 / §2.2 / §3，均为**本机实测**。`lo-matrix` 的 26.2 小值冒烟与破坏性 step 另已在 CI run `48779221869` 全绿（见 §1.2），两者环境独立，不混写。
 
-**Action 运行时告警清理（2026-12-11）**：CI 首轮全绿运行 `48779221869` 仍带 `Node.js 20 is deprecated … actions/cache@v4` 注解告警。已把 `actions/cache` 升至 `v6`、`actions/github-script` 升至 `v9`（均为 `node24`），在 run `48780516774`（commit `a7350a6`）复跑：**七个作业全绿、无 ANNOTATIONS**，Windows MSI 缓存仍命中（`Cache hit for: lo-msi-26.8.3.1-22630e316794f8fb`）。
+**Action 运行时告警清理与最终 CI（2026-12-11）**：CI 首轮全绿运行 `48779221869` 仍带 `Node.js 20 is deprecated … actions/cache@v4` 注解告警。已把 `actions/cache` 升至 `v6`、`actions/github-script` 升至 `v9`（均为 `node24`），run `48780516774`（commit `a7350a6`）复跑全绿且无 ANNOTATIONS，Windows MSI 缓存仍命中（`Cache hit for: lo-msi-26.8.3.1-22630e316794f8fb`）。随后修复 §2.4 第 6 条的测试竞态，**最终 run `48782088339`（commit `0e02f01`）七作业全绿、无 annotations**。
 
 **v1.0 发布就绪最终门（2026-12-11，最终 HEAD）** `make check` → **0 issues**（语句覆盖率 90.6%，门禁 85%）；`make cross` → **PASS**（六平台 `CGO_ENABLED=0` 交叉编译 + `scripts/check-purego.sh` 七项静态检查）；外部 import 冒烟（`go mod tidy` + `go build ./...`）→ **通过**。`windows-smoke` 与 `ssh-e2e` 两个 CI 阻断作业已在 **run `48779221869`（commit `ff59e09`）实测通过**：Windows 作业 `TestWindowsSmoke`（9.11 s）、`TestWindowsSmokeSDKOwnedStaging`（1.41 s）、`TestReplaceFileWindowsExistingTarget`、`TestSyncDirWindows` 全 PASS（选用 `soffice.com`）；SSH 作业 `TestSSHE2E` 2.24 s，四个子路径（隧道转换、host key 不匹配、未授权私钥、转发被拒）全 PASS。本机仍无 Windows 真机、非 root 无法初始化 sshd，故两者均未本地实测；CI 结论不等于本机结论。`GOOS=windows` 交叉 lint：本轮新增的 `windows_smoke_test.go` 与 `internal/engine/output_windows_test.go` 为 0 问题；既有 `internal/platform/process_windows_test.go` 仍有 3 处 `wsl_v5` 历史问题（CI 质量门不覆盖 `GOOS=windows`，本轮按最小改动原则未触碰）。
 
