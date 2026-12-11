@@ -4,7 +4,10 @@
 GO ?= go
 GOLANGCI_LINT ?= golangci-lint
 LINT_CONFIG := .golangci.yaml
-VERSION ?= dev
+# VERSION is the ldflags-injected build identity and equals the git tag (with
+# the "v" prefix), matching release.yml artifacts. VERSION=dev make build-cli
+# keeps a development build.
+VERSION ?= v1.0.0
 BUILD_DIR ?= dist/bin
 MIN_COVERAGE ?= 85.0
 # examples/ is a runnable demo program that needs a live LibreOffice instance,

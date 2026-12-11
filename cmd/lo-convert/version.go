@@ -15,8 +15,11 @@ import (
 // Build identity. These are vars so release builds inject them with
 // -ldflags "-X main.version=vX.Y.Z -X main.buildTime=... -X main.commitHash=...".
 // Un-injected development builds report "unknown" for time and commit.
+// The default carries the semantic version without the "v" prefix; every
+// injected value equals the git tag (with "v"), so `lo-convert --version`
+// prints "1.0.0" un-injected and "v1.0.0" in release builds (docs/release.md §1).
 var (
-	version    = "0.1.0"
+	version    = "1.0.0"
 	buildTime  = "unknown"
 	commitHash = "unknown"
 )

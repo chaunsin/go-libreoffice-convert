@@ -1,8 +1,8 @@
 # 兼容性与稳定性记录（M4 / AC-019、AC-020、AC-030）
 
-> 生成日期：2026-11-15　|　最后更新：2026-12-11　|　依据：`docs/spec/spec-003-m4-stability-matrix-bench.md`、PRD A3/A17、FR-16/FR-17。
-> 测试环境：本机 macOS arm64（Go 1.27.4，LibreOffice 26.8.3.1，独立 headless profile 与端口）与 GitHub Actions Ubuntu 26.04 x86_64（Go 1.27.5，LibreOffice 26.8.3.1 与 26.2.7.2）。
-> 复现入口：`internal/engine/matrix_test.go`、`internal/engine/stability_test.go`、`internal/engine/bench_test.go`。
+> 生成日期：2026-11-15　|　最后更新：2026-12-11（v1.0 发布就绪 W5 26.2.7.2 本地长稳/基准/破坏性补齐 + W6 最终 HEAD 复测）　|　依据：`docs/spec/spec-003-m4-stability-matrix-bench.md`、`docs/spec/spec-006-v1.0-release-readiness.md`、PRD A3/A17、FR-16/FR-17。
+> 测试环境：本机 macOS arm64（Go 1.27.5，LibreOffice 26.8.3.1；另用官方 dmg `7bbacb5a6b9960e99a9632445c33cff03fe30f3128d5ce26193c12d3982772cc` 安装的 LibreOffice 26.2.7.2，位于 `/tmp/lo-262/app`，未覆盖 `/Applications`；每次运行使用全新一次性 headless profile 与端口）与 GitHub Actions Ubuntu 26.04 x86_64（Go 1.27.5，LibreOffice 26.8.3.1 与 26.2.7.2）。
+> 复现入口：`internal/engine/matrix_test.go`、`internal/engine/stability_test.go`、`internal/engine/bench_test.go`、`internal/uno/*_test.go`。
 
 ## 1. 版本矩阵（AC-019 / FR-16 / A3）
 
@@ -11,7 +11,7 @@
 | 版本 | 状态 | 依据 |
 | --- | --- | --- |
 | **26.8.3.1** | ✅ **实测 PASS** | 本机 macOS arm64 与 CI Ubuntu 26.04 x86_64 均通过 `TestVersionMatrix` FR-16 六步及非破坏性集成，本机另通过 1000 次长稳与故障套件，见 §1.1 |
-| **26.2.7.2**（26.2.x） | ✅ **CI 实测 PASS（上游已 EOL）** | 2026-12-10 GitHub Actions 运行 `48538321165`（commit `529b847`，Ubuntu 26.04 x86_64）通过 FR-16 六步、加密文档与 M6 双向回调等非破坏性集成，CI 已升级为硬门禁，见 §1.2。上游 26.2 分支已于 2026-11-30 EOL，替换策略见 §1.3 |
+| **26.2.7.2**（26.2.x） | ✅ **CI 矩阵/集成 + 本机长稳/基准/破坏性 PASS（上游已 EOL）** | 2026-12-10 GitHub Actions 运行 `48538321165`（commit `529b847`，Ubuntu 26.04 x86_64）通过 FR-16 六步、加密文档与 M6 双向回调等非破坏性集成，CI 已升级为硬门禁；2026-12-11 本机 macOS arm64 补跑 1000 次长稳、三通道基准与两个破坏性用例全 PASS，见 §1.2/§2/§3。上游 26.2 分支已于 2026-11-30 EOL，替换策略见 §1.3 |
 | 24.x / 25.x | 不纳入 | A3 明确排除 |
 
 ### 1.1 26.8.3.1 实测明细
@@ -29,6 +29,8 @@
 
 同一次 2026-12-10 CI 运行 `48538321165`（作业 `149123482688`，Ubuntu 26.04 x86_64，Go 1.27.5）上的 26.8.3.1 对照结果同为 PASS，能力快照 254 个 Filter，docx 17981 B（24.8 ms）、xlsx 19871 B（38.4 ms）、pptx 15582 B（35.3 ms），均为 1 页并含 `%PDF-` 签名。macOS 与 Linux 官方安装包的内置 Filter 数量存在轻微差异（252 对 254）。
 
+**2026-12-11 最终 HEAD 复测（v1.0 发布就绪 W6）**：本机 macOS arm64、Go 1.27.5、LibreOffice 26.8.3.1、全新一次性实例 `127.0.0.1:2005`，命令与 CI `lo-matrix` 主 step 完全一致（`go test ./internal/uno ./internal/engine -run 'TestM2|TestVersionMatrix|TestIntegration' -skip 'TestIntegrationReconnectLifecycle|TestStabilityMidFlightDisconnect' -v -count=1`）。结果：`internal/uno` ok 0.310 s、`internal/engine` ok 7.192 s，24 个用例 PASS、0 FAIL、0 SKIP；`MATRIX RESULT version="26.8.3.1" product="LibreOffice" buildID="" filters=252 PASS`（六步全 PASS；step5 docx 18207 B / xlsx 16274 B / pptx 14667 B，耗时 34.7 / 38.1 / 39.0 ms，产物大小与 M4 基线一致）。
+
 ### 1.2 26.2.7.2 CI 实测明细
 
 数据来源为 2026-12-10 GitHub Actions 运行 `48538321165` 的作业 `149123483090`（commit `529b847`，`ubuntu-26.04` 镜像 `ubuntu26/20261207.23`，`go1.27.5 linux/amd64`，安装包 `LibreOffice 26.2.7.2 8d7f06143746b5cba8a2a22e6ebe1708753266c8`）。
@@ -44,7 +46,11 @@
 
 原始矩阵记录为 `MATRIX RESULT version="26.2.7.2" product="LibreOffice" buildID="" filters=253 PASS`。
 
-同一作业也通过了 `internal/uno` 的全部 `TestM2*` 与 `internal/engine` 的全部非破坏性集成用例，涵盖 FilterData、流式 IO、迭代器取消、ODF/OOXML 密码矩阵、多密码批量/流式、`XInteractionHandler` 密码与错密码回调、6 种真实容器探测、损坏 `.doc` 归类 IO 及加密 legacy `.doc` 交互加载。CI 跳过了 `TestIntegrationReconnectLifecycle` 与 `TestStabilityMidFlightDisconnect`，且未在 26.2.7.2 上运行 1000 次长稳与三通道基准，因此 26.2.7.2 的已验证范围限于上述 Linux x86_64 矩阵与非破坏性集成套件。
+同一作业也通过了 `internal/uno` 的全部 `TestM2*` 与 `internal/engine` 的全部非破坏性集成用例，涵盖 FilterData、流式 IO、迭代器取消、ODF/OOXML 密码矩阵、多密码批量/流式、`XInteractionHandler` 密码与错密码回调、6 种真实容器探测、损坏 `.doc` 归类 IO 及加密 legacy `.doc` 交互加载。该 CI 作业跳过了 `TestIntegrationReconnectLifecycle` 与 `TestStabilityMidFlightDisconnect`，也未在 CI 上运行 1000 次长稳与三通道基准；**2026-12-11 本机 macOS arm64 已补齐这些项目**（见下文与 §2.1 / §3），两者互相独立，不混写为同一环境结论。
+
+**v1.0 发布就绪补齐（2026-12-11）**：`lo-matrix` 新增两个阻断 step——稳定性/基准小值冒烟（`LO_TEST_STABILITY_N=20`、`LO_TEST_BENCH_N=5`，跑 `TestStabilityConversions` 与 `TestBenchChannels`）与 26.2.7.2 专属破坏性 step（端口 2003，**每个用例一个全新一次性实例**，跑 `TestIntegrationReconnectLifecycle` 与 `TestStabilityMidFlightDisconnect`）。CI 侧两者结论以 CI 运行回填为准，在 CI 实测通过前不宣称 step 已通过。
+
+**本机 26.2.7.2 补齐（2026-12-11，W5，非 CI）**：官方 aarch64 dmg 下载完成并校验 SHA-256 `7bbacb5a6b9960e99a9632445c33cff03fe30f3128d5ce26193c12d3982772cc`（与官方 `.sha256` 一致），解压至 `/tmp/lo-262/app/LibreOffice.app`（**未覆盖 `/Applications` 下 26.8.3.1**），`soffice --version` = `LibreOffice 26.2.7.2 8d7f06143746b5cba8a2a22e6ebe1708753266c8`。本机在该版本上完成：1000 次长稳、三通道基准（N=50）、两个破坏性用例（各用全新一次性实例），全部 PASS；明细见 §2.1 / §3 / §2.2。本机未重跑 FR-16 六步矩阵（该部分仍以上述 CI 运行为准）。
 
 ### 1.3 26.2 分支 EOL 替换策略与历史背景（A3）
 
@@ -56,39 +62,49 @@
 
 ### 2.1 1000 次连续转换门禁
 
-`TestStabilityConversions`（单 Worker、单 endpoint、DOCX→PDF、每次独立输出）：
+`TestStabilityConversions`（单 Worker、单 endpoint、DOCX→PDF、每次独立输出）。
 
-| 指标 | 实测值 | 判定 |
-| --- | --- | --- |
-| 连续转换 | **1000 次 / 27.04 s（37.0 次/s）** | 完成 |
-| SDK 侧失败 | **0**（无 Worker/连接泄漏、无 panic、无协议错误） | PASS |
-| LO 侧失败 | **0**（单独归类计数） | PASS |
-| 临时文件残留 | 私有 staging 目录 **0** 个文件（另含 50 次重复输入后再查仍为 0） | PASS |
-| goroutine | 基线 5 → 结束 5（增长 0，阈值 ≤ +5） | PASS |
-| `Metrics()` | started=1000、succeeded=1000、failed=0、live=0 | 一致 |
-| `go test -race ./...` | make check 与真实 Runtime 集成 race 均无数据竞争 | PASS |
+**运行标识（2026-12-11，最终 HEAD，v1.0 发布就绪 W6）**：本机 macOS arm64（darwin/arm64）、Go 1.27.5、LibreOffice 26.8.3.1；每次运行使用**全新**一次性实例；命令 `LO_TEST_ENDPOINT=<port> LO_TEST_STABILITY_N=<N> go test ./internal/engine -run 'TestStabilityConversions' -v -count=1`。
 
-**内存曲线（A17 实测报告）**：每 50 次采样 `runtime.MemStats.HeapAlloc`。曲线呈 GC 锯齿：约 0.8 MB（GC 后）→ 3.2 MB（GC 前）周期往复，GC 次数 1→5；首 1/3 均值 1804 KB，末 1/3 均值 2031 KB，差 **+227 KB（+12.6%）**，源于采样相位落在锯齿不同位置，**无单调持续增长**。峰值 3208 KB。
+| 运行 | 实例 | N | 耗时 / 吞吐 | SDK 侧失败 | LO 侧失败 | staging 残留 | goroutine | `Metrics()` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A | 2005 | 1000 | 37.12 s / 26.9 次/s | 0 | 0 | 0 | 8 → 8 | started=1000 succeeded=1000 failed=0 spills=0 staged=0KB backpressure=0s live=0 |
+| B | 2006 | 1000 | 34.65 s / 28.9 次/s | 0 | 0 | 0 | 7 → 7 | started=1000 succeeded=1000 failed=0 spills=0 staged=0KB backpressure=0s live=0 |
+| C（趋势判别） | 2007 | 3000 | 104.02 s / 28.8 次/s | 0 | 0 | 0 | 7 → 7 | started=3000 succeeded=3000 failed=0 spills=0 staged=0KB backpressure=0s live=0 |
 
-**A17 阈值（M4 实测后写入兼容性记录，仅适用本机基线）**：单 Worker 1000 次转换，建议以「HeapAlloc 峰值 ≤ 4 MB、首尾段均值差 ≤ 15%、goroutine 增长 ≤ 5、临时文件残留 = 0」作为回归门槛；更换机器/Go 版本/LO 版本应在新基线上重新标定，不得把本机数字当跨版本硬指标。
+**内存曲线（A17 口径，每 50 次采样 `runtime.MemStats.HeapAlloc`）**：三次运行均呈 GC 锯齿——GC 后地板约 0.8–1.0 MB、GC 前峰值约 2.8–3.1 MB。3000 次趋势判别中，第 1000 次采样 3109 KB、第 1500 次回落到 1862 KB、第 2500 次回落到 993 KB、第 3000 次回到 3082 KB，**堆在固定区间内振荡，无单调持续增长**。首 1/3 与末 1/3 均值差分别为 +537 KB（A，+37.3%）、+993 KB（B，+53.6%）、+431 KB（C，+24.2%）。
+
+**与 A17 建议阈值的关系（如实记录）**：A17 建议「HeapAlloc 峰值 ≤ 4 MB、首尾段均值差 ≤ 15%、goroutine 增长 ≤ 5、临时文件残留 = 0」。本次三次运行的峰值（2856 / 3012 / 3109 KB）、goroutine 与残留判定全部满足；**首尾段均值差超出 15% 口径**（M4 基线为 +227 KB / +12.6%）。该指标对采样相位高度敏感（同一进程内相邻采样即可相差数倍），而 A17 本身要求「更换机器/Go 版本/LO 版本应在新基线上重新标定」——本次为 Go 1.27.5 + 全新实例。据此本轮**不宣称首尾差达标**，也**不据此判定存在内存泄漏**（N=3000 判别显示无单调增长）。是否把该指标改为「峰值上界 + GC 后地板不上升 + goroutine/残留为 0」的口径，留待维护者决定；本轮不修改测试与阈值。
+
+**26.2.7.2 本机长稳（2026-12-11，W5，非 CI）**：本机 macOS arm64（darwin/arm64）、Go 1.27.5、LibreOffice 26.2.7.2（`8d7f06143746b5cba8a2a22e6ebe1708753266c8`），全新一次性实例 `127.0.0.1:2020`、独立 profile `/tmp/lo-262/profile-2020`。命令 `LO_TEST_ENDPOINT=127.0.0.1:2020 LO_TEST_SOFFICE=/tmp/lo-262/app/LibreOffice.app/Contents/MacOS/soffice LO_TEST_STABILITY_N=1000 LO_TEST_BENCH_N=50 go test ./internal/engine -run '^(TestStabilityConversions|TestBenchChannels)$' -v -count=1 -timeout 15m`（两个用例同一次 `go test` 调用，顺序为基准后长稳）。
+
+| 运行 | N | 耗时 / 吞吐 | SDK / LO 侧失败 | staging 残留 | goroutine | 内存（首/末均值差，峰值） | `Metrics()` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 26.2.7.2（2020） | 1000 | 83.64 s / 12.0 次/s | 0 / 0 | 0 | 7 → 7 | 2424 KB → 2685 KB（+261 KB / +10.8%）；采样峰值 3433 KB | started=1000 succeeded=1000 failed=0 spills=0 staged=0KB backpressure=0s live=0 files |
+
+内存曲线同样呈 GC 锯齿：GC 后地板约 0.7–1.0 MB、峰值约 2.4–3.4 MB（第 250 次采样 3433 KB，第 300 次回落 911 KB），无单调增长。该运行满足 A17 建议四项口径（峰值 3433 KB < 4 MB、首尾差 +10.8% ≤ 15%、goroutine +0、残留 0）。吞吐约 12.0 次/s，明显低于同机 26.8.3.1 的 26.9–28.9 次/s；这是版本差异观测，不作性能回归判定（测试内容相同、机器与 Go 版本相同，未做多次重复采样）。
+
+**M4 历史基线（2026-11-15，保留备查）**：1000 次 / 27.04 s（37.0 次/s）、goroutine 5 → 5、首 1/3 均值 1804 KB → 末 1/3 均值 2031 KB（+227 KB / +12.6%）、峰值 3208 KB、残留 0。
 
 ### 2.2 FR-17 故障场景覆盖
 
-| 场景 | 覆盖测试 | 结果 |
-| --- | --- | --- |
-| 连续 1000 次转换 | `TestStabilityConversions`（M4） | PASS |
-| 多 Worker 并发 | `TestStabilityConcurrentMultiWorker`（M4，2 endpoints × 100 任务） | PASS |
-| 损坏文件 | `TestIntegrationBatchWithCorruptItem`（M3，合法 zip 含非文档条目） | PASS |
-| 超大文件 | `TestStabilityOversizedInput`（M4，MaxInputSize / MaxTempFileSize 双路径，URP 前拒绝、无残留、Worker 可复用） | PASS |
-| 密码保护文件 | `TestIntegrationEncryptedDocument`（M3，返回 `ErrEncryptedDocument` 且不挂起） | PASS |
-| 输出目录不可写 | M3 集成（AC-010） | PASS |
-| Runtime 被强制终止 | `TestIntegrationReconnectLifecycle`（M3） | PASS |
-| 转换中 TCP 断开 | `TestStabilityMidFlightDisconnect`（M4，4 任务飞行中 kill，全部按 FR-09 结局收敛，respawn 后重连恢复） | PASS |
-| 超时后残留任务 | `TestStabilityTimeoutResidue`（M4，可取消背压等待触发 TIMEOUT，无残留、Worker 可复用） | PASS |
-| 内存持续增长 | 2.1 曲线 | PASS（无单调增长） |
-| 同一输入反复转换 | `TestStabilityConversions` 尾段 50 次重复输入 | PASS |
+| 场景 | 覆盖测试 | 结果 | 本轮复测（2026-12-11，最终 HEAD） |
+| --- | --- | --- | --- |
+| 连续 1000 次转换 | `TestStabilityConversions` | PASS | ✅ 两次 N=1000 + 一次 N=3000 趋势判别，见 §2.1 |
+| 多 Worker 并发 | `TestStabilityConcurrentMultiWorker`（2 endpoints × 100 任务） | PASS | ✅ 全新双实例（2010 / 2011）通过 |
+| 损坏文件 | `TestIntegrationBatchWithCorruptItem`（M3，合法 zip 含非文档条目） | PASS | ✅ 随非破坏性回归通过 |
+| 超大文件 | `TestStabilityOversizedInput`（MaxInputSize / MaxTempFileSize 双路径） | PASS | ✅ 通过（URP 前拒绝、无残留、Worker 可复用） |
+| 密码保护文件 | `TestIntegrationEncryptedDocument`（M3，返回 `ErrEncryptedDocument` 且不挂起） | PASS | ✅ 随非破坏性回归通过 |
+| 输出目录不可写 | `TestIntegrationUnwritableOutputDir`（AC-010） | PASS | ✅ 随非破坏性回归通过 |
+| Runtime 被强制终止 | `TestIntegrationReconnectLifecycle` | PASS | ✅ 独立一次性实例通过 |
+| 转换中 TCP 断开 | `TestStabilityMidFlightDisconnect`（4 任务飞行中 kill） | PASS | ✅ 独立一次性实例通过（1/4 任务 `CONNECTION` / `op=load`，respawn 后重连恢复） |
+| 超时后残留任务 | `TestStabilityTimeoutResidue`（可取消背压等待触发 TIMEOUT） | PASS | ✅ 通过（无残留、Worker 可复用） |
+| 内存持续增长 | §2.1 曲线 | PASS（无单调增长） | ⚠️ N=3000 判别无单调增长；首尾均值差超出 A17 建议口径，见 §2.1 |
+| 同一输入反复转换 | `TestStabilityConversions` | PASS | ✅ 同 §2.1 |
 
 > 诚实边界：`TestStabilityMidFlightDisconnect` 在 4 个任务飞行中 kill，任务所处阶段不固定（实测 `op=load` 报 `CONNECTION`，另一路 `WORKER_UNAVAILABLE` 属 FR-09 等待任务结局之一）；不宣称「精确在 URP 调用中途断链」，但覆盖「kill 发生在任务飞行中」与「无 hang/panic + 恢复」。
+
+**26.2.7.2 本机破坏性用例（2026-12-11，W5，非 CI）**：运行标识同 §2.1 的 26.2.7.2 长稳（macOS arm64 / Go 1.27.5 / LibreOffice 26.2.7.2 / 2026-12-11）。两个用例各用一个全新一次性实例（端口 `2021`，profile `/tmp/lo-262/profile-2021` 与 `/tmp/lo-262/profile-2021b`），env `LO_TEST_ENDPOINT=127.0.0.1:2021`、`LO_TEST_SOFFICE=/tmp/lo-262/app/LibreOffice.app/Contents/MacOS/soffice`，`go test ./internal/engine -run '^TestIntegrationReconnectLifecycle$|^TestStabilityMidFlightDisconnect$' -v -count=1`（分别执行）。结果均 PASS：`TestIntegrationReconnectLifecycle` 2.74 s（kill 原实例后 `spawnLO` 拉起新实例）；`TestStabilityMidFlightDisconnect` 2.65 s（`kill` 后 1/4 任务以 `CONNECTION` / `op=load` 失败，重连恢复，无 hang/panic）。CI 侧 26.2.7.2 专属破坏性 step 仍需首次运行回填，本机结果不替代 CI 结论。
 
 ### 2.3 配置边界（本轮发现）
 
@@ -96,19 +112,54 @@
 
 **部署建议**：`TempFileQuota ≥ MaxWorkers × 典型输入大小`（并留余量）；不要把配额设得低于并发工作集。基准报告 D 行改用「占位者 20 ms 后释放」的白盒方式测量背压等待，避免依赖该死锁构型。该约束写入本文，供 M5 文档与 CI 配置沿用。
 
+### 2.4 v1.0 发布就绪复测的发现与处置（2026-12-11）
+
+1. **基准用例被 2026-12-11 破坏性变更打破（已修，仅测试侧）**：`TestBenchChannels` 的三个数据形态通道共用同一输出目录与同名目标，在「目标已存在且未开启 Overwrite 即拒绝」（`refuseExistingDest`）落地后，第二个通道首个任务即 `INVALID_REQUEST`。该用例自 M4 起未重跑，问题潜伏至本轮。修复为每通道独立输出子目录（`channelDir`），测量口径不变，不涉及任何运行时行为。
+2. **破坏性用例不可共用一次实例（CI step 已修）**：`spawnLO` 注册 `t.Cleanup` 回收自己拉起的进程，前一个破坏性用例结束时端点已无监听者，后一个在 `New()` 阶段即 `connection refused`（本地实测复现）。`lo-matrix` 破坏性 step 已改为**每个用例一个全新一次性实例**（端口 2003、profile 按用例名区分、起实例前等待端口释放）。
+3. **scratch 实例复用会导致加载挂起（运行约定，非缺陷）**：复用带有残留打开文档的实例时，`loadComponentFromURL` 对同一文档 URL 会无限阻塞（无 InteractionHandler 时 LO 不再返回），表现为 `context deadline exceeded`。对照实测：被污染实例上 `internal/uno` 300 s 超时失败（`TestM2LoadStoreClose` 120 s、`TestM2ConvertOfficeDocumentsToPDF/Writer` 179.96 s），**完全相同的命令**在全新实例上 `ok 0.310 s`；同一被污染实例上 `internal/engine` 仍可正常推进，说明并非实例整体卡死。结论：每次运行必须使用全新 profile + 独立端口的一次性实例（见 §5 约定）。
+4. **A17 首尾均值差口径超限（如实记录，未改阈值）**：见 §2.1——三次运行首尾均值差 +24% ~ +54%，超出 A17 建议的 15%；N=3000 判别显示堆在固定区间锯齿振荡、无单调增长，峰值、goroutine 与残留判定全部满足。本轮不修改测试与阈值，是否调整口径由维护者决定。
+
 ## 3. 资源上界基准（AC-030）
 
 对照表与方法学结论见 `docs/reports/m4-bench-report.md`；结论要点：三条调用形态（磁盘源 / 全量内存 / 流式）私有 staging 目录峰值均为 1 个在册文件、结束均为 0；背压等待在配额压力场景实测 1.006 s 累计且可被 ctx 取消；流式路径存在可测资源上界。
 
+**2026-12-11 最终 HEAD 复测（W6）**：本机 macOS arm64、Go 1.27.5、LibreOffice 26.8.3.1、全新一次性实例 `127.0.0.1:2005`；命令 `LO_TEST_ENDPOINT=127.0.0.1:2005 LO_TEST_BENCH_N=50 go test ./internal/engine -run 'TestBenchChannels' -v -count=1`。
+
+| 通道 | 任务 | 峰值堆 | 峰值在册文件 | spills | staged | 背压等待 | 单任务耗时 | 结束时 live 文件 / 字节 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A_disk_source | 50 | 2841 KB | 0 | 0 | 0 KB | 0 s | 35.1 ms | 0 / 0 |
+| B_full_memory | 50 | 2792 KB | 1 | 50 | 247 KB | 0 s | 37.2 ms | 0 / 0 |
+| C_stream_pipe | 50 | 2730 KB | 1 | 50 | 247 KB | 0 s | 37.4 ms | 0 / 0 |
+| D_quota_pressure | 50 | 3503 KB | 1 | 50 | 247 KB | 998 ms | 57.1 ms | 0 / 0 |
+
+结论与 M4 一致：三条调用形态的私有 staging 峰值上界仍为 1 个在册文件、结束均为 0；配额压力场景背压等待累计 998 ms（可被 ctx 取消），流式路径资源上界可测。
+
+**26.2.7.2 本机基准（2026-12-11，W5，非 CI）**：运行标识同 §2.1 的 26.2.7.2 长稳（同一 `go test` 调用，实例 `127.0.0.1:2020`，Go 1.27.5 / macOS arm64），`LO_TEST_BENCH_N=50`，`TestBenchChannels` 先执行并 PASS。
+
+| 通道 | 任务 | 峰值堆 | 峰值在册文件 | spills | staged | 背压等待 | 单任务耗时 | 结束时 live 文件 / 字节 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A_disk_source | 50 | 2758 KB | 0 | 0 | 0 KB | 0 s | 86.0 ms | 0 / 0 |
+| B_full_memory | 50 | 2657 KB | 1 | 50 | 247 KB | 0 s | 84.0 ms | 0 / 0 |
+| C_stream_pipe | 50 | 2696 KB | 1 | 50 | 247 KB | 0 s | 84.0 ms | 0 / 0 |
+| D_quota_pressure | 50 | 3351 KB | 1 | 50 | 247 KB | 995 ms | 128.3 ms | 0 / 0 |
+
+结论与 26.8.3.1 一致：三通道私有 staging 峰值均为 1 个在册文件、结束均为 0；配额压力场景背压等待累计 995 ms。耗时明显高于 26.8.3.1（例如 A 通道 86.0 ms 对 35.1 ms），作为版本观测如实记录，不判为回归（无重复采样，不控制 LO 版本外的变量）。
+
+**测试侧修复（2026-12-11）**：`TestBenchChannels` 的三个数据形态通道此前共用同一输出目录与同名目标（`bench-%04d.pdf`）。在 2026-12-11 破坏性变更「目标已存在且未开启 Overwrite 即拒绝」（`refuseExistingDest`）落地后，第二个通道的首个任务即被 `INVALID_REQUEST` 拒绝，该用例自 M4 之后未被重跑故一直潜伏。现已改为每个通道独立输出子目录（`channelDir`），测量口径不变；修复仅涉及测试辅助函数，不改变任何运行时行为。
+
 ## 4. 质量门
 
-`make check`（lint-config / build / vet / test / **race** / lint）→ **0 issues**；真实 Runtime 集成 race、M3 回归与全部 M4 套件均通过。零第三方依赖、`CGO_ENABLED=0` 约束未改动（AC-012 属 M5）。
+`make check`（lint-config / build / vet / test / **race** / **cover-check ≥85%** / lint）→ **0 issues**；真实 Runtime 集成 race、M3 回归与全部 M4 套件均通过。零第三方依赖、`CGO_ENABLED=0` 约束未改动（AC-012 属 M5）。
 
 **M5 补充（2026-11-15，2026-12-11 更新）** AC-012 已由 `make cross` 本机与 CI 验证（六平台编译、无 cgo、依赖白名单通过），报告见 `docs/reports/ac-012-purego.md`。26.2.7.2 实测结果已回填 §1.2，CI 矩阵中的 26.8.3.1 与 26.2.7.2 现均为硬门禁。
 
-**M6 交互能力补充（2026-11-20，2026-12-11 更新）** URP 双向回调（导出 `XInteractionHandler` → LO 反向 `handle` → 程序化应答）在 26.8.3.1（本机与 CI）及 26.2.7.2（CI 运行 `48538321165`）上均已实测通过。加密 ODT 与加密 legacy `.doc` 经策略注入成功转换，错密码由 `PASSWORD_REENTER` 精确区分为 `WRONG_PASSWORD`，截断的 legacy `.doc` 归类为 `IO`。CFB 兜底探测的正式基准、真实 LO 容器矩阵与降级条件见 `docs/reports/m6-interaction-report.md`。R4 的旧 Runtime 不支持导出对象协商的版本区间现收窄为 26.2 之前的未纳入分支（25.x 及更早版本仍未实测）。
+**M6 交互能力补充（2026-11-20，2026-12-11 更新）** URP 双向回调（导出 `XInteractionHandler` → LO 反向 `handle` → 程序化应答）在 26.8.3.1（本机与 CI）及 26.2.7.2（CI 运行 `48538321165`）上均已实测通过。加密 ODT 与加密 legacy `.doc` 经策略注入成功转换，错密码由 `PASSWORD_REENTER` 精确区分为 `WRONG_PASSWORD`，截断的 legacy `.doc` 归类为 `IO`。CFB 兜底探测的正式基准、真实 LO 容器矩阵与降级条件见 `docs/reports/m6-interaction-report.md`。**R4 收口（2026-12-11）**：旧 Runtime 不支持导出对象协商的版本区间不再作为待实测项——**24.x / 25.x 不在支持矩阵内，不承诺导出对象协商，也不承诺降级兜底可用**（沿用 PRD A3）；AC-040 状态相应由「有条件通过」收口为「通过（范围外版本不承诺）」。降级路径本身在支持矩阵内（26.8.x / 26.2.x）已实测可用。
 
 **加密文档能力补充（2026-11-15，2026-12-11 更新）** ODF（writer8 + Password）与 OOXML 加密包（MS Word 2007 XML + Password）在「无密码 / 错密码 / 正确密码」六种组合中均只有正确密码加载成功，多文件不同密码的 `ConvertBatch` 与 `ConvertStream` 全部通过。上述用例已在 26.8.3.1（本机与 CI）及 26.2.7.2（CI 运行 `48538321165`）验证通过，详见 `docs/decisions-and-open-questions.md` §6.10。
+
+**26.2.7.2 本机补齐（2026-12-11，W5）** 官方 dmg 校验一致后，本机完成 1000 次长稳（0 失败、无残留、goroutine 7→7、首尾均值差 +10.8%、峰值 3433 KB）、三通道基准（N=50，全部结束 live=0）与两个破坏性用例（各自独立实例，均 PASS）。数据见 §2.1 / §2.2 / §3，均为**本机实测**，不写作 CI 已验证。`lo-matrix` 的 26.2 小值冒烟与破坏性 step 仍待 CI 首次运行回填。
+
+**v1.0 发布就绪最终门（2026-12-11，最终 HEAD）** `make check` → **0 issues**（语句覆盖率 90.6%，门禁 85%）；`make cross` → **PASS**（六平台 `CGO_ENABLED=0` 交叉编译 + `scripts/check-purego.sh` 七项静态检查）；外部 import 冒烟（`go mod tidy` + `go build ./...`）→ **通过**。`windows-smoke` 与 `ssh-e2e` 两个 CI 阻断作业已就位但**尚未在 CI 运行**，结论待回填：本机不具备 Windows 真机条件，sshd 在非 root 下无法完成沙箱初始化，故两者均未本地实测，不写入「已验证」。`GOOS=windows` 交叉 lint：本轮新增的 `windows_smoke_test.go` 与 `internal/engine/output_windows_test.go` 为 0 问题；既有 `internal/platform/process_windows_test.go` 仍有 3 处 `wsl_v5` 历史问题（CI 质量门不覆盖 `GOOS=windows`，本轮按最小改动原则未触碰）。
 
 ## 5. 复现命令
 
@@ -122,7 +173,26 @@ LO_TEST_ENDPOINT=127.0.0.1:2008 go test ./internal/engine -run TestVersionMatrix
 LO_TEST_ENDPOINT=127.0.0.1:2008 go test ./internal/engine -run TestStabilityConversions -v   # 1000 次
 LO_TEST_ENDPOINT=127.0.0.1:2008 LO_TEST_ENDPOINTS=127.0.0.1:2008,127.0.0.1:2009 \
   LO_TEST_BENCH_N=50 go test ./internal/engine -run TestBenchChannels -v
+
+# 26.2.7.2 本机实测（需先解压官方 dmg 到 /tmp/lo-262/app，单独 profile/端口）
+LO_TEST_ENDPOINT=127.0.0.1:2020 \
+  LO_TEST_SOFFICE=/tmp/lo-262/app/LibreOffice.app/Contents/MacOS/soffice \
+  LO_TEST_STABILITY_N=1000 LO_TEST_BENCH_N=50 \
+  go test ./internal/engine -run '^(TestStabilityConversions|TestBenchChannels)$' -v -count=1
 make check
 ```
 
 > kill 类测试（`TestStabilityMidFlightDisconnect` / `TestIntegrationReconnectLifecycle`）会杀掉端口监听者，须单独指向一次性实例、最后运行。
+
+> **实例生命周期约定（2026-12-11 实测确认）**
+> 1. 每次运行都必须使用**全新**的一次性实例（全新 profile 目录 + 独立端口）。复用带有残留打开文档的实例时，`loadComponentFromURL` 对同一文档 URL 会无限阻塞（无 InteractionHandler 时 LO 不再返回），表现为 `context deadline exceeded`。本轮实测对照：被污染实例上 `internal/uno` 300 s 超时失败，完全相同的命令在全新实例上 0.31 s 通过。
+> 2. `TestIntegrationReconnectLifecycle` 与 `TestStabilityMidFlightDisconnect` **不能共用一次实例**：`spawnLO` 注册 `t.Cleanup` 回收自己拉起的进程，前一个用例结束时端点已无监听者，后一个用例在 `New()` 阶段即 `connection refused`。每个破坏性用例需要各自一个全新实例（CI 破坏性 step 已按此实现）。
+> 3. `lsof` 是必需依赖（`exec.LookPath("lsof")`，缺失即 `t.Fatalf`，不 Skip）。
+
+## 6. 平台与传输边界（v1.0）
+
+**Windows（待 CI 回填）**：新增 `windows-smoke` 阻断作业与 `TestReplaceFileWindows*` / `TestSyncDirWindows`。本机无 Windows 真机，未本地实测。已知限制：`GracefulSignal` 在 Windows 上直接 Kill（无 Job Objects），进程树不回收 `soffice.bin`；`syncDir` 仅保证 payload 落盘；`replaceFile` 的 `os.ErrExist` 降级分支未观测到，代码保留但不得宣称已实测。CI 选用 `soffice.com`（控制台子系统，`cmd.Wait()` 可观察真实生命周期），`soffice.exe` 本轮未实测。结论以 CI 首次运行回填为准，见 `docs/release.md` §5。
+
+**Remote SSH（待 CI 回填）**：新增 `ssh-e2e` 阻断作业（真实 sshd + 端口 2004 的真实 LibreOffice，覆盖正常转换、host key 不匹配、认证失败、转发被拒四类路径）。本机非 root 无法完成 sshd 沙箱初始化（`ssh_sandbox_child: sandbox_init: Operation not permitted`），未本地实测；隧道层已有 `transport/ssh_test.go` 的进程内服务端单测覆盖，不构成端到端证据。CI 作业须显式设置 `LO_TEST_SSH_ADDR` / `LO_TEST_SSH_USER` / `LO_TEST_SSH_KEY` / `LO_TEST_SSH_KNOWN_HOSTS` / `LO_TEST_REMOTE_ENDPOINT`（缺失即失败，不 Skip）。
+
+**M4 数据溯源**：§2.1 的 M4 基线由 2026-12-11 最终 HEAD 数据替换；M4 原始完整表格保留在基线提交 `0661eb4` 的 `docs/compatibility.md`，本文件仅保留一行历史基线摘要并标注日期。

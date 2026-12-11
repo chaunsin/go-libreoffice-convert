@@ -479,6 +479,7 @@ func TestIntegrationConvertIterBreak(t *testing.T) {
 // must point at a disposable instance.
 func TestIntegrationReconnectLifecycle(t *testing.T) {
 	endpoint := testEndpoint(t)
+	lsof := lsofPath(t)
 
 	req := func(dst string) Request {
 		return Request{
@@ -550,7 +551,7 @@ func TestIntegrationReconnectLifecycle(t *testing.T) {
 	spawnLO(t, endpoint)
 
 	waitFor(t, 90*time.Second, "respawned runtime to listen", func() bool {
-		return portListens(endpoint)
+		return portListens(lsof, endpoint)
 	})
 
 	waitFor(t, 120*time.Second, "pool to reconnect and convert", func() bool {
@@ -947,8 +948,23 @@ func portOf(endpoint string) string {
 	return port
 }
 
-func portListens(endpoint string) bool {
-	out, err := exec.Command("/usr/sbin/lsof", "-t", "-iTCP:"+portOf(endpoint), "-sTCP:LISTEN").Output() //nolint:gosec // endpoint comes from the test-controlled LO_TEST_ENDPOINT.
+// lsofPath resolves the lsof executable used to find the process listening on
+// a scratch endpoint. A missing lsof fails the test instead of skipping it:
+// silently skipping would turn a blocking gate into a no-op (Q-06 / AC-132).
+func lsofPath(t *testing.T) string {
+	t.Helper()
+
+	path, err := exec.LookPath("lsof")
+	if err != nil {
+		t.Fatalf("lsof is required to locate the process listening on a scratch endpoint: %v", err)
+	}
+
+	return path
+}
+
+// portListens reports whether a process listens on the endpoint port.
+func portListens(lsof, endpoint string) bool {
+	out, err := exec.Command(lsof, "-t", "-iTCP:"+portOf(endpoint), "-sTCP:LISTEN").Output() //nolint:gosec // lsof and endpoint come from the test-controlled environment.
 	return err == nil && len(bytes.TrimSpace(out)) > 0
 }
 
@@ -957,7 +973,9 @@ func portListens(endpoint string) bool {
 func killLO(t *testing.T, endpoint string) {
 	t.Helper()
 
-	out, err := exec.Command("/usr/sbin/lsof", "-t", "-iTCP:"+portOf(endpoint), "-sTCP:LISTEN").Output() //nolint:gosec // endpoint comes from the test-controlled LO_TEST_ENDPOINT.
+	lsof := lsofPath(t)
+
+	out, err := exec.Command(lsof, "-t", "-iTCP:"+portOf(endpoint), "-sTCP:LISTEN").Output() //nolint:gosec // lsof and endpoint come from the test-controlled environment.
 	if err != nil || len(bytes.TrimSpace(out)) == 0 {
 		t.Fatalf("no process listens on %s: %v", endpoint, err)
 	}
@@ -981,7 +999,7 @@ func killLO(t *testing.T, endpoint string) {
 	}
 
 	waitFor(t, 10*time.Second, "endpoint port to close", func() bool {
-		return !portListens(endpoint)
+		return !portListens(lsof, endpoint)
 	})
 }
 

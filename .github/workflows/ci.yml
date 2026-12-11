@@ -17,6 +17,10 @@ on:
         description: 'Override the 26.2.x Linux tarball URL'
         required: false
         default: ''
+      lo_win_url:
+        description: 'Override the 26.8.x Windows MSI URL (windows-smoke)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -114,13 +118,20 @@ jobs:
           tar -xzf /tmp/lo.tar.gz -C /tmp/lo-debs
           sudo dpkg -i /tmp/lo-debs/*/DEBS/*.deb || sudo apt-get -f install -y
           find /opt /usr -name soffice -type f -path '*/program/*' 2>/dev/null | head -3
-      - name: Start headless URP runtime (isolated profile, port 2002)
+      - name: Locate soffice
+        id: soffice
         run: |
           set -euo pipefail
           soffice=$(find /opt /usr -name soffice -type f -path '*/program/*' 2>/dev/null | head -1)
           if [ -z "$soffice" ]; then echo "soffice binary not found" >&2; exit 1; fi
           "$soffice" --version
-          "$soffice" --headless --norestore --nodefault --nofirststartwizard \
+          echo "path=$soffice" >> "$GITHUB_OUTPUT"
+      - name: Start headless URP runtime (isolated profile, port 2002)
+        env:
+          SOFFICE: ${{ steps.soffice.outputs.path }}
+        run: |
+          set -euo pipefail
+          "$SOFFICE" --headless --norestore --nodefault --nofirststartwizard \
             '-env:UserInstallation=file:///tmp/lo-ci-profile' \
             '--accept=socket,host=127.0.0.1,port=2002;urp;StarOffice.ComponentContext' &
           for i in $(seq 1 90); do
@@ -141,3 +152,235 @@ jobs:
             -v -count=1 -timeout 20m 2>&1 | tee /tmp/lo-matrix.log
           echo "### LO $LO_VERSION (${{ matrix.lo.mode }})" >> "$GITHUB_STEP_SUMMARY"
           grep -E 'MATRIX RESULT|^ok|^FAIL' /tmp/lo-matrix.log >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Stability + benchmark smoke (small N)
+        env:
+          LO_TEST_ENDPOINT: 127.0.0.1:2002
+          LO_TEST_STABILITY_N: '20'
+          LO_TEST_BENCH_N: '5'
+          LO_VERSION: ${{ matrix.lo.version }}
+        run: |
+          set -o pipefail
+          go test ./internal/engine -run 'TestStabilityConversions|TestBenchChannels' \
+            -v -count=1 -timeout 15m 2>&1 | tee /tmp/lo-matrix-smoke.log
+          echo "### LO $LO_VERSION stability/bench smoke (N=20 / N=5)" >> "$GITHUB_STEP_SUMMARY"
+          grep -E 'STABILITY|BENCH|^ok|^FAIL' /tmp/lo-matrix-smoke.log >> "$GITHUB_STEP_SUMMARY" || true
+      # Destructive cases kill the process listening on LO_TEST_ENDPOINT, so they
+      # run last against disposable instances on port 2003, one fresh instance per
+      # case (a case needs a live runtime when it starts, and spawnLO reaps its own
+      # respawned process when the case ends). Only 26.2.7.2 runs them in CI: the
+      # 26.8.3.1 runs were already measured locally in M3/M4 (AC-132).
+      - name: Destructive reconnect/disconnect cases (disposable instance, 26.2.7.2 only)
+        if: matrix.lo.version == '26.2.7.2'
+        env:
+          LO_TEST_ENDPOINT: 127.0.0.1:2003
+          LO_TEST_SOFFICE: ${{ steps.soffice.outputs.path }}
+          LO_VERSION: ${{ matrix.lo.version }}
+        run: |
+          set -euo pipefail
+          command -v lsof >/dev/null || sudo apt-get install -y lsof
+          soffice="$LO_TEST_SOFFICE"
+          if [ -z "$soffice" ]; then echo "LO_TEST_SOFFICE must be set" >&2; exit 1; fi
+
+          # Every destructive case needs a live runtime when it starts, kills
+          # whatever listens on the endpoint, and spawnLO reaps its own
+          # respawned process at test end. So each case gets its own fresh
+          # disposable instance instead of sharing one.
+          wait_port_free() {
+            for _ in $(seq 1 60); do
+              if ! (echo > /dev/tcp/127.0.0.1/2003) 2>/dev/null; then return 0; fi
+              sleep 1
+            done
+            echo "URP endpoint 2003 is still occupied" >&2
+            return 1
+          }
+
+          start_instance() {
+            profile="$1"
+            mkdir -p "$profile"
+            "$soffice" --headless --norestore --nodefault --nofirststartwizard \
+              "-env:UserInstallation=file://$profile" \
+              '--accept=socket,host=127.0.0.1,port=2003;urp;StarOffice.ComponentContext' &
+            for _ in $(seq 1 90); do
+              if (echo > /dev/tcp/127.0.0.1/2003) 2>/dev/null; then return 0; fi
+              sleep 1
+            done
+            echo "URP endpoint 2003 did not open for $profile" >&2
+            return 1
+          }
+
+          : > /tmp/lo-matrix-destructive.log
+          for tc in TestIntegrationReconnectLifecycle TestStabilityMidFlightDisconnect; do
+            wait_port_free
+            start_instance "/tmp/lo-ci-profile-2003-$tc"
+            echo "=== $tc ===" | tee -a /tmp/lo-matrix-destructive.log
+            go test ./internal/engine -run "^${tc}$" \
+              -v -count=1 -timeout 10m 2>&1 | tee -a /tmp/lo-matrix-destructive.log
+          done
+
+          echo "### LO $LO_VERSION destructive cases (port 2003, one disposable instance per case)" >> "$GITHUB_STEP_SUMMARY"
+          grep -E 'STABILITY|^ok|^FAIL|^=== ' /tmp/lo-matrix-destructive.log >> "$GITHUB_STEP_SUMMARY" || true
+
+  # Windows real-machine smoke (FR-04 / AC-118 / AC-119). Cross compilation is
+  # not evidence that the SDK runs on Windows: this job installs the official
+  # 26.8.3.1 MSI and exercises the Standalone lifecycle plus the Windows-only
+  # output branches. Blocking: no continue-on-error and no "skip verification"
+  # fallback when the download or the install fails.
+  windows-smoke:
+    name: windows smoke (LO 26.8.3.1)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 'stable'
+          cache: false
+      - name: Resolve LibreOffice MSI URL
+        id: pkg
+        shell: bash
+        env:
+          LO_WIN_OVERRIDE: ${{ github.event.inputs.lo_win_url || '' }}
+          LO_VERSION: '26.8.3.1'
+        run: |
+          set -euo pipefail
+          url="https://downloadarchive.documentfoundation.org/libreoffice/old/${LO_VERSION}/win/x86_64/LibreOffice_${LO_VERSION}_Win_x86-64.msi"
+          if [ -n "$LO_WIN_OVERRIDE" ]; then url="$LO_WIN_OVERRIDE"; fi
+          hash=$(printf '%s' "$url" | sha256sum | cut -c1-16)
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "version=$LO_VERSION" >> "$GITHUB_OUTPUT"
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+      - name: Restore cached MSI
+        id: msi-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/lo-msi
+          key: lo-msi-${{ steps.pkg.outputs.version }}-${{ steps.pkg.outputs.hash }}
+      - name: Download LibreOffice MSI
+        if: steps.msi-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/lo-msi"
+          curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/lo-msi/LibreOffice.msi" "${{ steps.pkg.outputs.url }}"
+          ls -l "$RUNNER_TEMP/lo-msi"
+      - name: Install LibreOffice silently
+        shell: pwsh
+        run: |
+          $msi = Join-Path $env:RUNNER_TEMP 'lo-msi\LibreOffice.msi'
+          $log = Join-Path $env:RUNNER_TEMP 'lo-msi-install.log'
+          if (-not (Test-Path $msi)) { throw "MSI missing at $msi" }
+          $proc = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart', '/L*v', "`"$log`"") -Wait -PassThru
+          if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
+            Write-Host "msiexec failed with exit code $($proc.ExitCode)"
+            if (Test-Path $log) { Get-Content $log -Tail 60 }
+            exit 1
+          }
+      - name: Verify soffice and select executable
+        id: soffice
+        shell: pwsh
+        run: |
+          $prog = 'C:\Program Files\LibreOffice\program'
+          $com = Join-Path $prog 'soffice.com'
+          if (-not (Test-Path $com)) { throw "soffice.com not found under $prog" }
+          & $com --version
+          if ($LASTEXITCODE -ne 0) { throw "soffice.com --version failed with exit code $LASTEXITCODE" }
+          # soffice.com is the console-subsystem launcher and stays attached to
+          # the office process, so cmd.Wait() in the Standalone runtime observes
+          # the real lifetime; soffice.exe is GUI-subsystem and may return early.
+          "path=$com" >> $env:GITHUB_OUTPUT
+      - name: Run Windows smoke (root SDK)
+        shell: bash
+        env:
+          LO_TEST_WINDOWS_SMOKE: '1'
+          LO_TEST_SOFFICE: ${{ steps.soffice.outputs.path }}
+        run: go test . -run 'TestWindowsSmoke' -v -count=1 -timeout 15m
+      - name: Run Windows output branch tests (engine)
+        shell: bash
+        run: go test ./internal/engine -run 'TestReplaceFileWindows|TestSyncDirWindows' -v -count=1
+
+  # Remote + SSH end-to-end (FR-05 / AC-120). transport/ssh_test.go proves the
+  # tunnel layer against an in-process server; this job proves a real sshd with
+  # a real LibreOffice behind it. Blocking: a missing sshd or endpoint fails the
+  # job instead of skipping the test.
+  ssh-e2e:
+    name: ssh e2e (LO 26.8.3.1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 'stable'
+          cache: false
+      - name: Resolve LibreOffice package URL
+        id: pkg
+        env:
+          LO268_OVERRIDE: ${{ github.event.inputs.lo268_url || '' }}
+        run: |
+          url='https://downloadarchive.documentfoundation.org/libreoffice/old/26.8.3.1/deb/x86_64/LibreOffice_26.8.3.1_Linux_x86-64_deb.tar.gz'
+          if [ -n "$LO268_OVERRIDE" ]; then url="$LO268_OVERRIDE"; fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      - name: Install LibreOffice, openssh-server and lsof
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 5 -o /tmp/lo.tar.gz "${{ steps.pkg.outputs.url }}"
+          mkdir -p /tmp/lo-debs
+          tar -xzf /tmp/lo.tar.gz -C /tmp/lo-debs
+          sudo dpkg -i /tmp/lo-debs/*/DEBS/*.deb || sudo apt-get -f install -y
+          sudo apt-get update
+          sudo apt-get install -y openssh-server lsof
+      - name: Start sshd and provision a public key
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /run/sshd
+          sudo systemctl start ssh || sudo /usr/sbin/sshd
+          for i in $(seq 1 30); do
+            if (echo > /dev/tcp/127.0.0.1/22) 2>/dev/null; then echo "sshd ready"; break; fi
+            sleep 1
+          done
+          if ! (echo > /dev/tcp/127.0.0.1/22) 2>/dev/null; then
+            echo "sshd did not open port 22" >&2
+            exit 1
+          fi
+          ssh-keygen -t ed25519 -f "$RUNNER_TEMP/id_ed25519" -N '' -C 'lo-convert-ci'
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          cat "$RUNNER_TEMP/id_ed25519.pub" >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          ssh-keyscan -p 22 127.0.0.1 > "$RUNNER_TEMP/known_hosts"
+          if [ ! -s "$RUNNER_TEMP/known_hosts" ]; then
+            echo "ssh-keyscan produced an empty known_hosts" >&2
+            exit 1
+          fi
+          {
+            echo "LO_TEST_SSH_ADDR=127.0.0.1:22"
+            echo "LO_TEST_SSH_USER=$(id -un)"
+            echo "LO_TEST_SSH_KEY=$RUNNER_TEMP/id_ed25519"
+            echo "LO_TEST_SSH_KNOWN_HOSTS=$RUNNER_TEMP/known_hosts"
+            echo "LO_TEST_REMOTE_ENDPOINT=127.0.0.1:2004"
+          } >> "$GITHUB_ENV"
+      - name: Start remote LibreOffice (isolated profile, port 2004)
+        run: |
+          set -euo pipefail
+          soffice=$(find /opt /usr -name soffice -type f -path '*/program/*' 2>/dev/null | head -1)
+          if [ -z "$soffice" ]; then echo "soffice binary not found" >&2; exit 1; fi
+          "$soffice" --version
+          "$soffice" --headless --norestore --nodefault --nofirststartwizard \
+            '-env:UserInstallation=file:///tmp/lo-ci-profile-2004' \
+            '--accept=socket,host=127.0.0.1,port=2004;urp;StarOffice.ComponentContext' &
+          for i in $(seq 1 90); do
+            if (echo > /dev/tcp/127.0.0.1/2004) 2>/dev/null; then echo "URP endpoint 2004 ready"; exit 0; fi
+            sleep 1
+          done
+          echo "URP endpoint 2004 did not open" >&2
+          exit 1
+      - name: Run SSH end-to-end test
+        env:
+          LO_TEST_SSH_E2E: '1'
+        run: |
+          set -euo pipefail
+          : "${LO_TEST_SSH_ADDR:?}" "${LO_TEST_SSH_USER:?}" "${LO_TEST_SSH_KEY:?}" "${LO_TEST_SSH_KNOWN_HOSTS:?}" "${LO_TEST_REMOTE_ENDPOINT:?}"
+          set -o pipefail
+          go test . -run 'TestSSHE2E' -v -count=1 -timeout 15m 2>&1 | tee /tmp/ssh-e2e.log
+          echo "### SSH e2e (LO 26.8.3.1, endpoint $LO_TEST_REMOTE_ENDPOINT)" >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^ok|^FAIL|^--- ' /tmp/ssh-e2e.log >> "$GITHUB_STEP_SUMMARY" || true

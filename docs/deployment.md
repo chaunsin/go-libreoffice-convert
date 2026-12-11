@@ -75,7 +75,7 @@ LO 通过 `file://` URL 读写，因此路径必须对 **LO 进程**可见且一
 - 命令行 `--password` / `--passwords` 会进入 shell history 与进程参数列表（同主机用户可见）；生产环境优先用 `--password-file`（CLI **强制**权限 `0600`：mode & `077` 非零即 fail closed、报错并提示 `chmod 600`，不再仅作建议；用后清理）、`LO_PASSWORD` 或由应用从密钥管理系统注入。`-` 读 stdin 无文件权限，不适用该校验。URP 只绑 loopback，避免密码随网络外泄。
 - 密码错误/缺失返回公共码 `DOCUMENT_LOAD_FAILED`（引擎内部 `ENCRYPTED_DOCUMENT`）；注入交互策略且观测到 `PASSWORD_REENTER` 时返回独立的 `WRONG_PASSWORD`。两类均为请求级失败，Worker 按 FR-08 保持可复用；若批量中大量任务密码错误，应检查上游密码映射而不是等待健康检查。
 - M6 起支持程序化 `InteractionHandler`：SDK `WithInteractionHandler(...)` / `Request.InteractionHandler`（请求级优先），CLI `--interaction-policy=observe|abort|password` 与 `--interaction-log`。导出对象仅在单条 `Conn` 内可见、每任务独立 OID 且任务结束即 Unexport；headless 仍不弹窗、不等待人工输入。日志写入前脱敏，密码不落盘；`--interaction-log` 文件以 `0600` 创建，写入失败会在 stderr 告警并让命令以非零码退出。零策略注入时不导出对象，与 v1.0 部署行为一致。
-- 旧 Runtime 若不支持导出对象协商，会自动降级到有界 CFB 流名 / ODF manifest 兜底（不整体失败、不误判）；**不支持的旧版本区间未实测**，不得据此宣称兼容（见 [兼容性记录](compatibility.md)）。
+- 旧 Runtime 若不支持导出对象协商，会自动降级到有界 CFB 流名 / ODF manifest 兜底（不整体失败、不误判）；**不支持的旧版本区间未实测**，不得据此宣称兼容（见 [兼容性记录](compatibility.md)）。**状态注记（2026-12-11，AC-040 / R4 收口）**：24.x / 25.x 已被 A3 排除在 v1.0 支持矩阵外，不承诺导出对象协商，也不承诺降级兜底可用；支持的 26.8.x / 26.2.x 上降级路径已实测可用。
 
 ## 5. 责任划分（PRD §5.2）
 

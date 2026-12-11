@@ -893,6 +893,8 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 - **损坏素材定稿**：256×0xFF 垃圾字节与空文件 .docx **会被 LO 文本回退成功导入**（不是失败素材）；确定性失败素材 = 结构合法 zip 但含单个非文档条目（或 `[Content_Types].xml` 为非法 XML），`TestIntegrationBatchWithCorruptItem` 采用前者。
 - **分类器补全**：`codeOf` 增加 converter 本地哨兵映射（`ErrInvalidRequest`/`ErrOutputInvalid`/`ErrIO`——此前「源文件不存在」等校验错误落到 INTERNAL）；裸 `ErrLoadAborted`（无证据）改归 `CodeIO`。
 - `storeProps` 始终使用 `Overwrite=true`（临时文件预先存在）。`Request.Overwrite` 保留但无实际效应（规格 §2 步骤 8）。
+
+> **状态注记（2026-12-11）**：上句「`Request.Overwrite` 保留但无实际效应」**已过时**。`Overwrite=false` 的双重拒绝已落地（校验期 `refuseExistingDest` fail-fast + 原子替换点复核，见 §6.14 与 §6.28）；2026-12-11 提交 `bac3754` 起 `Request.Overwrite` 为 `*bool`，未设置时默认 `true`。原文保留为历史快照。
 - CLI `--overwrite` 已移除（`storeToURL` 始终 `Overwrite=true`）。
 
 **诊断矩阵（原 `uno/diag_password_corrupt_test.go`，实测后按其头部约定删除，结论留档）**
@@ -1101,6 +1103,12 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 **质量门结论**：`make check`（lint-config/build/vet/test/**race**/lint）0 issues；`make cross` 六平台 `CGO_ENABLED=0` PASS；`make cover` total **78.6%**。经在干净 HEAD 上另建 worktree 复测，**M5 基线同为 78.6%**，即 M6 未降低覆盖率；但 AGENTS.md 的 ≥85% 门槛在基线即未达标（大量需真实 LO 的集成路径不计入单元测试覆盖），此处如实登记，**不宣称达标**。
 
 **未决与边界**：旧 Runtime 不支持导出对象协商的版本区间（R4）未实测，不得宣称兼容；26.2.x 维持观测态待首次 CI 结果；AC-040 在此前提下为「有条件通过」。git tag / push / Release 仍需维护者触发。
+
+> **状态注记（2026-12-11，v1.0 发布收口）**：上段为 2026-11-20 历史快照，结论已更新——
+> - **R4 固化**：「24.x / 25.x 不在支持矩阵内，**不承诺**导出对象协商，也**不承诺**降级兜底可用」（沿用 PRD A3；不得写成兼容或降级可用）。
+> - **AC-040** 由「有条件通过」收口为 **「通过（范围外版本不承诺）」**：降级路径在支持矩阵内（26.8.x / 26.2.x）已实测可用。
+> - **26.2.7.2** 已于 2026-12-10 CI 运行 `48538321165` 实测通过并升级为硬门禁（§6.27），不再是观测态。
+> - 覆盖率已由 78.6% 提升至 90.7%，且 85% 门禁已入 `make check`（§6.14 / `1d34f5a`）。**状态注记（2026-12-11 晚）**：90.7% 为该阶段快照，最终 HEAD 复测为 90.6%。
 
 ### 6.14 架构复核 Phase 0/1 修复登记（2026-11-21）
 
@@ -1385,4 +1393,30 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
   - `internal/engine/properties.go` 导出 `ValidatePropertyMaps`，按字典序确定性校验空白键与标量类型，并补齐保留键边界：`LoadOptions` 拒绝安全固定键（`Hidden`/`MacroExecutionMode`/`OpenFlags`/`UpdateDocMode`）、强类型专有键（`InputStream`/`InteractionHandler`/`Password`/`ReadOnly`/`Stream`）及源 URL/结构化加密保留键（`EncryptionData`/`FileName`/`URL`）；`StoreOptions` 拒绝强类型专有键（`FilterData`/`FilterName`/`OutputStream`/`Overwrite`/`Stream`）及破坏暂存输出/签名校验/输出加密/交互契约的保留键（`AsTemplate`/`CopyStreamIfPossible`/`DocumentOpenPassword`/`EncryptFile`/`EncryptionData`/`ExportDirectory`/`FileName`/`InputStream`/`InteractionHandler`/`ModifyPasswordInfo`/`Password`/`PasswordToModify`/`SaveACopy`/`SaveTo`/`StreamForOutput`/`Unpacked`/`URL`；其中 `EncryptFile`/`DocumentOpenPassword` 依据 `sfx2/source/doc/objstor.cxx:3244-3269` 会在 `writer_pdf_Export` 路径覆盖 `SID_FILTER_DATA`，`InteractionHandler` 仅在加载阶段挂载）。
   - 根包 `toConverterRequest()` 对 `FilterData`/`LoadOptions`/`StoreOptions` 执行 `maps.Clone` 消除调用方并发改写竞争，并前置调用 `engine.ValidatePropertyMaps`，使非法属性在进入引擎前即统一返回 `INVALID_CONFIG`、不污染 `Metrics().TasksStarted`。
 - **暂缓项**：Q11（`.golangci.yaml` 的 `exhaustruct_v5` 全量忽略）按用户安排暂不处理。
-- **验证**：`make check`（`lint-config`/`build`/`vet`/`test`/`race`/`cover-check`/`lint`）、`make purego`、`make cross`（六平台 `CGO_ENABLED=0`）全绿，总语句覆盖率 `90.7%`（≥ 85.0% 门禁），`golangci-lint` 0 issues。
+- **验证**：`make check`（`lint-config`/`build`/`vet`/`test`/`race`/`cover-check`/`lint`）、`make purego`、`make cross`（六平台 `CGO_ENABLED=0`）全绿，总语句覆盖率 `90.7%`（当时的 M6 记录；最终 HEAD 2026-12-11 复测为 **90.6%**，见 §6.29 / `docs/compatibility.md` §4，≥ 85.0% 门禁），`golangci-lint` 0 issues。
+
+<a id="release-readiness-2026-12-11"></a>
+
+### 6.29 v1.0 发布就绪收口（spec-006 W0~W8，2026-12-11）
+
+按 `docs/spec/spec-006-v1.0-release-readiness.md` 落地全部工作项。本轮**不引入任何运行时行为变更**（仅测试辅助函数、CI 与文档）。
+
+- **W0**：`docs/prd/prd-003-v1.0-release-readiness.md` 修订为 v0.5，登记 **FR-02 任务级重试延期至 v1.1**（四个重试判定条件在现有代码下交集为空），连带 US-001/002/003/010、AC-102~AC-114、AC-126~AC-130 与 Q-01~Q-03 标注为不适用；AC-101 改写为「最终代码无行为回归」。本轮零重试代码、不新增 `Metrics` 字段。
+- **W1**：版本标识五处统一为 `1.0.0` / `v1.0.0`（`cmd/lo-convert/version.go`、`Makefile`、`.github/workflows/release.yml`、`docs/release.md`、新建 `CHANGELOG.md`）；`docs/release.md` §4 外部 import 冒烟补 `go mod tidy`。
+- **W2**：AC-040 / R4 口径统一为「24.x / 25.x 不在支持矩阵内，不承诺导出对象协商，也不承诺降级兜底可用」，AC-040 收口为「通过（范围外版本不承诺）」；`docs/reports/m6-interaction-report.md`、`docs/decisions-and-open-questions.md` §6.13/§6.5、`docs/spec/spec-005-m6-interaction-handler.md`、`docs/compatibility.md` §4 同步，均保留历史原文 + 状态注记。
+- **W3**：新增 `testdata/`（三类样例）、`windows_smoke_test.go`（`//go:build windows`）与 `internal/engine/output_windows_test.go`，以及 `windows-smoke` CI 阻断作业（MSI 缓存 + 静默安装 + 选用 `soffice.com`）。Windows 已知限制如实记录（无 Job Objects、进程树不回收、`GracefulSignal`=Kill、`syncDir` 仅 payload 落盘）。**本机无 Windows 真机，未本地实测。**
+- **W4**：新增 `ssh_e2e_test.go`（env 门控，覆盖正常转换 / host key 不匹配 / 认证失败 / 转发被拒四类路径）与 `ssh-e2e` CI 阻断作业（真实 sshd + 真实 LO）。**本机非 root 无法完成 sshd 沙箱初始化（`ssh_sandbox_child: sandbox_init: Operation not permitted`），未本地实测**，结论以 CI 回填为准。
+- **W5**：`internal/engine/integration_test.go` 的 `portListens`/`killLO` 改用 `exec.LookPath("lsof")`（缺失即 `t.Fatalf`，不 Skip）；`lo-matrix` 新增稳定性/基准小值冒烟 step 与 26.2.7.2 破坏性 step。2026-12-11 晚补齐本机 26.2.7.2 长稳（1000 次）、三通道基准（N=50）与两个破坏性用例实测，全部 PASS，数据见 `docs/compatibility.md`（本机实测，CI step 仍待回填）。
+- **W6**：最终 HEAD 本机全量回归（26.8.3.1），数据回填 `docs/compatibility.md` §2/§3 与 README：非破坏性回归（与 CI 主 step 同命令）24 PASS / 0 FAIL / 0 SKIP、`MATRIX RESULT … filters=252 PASS`；长稳 1000 次 ×2 + 3000 次趋势判别；三通道基准 N=50；故障套件（含两个破坏性用例，各自独立一次性实例）全部 PASS。
+- **W7**：文档一致性同步（PRD-003、26.2 观测态残留、错误码 22、Overwrite 过时结论、覆盖率与冒烟、README、`compatibility` §1.2/§2/§3/§4）。「v1.0 不实现重试」表述经核对与 PRD-001/附录/PRD-002/SDK 指南/架构/部署/设计/决策 Q7·D17/spec-002~005 一致，未作修改。
+- **W8**：`make check` 0 issues（覆盖率 90.6% ≥ 85%）、`make cross` PASS、外部 import 冒烟通过；tag / push / Release 由维护者执行，自动化不代劳。
+
+**本轮发现与处置**
+
+1. `TestBenchChannels` 三通道共用输出目录，在 §6.28 落地的 `refuseExistingDest` 之后第二个通道首个任务即被拒（该用例自 M4 起未重跑，故问题潜伏）；改为每通道独立子目录，仅测试侧改动，测量口径不变。
+2. 破坏性用例不可共用一次实例（`spawnLO` 的 `t.Cleanup` 会回收自己拉起的进程，后一个用例 `New()` 阶段即 `connection refused`）；`lo-matrix` 破坏性 step 改为**每个用例一个全新一次性实例**。
+3. 复用带残留打开文档的 scratch 实例会让同一文档 URL 的 `loadComponentFromURL` 无限阻塞（被污染实例 `internal/uno` 300 s 超时 vs 全新实例 `ok 0.310 s`，同一实例上 `internal/engine` 仍正常推进）；确立「每次运行使用全新 profile + 独立端口」的运行约定，见 `docs/compatibility.md` §2.4/§5。
+4. A17「首尾段均值差 ≤ 15%」在本次三次运行中为 +24% ~ +54%，超出建议口径；N=3000 判别显示堆在固定区间锯齿振荡、无单调增长，峰值 ≤ 4 MB、goroutine 与残留判定均满足。**本轮不修改测试与阈值**，是否调整口径由维护者决定。
+5. **26.2.7.2 本机覆盖已补齐（2026-12-11 晚）**：用户启用 VPN 代理后重新断点续传，官方 aarch64 dmg 下载完成并校验 SHA-256 `7bbacb5a…72cc` 一致，解压到 `/tmp/lo-262/app`（未覆盖 `/Applications` 的 26.8.3.1）。本机在该版本上完成 1000 次长稳（0 失败、无残留、goroutine 7→7、首尾均值差 +10.8%、峰值 3433 KB，满足 A17 四项口径）、三通道基准 N=50（结束 live=0）与两个破坏性用例（各自独立实例，均 PASS），数据回填 `docs/compatibility.md` §1.2/§2.1/§2.2/§3/§4，**均标注为本机实测，不冒充 CI 结论**。CI 侧小值冒烟与破坏性 step 仍需首次运行回填。
+
+**待维护者动作**：`windows-smoke`、`ssh-e2e`、`lo-matrix` 26.2.7.2 小值冒烟与破坏性 step 需在 CI 首次运行后回填结论；随后按 `docs/release.md` 执行 `git tag -s v1.0.0`、push 与 Release 创建。

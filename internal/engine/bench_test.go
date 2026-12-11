@@ -67,9 +67,9 @@ func TestBenchChannels(t *testing.T) {
 	pressure := benchQuotaPressure(t, n)
 
 	rows := []benchRow{
-		benchChannel(t, c, "A_disk_source", "disk", n, outDir, data),
-		benchChannel(t, c, "B_full_memory", "memory", n, outDir, data),
-		benchChannel(t, c, "C_stream_pipe", "stream", n, outDir, data),
+		benchChannel(t, c, "A_disk_source", "disk", n, channelDir(t, outDir, "A_disk_source"), data),
+		benchChannel(t, c, "B_full_memory", "memory", n, channelDir(t, outDir, "B_full_memory"), data),
+		benchChannel(t, c, "C_stream_pipe", "stream", n, channelDir(t, outDir, "C_stream_pipe"), data),
 		pressure,
 	}
 
@@ -80,6 +80,22 @@ func TestBenchChannels(t *testing.T) {
 	}
 
 	t.Log("BENCH conclusion: staged paths keep an observable upper bound on live temp files and bytes; see docs/reports/m4-bench-report.md")
+}
+
+// channelDir creates a per-channel output directory. The three data-shape
+// channels must not share destination names: an existing destination is
+// refused unless Overwrite is set (refuseExistingDest), so a shared directory
+// would fail the second channel on its first task.
+func channelDir(t *testing.T, outDir, name string) string {
+	t.Helper()
+
+	dir := filepath.Join(outDir, name)
+
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatalf("create channel dir %q: %v", dir, err)
+	}
+
+	return dir
 }
 
 // benchChannel runs n conversions of one input shape ("disk", "memory" or

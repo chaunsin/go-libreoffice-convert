@@ -1,0 +1,57 @@
+# Changelog
+
+本文件记录本项目的所有重要变更，格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，
+版本号遵循 [语义化版本](https://semver.org/spec/v2.0.0.html)。
+
+> 条目标题不带 `v` 前缀（`## [1.0.0]`），对应的 git tag 为 `v1.0.0`（`docs/release.md` §1 的前缀约定）。
+
+## [1.0.0] - 未发布（待维护者创建 tag `v1.0.0`）
+
+首个正式发布版本。纯 Go 实现的 LibreOffice 文档转换 SDK（根包 `loconvert`）与 CLI（`cmd/lo-convert`），
+通过 UNO/URP 二进制协议与 LibreOffice 常驻长连接通信，无需 CGO、Python-UNO 或 Java。
+
+### 新增（Added）
+
+- **两种运行模式**：Standalone（SDK 自动发现、启动并回收本机 LibreOffice 进程）与 Remote（SSH 隧道或自定义 `transport.Transport`）。
+- **四种调用入口**：`Convert`、`ConvertBatch`（等长同序）、`ConvertStream`（`<-chan *Request` → `<-chan *Result`）、`ConvertIter`（`iter.Seq2`）。
+- **流式 IO**：`Request.SourceReader` / `Request.DestinationWriter`，私有 staging 目录、临时文件配额与可取消背压。
+- **可编程交互策略**：`InteractionHandler`（配置级 `WithInteractionHandler` 与请求级 `Request.InteractionHandler`），由 LibreOffice 经 URP 反向回调；零注入时不导出对象、行为与 v1.0 兼容路径一致。
+- **开放式属性扩展**：`Request.LoadOptions`（加载期 `MediaDescriptor` 属性）、`Request.StoreOptions`（导出期顶层属性）、`Request.FilterData`（过滤器级属性）+ `PDFExportOptions` 助手；`engine.ValidatePropertyMaps` 按字典序确定性校验并拒绝保留键。
+- **结构化错误**：22 个公共 `ErrorCode`（`errors.Is` / `errors.As` 可判），含 2026-12-11 合入的 `WRONG_PASSWORD`。
+- **可观测性**：`Converter.Metrics()`（任务计数、staging 记账、背压、IO 泄漏、Worker 快照、导出耗时分布）与 `Converter.Runtime()` / `Capabilities()` / `RefreshCapabilities()`。
+- **CLI**：`convert` / `batch` / `filters` / `health` / `version`，`--password` / `--passwords` / `--password-file`、`--filter-data` / `--load-options` / `--store-options`、`--interaction-policy` / `--interaction-log`，退出码 0/1/2/3/4。
+- **构建身份注入**：`lo-convert --version` 输出 `version` / `build_time` / `commit`（`-ldflags -X main.version=...` 注入，源码默认 `1.0.0`）。
+- **示例程序**：`examples/` 提供可直接运行的场景集（`go run ./examples <scene>`）。
+
+### 破坏性变更（Breaking）
+
+- **移除 `Request.Options` 及其 `applyOption`**（提交 `bac3754`）：原 6 键封闭白名单从未透传给 LibreOffice，改由强类型字段承载——`Password` / `FilterName` / `Timeout` / `ReadOnly` / `Overwrite` / `InteractionHandler`；开放式属性走 `LoadOptions` / `StoreOptions` / `FilterData`。
+- **`Request.ReadOnly` 未设置时默认 `true`**（A4，提交 `bac3754`）：与 CLI `-r/--read-only` 默认值及 `docs/design.md` §14.1「只读加载原始文档」一致，避免默认在源文件旁产生 `.~lock`；需要可写加载时显式传 `Request.ReadOnly = new(false)`。`ReadOnly` / `Overwrite` 均为 `*bool`，`nil` 表示未设置。
+- **公共错误码 21 → 22**：新增 `WRONG_PASSWORD`（引擎 `CodeWrongPassword` / `ErrWrongPassword`），既有 21 个码的字符串值与 `errors.Is` 语义不变。
+
+### 变更（Changed）
+
+- 对外版本标识由 `0.1.0` 统一为 `1.0.0`（源码默认不带 `v`；`Makefile` `VERSION ?= v1.0.0` 与 `release.yml` 默认 tag `v1.0.0`）。
+- 加载失败分类改用交互通道的三态证据 + 有界容器兜底探测（CFB 流名 / ODF manifest），损坏的 legacy `.doc` 不再被误判为加密。
+- `codeOf` 错误分类优先级修复：ctx 取消/超时、连接类、`net.OpError`、`io.EOF`、已识别的密码异常前移到加密证据判定之前。
+- Standalone 进程在 acceptor 就绪前退出时映射为公共码 `PROCESS_EXITED`（提交 `9d4a523`）。
+- CI 质量门：`make check` 增加 ≥85% 语句覆盖率门禁（`make cover-check`，不含 `examples/`）；`lo-matrix` 以 26.8.3.1 与 26.2.7.2 双版本为硬门禁，并新增稳定性/基准小值冒烟与 26.2.7.2 破坏性用例 step。
+
+### 修复（Fixed）
+
+- 注册 `XInteractionHandler2`，加载分类保留远端错误（提交 `378432d`）。
+- `queryInterface` 的「不支持」以 void any 表达，误发 `setPassword` 会导致整条 bridge 关闭；现校验 `Any.Value` 非空。
+- 导出对象内联实现 `XInterface.queryInterface`，避免 `TypeAny` 编码错误。
+
+### 兼容性与验证口径
+
+- 支持矩阵：**26.8.x（主线）+ 26.2.x（兼容下限）**；24.x / 25.x 不在支持矩阵内，不承诺导出对象协商，也不承诺降级兜底可用。
+- 实测记录以 `docs/compatibility.md` 为准（矩阵、长稳、基准、故障场景与质量门）。
+- 本轮新增的 `windows-smoke` 与 `ssh-e2e` CI 阻断作业、以及 26.2.7.2 破坏性用例 step 的结论，同样以 `docs/compatibility.md` 的回填为准；未验证项不写入本文。
+
+### 1.0 不包含（Not included）
+
+- **任务级重试**（PRD-001 FR-13）：延期至 v1.1。引擎 `RetryPolicy` 仍为 fail-fast（非零值在 `New()` 报错），根包 `Config` 不暴露重试字段，`Metrics` 不含重试计数。
+- RSS / `MaxMemoryBytes` 回收（D16 延期结论不变）。
+- Windows Job Objects 进程树回收；Windows 下 `GracefulSignal` 仍为 `Kill`（已知限制）。
+- LibreOffice 27.2.x 矩阵切换（待 27.2.0 正式发布）。

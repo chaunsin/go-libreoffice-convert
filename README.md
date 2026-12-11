@@ -17,8 +17,8 @@
 | 项目 | 要求与支持范围 |
 | --- | --- |
 | **Go 版本** | Go 1.26 及以上（CI 覆盖 1.26 与当前稳定版） |
-| **LibreOffice** | 推荐 **26.8.x**（已实测全量格式导出与长稳运行），并已通过 **26.2.7.2** CI 版本矩阵与非破坏性集成验证（上游已于 2026-11-30 EOL，作为当前兼容下限），详见 [兼容性说明](docs/compatibility.md) |
-| **支持平台** | Linux (amd64 / arm64)、macOS (amd64 / arm64)；Windows 支持静态交叉编译 |
+| **LibreOffice** | 推荐 **26.8.x**（2026-12-11 于最终 HEAD 在本机 macOS arm64 复测：FR-16 六步矩阵、非破坏性集成、1000 次长稳、三通道基准与故障套件全部通过；A17「首尾段均值差 ≤15%」未达标，见兼容性说明）；**26.2.7.2** 作为兼容下限已通过 CI 版本矩阵与非破坏性集成验证，并于 2026-12-11 在本机补跑 1000 次长稳、三通道基准与两个破坏性用例（全部 PASS，上游已于 2026-11-30 EOL）。本轮新增的 26.2.7.2 破坏性用例与稳定性/基准小值冒烟为 CI 阻断 step，CI 结论以首次运行回填为准，详见 [兼容性说明](docs/compatibility.md) |
+| **支持平台** | Linux (amd64 / arm64)、macOS (amd64 / arm64)；Windows 支持静态交叉编译，并新增 `windows-smoke` 真机冒烟 CI 阻断作业（结论以 CI 回填为准）。Windows 已知限制见「使用须知与技术边界」 |
 | **外部依赖** | 纯 Go（`CGO_ENABLED=0`），无运行时 C 库或外部解释器依赖 |
 | **开源协议** | Apache-2.0 |
 
@@ -154,6 +154,8 @@ lo-convert --version
 - **输入输出与磁盘缓冲**：虽然 SDK 向上提供了基于 `io.Reader` / `io.Writer` 的流式接口，但在与 LibreOffice 交互层，LibreOffice 引擎本身依赖文件系统路径（`file://`）。SDK 会在受控的临时目录中自动处理落盘缓冲与事后原子清理，无需业务层手动维护中间文件。
 - **加密与损坏文档识别**：解密完全在 LibreOffice 进程内执行，若密码错误或文件损坏，SDK 会快速返回加载错误，不会弹出 GUI 交互窗口挂起进程。M6 起支持注入 `InteractionHandler` 策略，由 LO 通过 UNO 反向回调程序化应答密码请求，并可精确区分 `WRONG_PASSWORD`；损坏的旧版 `.doc` 不再因 OLE2 magic 被误判为加密。未注入策略时行为与 v1.0 一致（有界容器兜底探测）。
 - **超时与连接管理**：若转换任务超时，SDK 将主动中断并剔除对应的 Worker 连接，防止异常进程挂起。业务层可根据错误码按需实现上层重试逻辑；但 `Result.Status` 为 `TaskUnknown`（导出派发点之后效果无法确认）的任务**不应盲目重试**，应先检查目标路径。
+- **Windows 平台边界（已知限制，非缺陷）**：Standalone 模式在 Windows 上以 `Kill` 结束进程（无优雅关闭语义），且不回收进程树——`soffice.exe` 派生的 `soffice.bin` 可能在 `Close()` 后残留，需由部署侧清理；`syncDir` 在 Windows 上降级为仅 payload 落盘（无目录项 fsync）。真机冒烟由 `windows-smoke` CI 阻断作业覆盖，结论以 [兼容性说明](docs/compatibility.md) 回填为准。
+- **Remote SSH 端到端**：仓库新增 `ssh-e2e` CI 阻断作业（真实 sshd + 真实 LibreOffice，覆盖正常转换、host key 不匹配、认证失败与转发被拒四类路径）。本机未实测（本地非 root 无法完成 sshd 沙箱初始化），结论以 CI 回填为准；隧道层本身已有 `transport/ssh_test.go` 的进程内服务端单测覆盖。
 
 ## 文档索引
 
