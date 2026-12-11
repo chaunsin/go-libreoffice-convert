@@ -48,7 +48,9 @@
 
 同一作业也通过了 `internal/uno` 的全部 `TestM2*` 与 `internal/engine` 的全部非破坏性集成用例，涵盖 FilterData、流式 IO、迭代器取消、ODF/OOXML 密码矩阵、多密码批量/流式、`XInteractionHandler` 密码与错密码回调、6 种真实容器探测、损坏 `.doc` 归类 IO 及加密 legacy `.doc` 交互加载。该 CI 作业跳过了 `TestIntegrationReconnectLifecycle` 与 `TestStabilityMidFlightDisconnect`，也未在 CI 上运行 1000 次长稳与三通道基准；**2026-12-11 本机 macOS arm64 已补齐这些项目**（见下文与 §2.1 / §3），两者互相独立，不混写为同一环境结论。
 
-**v1.0 发布就绪补齐（2026-12-11）**：`lo-matrix` 新增两个阻断 step——稳定性/基准小值冒烟（`LO_TEST_STABILITY_N=20`、`LO_TEST_BENCH_N=5`，跑 `TestStabilityConversions` 与 `TestBenchChannels`）与 26.2.7.2 专属破坏性 step（端口 2003，**每个用例一个全新一次性实例**，跑 `TestIntegrationReconnectLifecycle` 与 `TestStabilityMidFlightDisconnect`）。CI 侧两者结论以 CI 运行回填为准，在 CI 实测通过前不宣称 step 已通过。**首次 CI 运行（2026-12-11，run `48776675558` / job `149954225423`）**：小值冒烟 step 通过（`STABILITY 20 conversions … failed=0`、`BENCH` 完成）；破坏性 step 的 `TestIntegrationReconnectLifecycle` 通过（1.11 s），但第二个用例未启动——`wait_port_free` 等待 60 s 后报 `URP endpoint 2003 is still occupied` 并失败。根因是 Linux 上 `soffice` 启动器 fork 出的 `soffice.bin` 才是 URP 监听者，`spawnLO` 的清理只 kill 了启动器，留下 orphan（作业日志显示 pid 6359）。已修复清理逻辑并给 CI step 增加防御性端口回收，**待 CI 重跑回填通过结论**，不把本次失败写成通过。
+**v1.0 发布就绪补齐（2026-12-11）**：`lo-matrix` 新增两个阻断 step——稳定性/基准小值冒烟（`LO_TEST_STABILITY_N=20`、`LO_TEST_BENCH_N=5`，跑 `TestStabilityConversions` 与 `TestBenchChannels`）与 26.2.7.2 专属破坏性 step（端口 2003，**每个用例一个全新一次性实例**，跑 `TestIntegrationReconnectLifecycle` 与 `TestStabilityMidFlightDisconnect`）。CI 侧两个 step 已在 **2026-12-11 run `48779221869` / job `149962943148`（commit `ff59e09`）全绿**：小值冒烟 `STABILITY 20 conversions in 453.74 ms (44.1/s)`、`LO-side failures=0`，四通道 `BENCH` 全部完成且结束 `liveFiles=0`；破坏性 step 的 `TestIntegrationReconnectLifecycle`（1.14 s）与 `TestStabilityMidFlightDisconnect`（1.27 s，1/4 任务 `CONNECTION`/`op=load` 后重连恢复）均 PASS。
+
+**历史首跑失败（保留备查，已修复）**：2026-12-11 run `48776675558` / job `149954225423` 中，小值冒烟通过、破坏性用例 1 通过（1.11 s），但用例 2 未启动——`wait_port_free` 等待 60 s 后报 `URP endpoint 2003 is still occupied`。根因是 Linux 上 `soffice` 启动器 fork 出的 `soffice.bin` 才是 URP 监听者，`spawnLO` 的清理只 kill 启动器，留下 orphan（作业日志 pid 6359）。已修复清理逻辑并给 CI step 增加防御性端口回收（见 §2.4 第 5 条）；修复后的新 run 全绿，不把首跑写成通过。
 
 **本机 26.2.7.2 补齐（2026-12-11，W5，非 CI）**：官方 aarch64 dmg 下载完成并校验 SHA-256 `7bbacb5a6b9960e99a9632445c33cff03fe30f3128d5ce26193c12d3982772cc`（与官方 `.sha256` 一致），解压至 `/tmp/lo-262/app/LibreOffice.app`（**未覆盖 `/Applications` 下 26.8.3.1**），`soffice --version` = `LibreOffice 26.2.7.2 8d7f06143746b5cba8a2a22e6ebe1708753266c8`。本机在该版本上完成：1000 次长稳、三通道基准（N=50）、两个破坏性用例（各用全新一次性实例），全部 PASS；明细见 §2.1 / §3 / §2.2。本机未重跑 FR-16 六步矩阵（该部分仍以上述 CI 运行为准）。
 
@@ -118,7 +120,7 @@
 2. **破坏性用例不可共用一次实例（CI step 已修）**：`spawnLO` 注册 `t.Cleanup` 回收自己拉起的进程，前一个破坏性用例结束时端点已无监听者，后一个在 `New()` 阶段即 `connection refused`（本地实测复现）。`lo-matrix` 破坏性 step 已改为**每个用例一个全新一次性实例**（端口 2003、profile 按用例名区分、起实例前等待端口释放）。
 3. **scratch 实例复用会导致加载挂起（运行约定，非缺陷）**：复用带有残留打开文档的实例时，`loadComponentFromURL` 对同一文档 URL 会无限阻塞（无 InteractionHandler 时 LO 不再返回），表现为 `context deadline exceeded`。对照实测：被污染实例上 `internal/uno` 300 s 超时失败（`TestM2LoadStoreClose` 120 s、`TestM2ConvertOfficeDocumentsToPDF/Writer` 179.96 s），**完全相同的命令**在全新实例上 `ok 0.310 s`；同一被污染实例上 `internal/engine` 仍可正常推进，说明并非实例整体卡死。结论：每次运行必须使用全新 profile + 独立端口的一次性实例（见 §5 约定）。
 4. **A17 首尾均值差口径超限（如实记录，未改阈值）**：见 §2.1——三次运行首尾均值差 +24% ~ +54%，超出 A17 建议的 15%；N=3000 判别显示堆在固定区间锯齿振荡、无单调增长，峰值、goroutine 与残留判定全部满足。本轮不修改测试与阈值，是否调整口径由维护者决定。
-5. **Linux 上 `spawnLO` 清理留下监听进程（CI 首跑暴露，已修）**：2026-12-11 CI run `48776675558` 的破坏性 step 中，第一个用例 PASS 后端口 2003 仍被占用 60 s，第二个用例无法起实例。根因是 Linux `soffice` 启动器 fork 的 `soffice.bin` 才是 URP 监听者，原 `t.Cleanup` 只 kill 启动器。已将监听 PID 发现/回收抽成公共辅助函数，`spawnLO` 清理时按端口 kill 真实监听者并等待端口关闭；CI step 另加 `release_port` 防御性回收并输出 warning（不静默跳过）。本机 26.2.7.2 两用例复测均 PASS 且端口释放；CI 重跑结论待回填。
+5. **Linux 上 `spawnLO` 清理留下监听进程（CI 首跑暴露，已修）**：2026-12-11 CI run `48776675558` 的破坏性 step 中，第一个用例 PASS 后端口 2003 仍被占用 60 s，第二个用例无法起实例。根因是 Linux `soffice` 启动器 fork 的 `soffice.bin` 才是 URP 监听者，原 `t.Cleanup` 只 kill 启动器。已将监听 PID 发现/回收抽成公共辅助函数，`spawnLO` 清理时按端口 kill 真实监听者并等待端口关闭；CI step 另加 `release_port` 防御性回收并输出 warning（不静默跳过）。本机 26.2.7.2 两用例复测均 PASS 且端口释放；CI 新运行 `48779221869`（commit `ff59e09`）上两个破坏性用例均 PASS，作业全绿。
 
 ## 3. 资源上界基准（AC-030）
 
@@ -158,9 +160,11 @@
 
 **加密文档能力补充（2026-11-15，2026-12-11 更新）** ODF（writer8 + Password）与 OOXML 加密包（MS Word 2007 XML + Password）在「无密码 / 错密码 / 正确密码」六种组合中均只有正确密码加载成功，多文件不同密码的 `ConvertBatch` 与 `ConvertStream` 全部通过。上述用例已在 26.8.3.1（本机与 CI）及 26.2.7.2（CI 运行 `48538321165`）验证通过，详见 `docs/decisions-and-open-questions.md` §6.10。
 
-**26.2.7.2 本机补齐（2026-12-11，W5）** 官方 dmg 校验一致后，本机完成 1000 次长稳（0 失败、无残留、goroutine 7→7、首尾均值差 +10.8%、峰值 3433 KB）、三通道基准（N=50，全部结束 live=0）与两个破坏性用例（各自独立实例，均 PASS）。数据见 §2.1 / §2.2 / §3，均为**本机实测**，不写作 CI 已验证。`lo-matrix` 的 26.2 小值冒烟与破坏性 step 仍待 CI 首次运行回填。
+**26.2.7.2 本机补齐（2026-12-11，W5）** 官方 dmg 校验一致后，本机完成 1000 次长稳（0 失败、无残留、goroutine 7→7、首尾均值差 +10.8%、峰值 3433 KB）、三通道基准（N=50，全部结束 live=0）与两个破坏性用例（各自独立实例，均 PASS）。数据见 §2.1 / §2.2 / §3，均为**本机实测**。`lo-matrix` 的 26.2 小值冒烟与破坏性 step 另已在 CI run `48779221869` 全绿（见 §1.2），两者环境独立，不混写。
 
-**v1.0 发布就绪最终门（2026-12-11，最终 HEAD）** `make check` → **0 issues**（语句覆盖率 90.6%，门禁 85%）；`make cross` → **PASS**（六平台 `CGO_ENABLED=0` 交叉编译 + `scripts/check-purego.sh` 七项静态检查）；外部 import 冒烟（`go mod tidy` + `go build ./...`）→ **通过**。`windows-smoke` 与 `ssh-e2e` 两个 CI 阻断作业已就位但**尚未在 CI 运行**，结论待回填：本机不具备 Windows 真机条件，sshd 在非 root 下无法完成沙箱初始化，故两者均未本地实测，不写入「已验证」。`GOOS=windows` 交叉 lint：本轮新增的 `windows_smoke_test.go` 与 `internal/engine/output_windows_test.go` 为 0 问题；既有 `internal/platform/process_windows_test.go` 仍有 3 处 `wsl_v5` 历史问题（CI 质量门不覆盖 `GOOS=windows`，本轮按最小改动原则未触碰）。
+**Action 运行时告警清理（2026-12-11）**：CI 首轮全绿运行 `48779221869` 仍带 `Node.js 20 is deprecated … actions/cache@v4` 注解告警。已把 `actions/cache` 升至 `v6`、`actions/github-script` 升至 `v9`（均为 `node24`），在 run `48780516774`（commit `a7350a6`）复跑：**七个作业全绿、无 ANNOTATIONS**，Windows MSI 缓存仍命中（`Cache hit for: lo-msi-26.8.3.1-22630e316794f8fb`）。
+
+**v1.0 发布就绪最终门（2026-12-11，最终 HEAD）** `make check` → **0 issues**（语句覆盖率 90.6%，门禁 85%）；`make cross` → **PASS**（六平台 `CGO_ENABLED=0` 交叉编译 + `scripts/check-purego.sh` 七项静态检查）；外部 import 冒烟（`go mod tidy` + `go build ./...`）→ **通过**。`windows-smoke` 与 `ssh-e2e` 两个 CI 阻断作业已在 **run `48779221869`（commit `ff59e09`）实测通过**：Windows 作业 `TestWindowsSmoke`（9.11 s）、`TestWindowsSmokeSDKOwnedStaging`（1.41 s）、`TestReplaceFileWindowsExistingTarget`、`TestSyncDirWindows` 全 PASS（选用 `soffice.com`）；SSH 作业 `TestSSHE2E` 2.24 s，四个子路径（隧道转换、host key 不匹配、未授权私钥、转发被拒）全 PASS。本机仍无 Windows 真机、非 root 无法初始化 sshd，故两者均未本地实测；CI 结论不等于本机结论。`GOOS=windows` 交叉 lint：本轮新增的 `windows_smoke_test.go` 与 `internal/engine/output_windows_test.go` 为 0 问题；既有 `internal/platform/process_windows_test.go` 仍有 3 处 `wsl_v5` 历史问题（CI 质量门不覆盖 `GOOS=windows`，本轮按最小改动原则未触碰）。
 
 ## 5. 复现命令
 
@@ -193,8 +197,8 @@ make check
 
 ## 6. 平台与传输边界（v1.0）
 
-**Windows（待 CI 回填）**：新增 `windows-smoke` 阻断作业与 `TestReplaceFileWindows*` / `TestSyncDirWindows`。本机无 Windows 真机，未本地实测。已知限制：`GracefulSignal` 在 Windows 上直接 Kill（无 Job Objects），进程树不回收 `soffice.bin`；`syncDir` 仅保证 payload 落盘；`replaceFile` 的 `os.ErrExist` 降级分支未观测到，代码保留但不得宣称已实测。CI 选用 `soffice.com`（控制台子系统，`cmd.Wait()` 可观察真实生命周期），`soffice.exe` 本轮未实测。结论以 CI 首次运行回填为准，见 `docs/release.md` §5。
+**Windows（CI 已验证，run `48779221869`）**：`windows-smoke` 阻断作业与 `TestReplaceFileWindows*` / `TestSyncDirWindows` 全部 PASS（`TestWindowsSmoke` 9.11 s、`TestWindowsSmokeSDKOwnedStaging` 1.41 s）。本机无 Windows 真机，未本地实测。已知限制：`GracefulSignal` 在 Windows 上直接 Kill（无 Job Objects），进程树不回收 `soffice.bin`；`syncDir` 仅保证 payload 落盘；`replaceFile` 的 `os.ErrExist` 降级分支未观测到，代码保留但不得宣称已实测。CI 选用 `soffice.com`（控制台子系统，`cmd.Wait()` 可观察真实生命周期），`--version` 实测 `LibreOffice 26.8.3.1 861effc…`；`soffice.exe` 本轮未实测，见 `docs/release.md` §5。
 
-**Remote SSH（待 CI 回填）**：新增 `ssh-e2e` 阻断作业（真实 sshd + 端口 2004 的真实 LibreOffice，覆盖正常转换、host key 不匹配、认证失败、转发被拒四类路径）。本机非 root 无法完成 sshd 沙箱初始化（`ssh_sandbox_child: sandbox_init: Operation not permitted`），未本地实测；隧道层已有 `transport/ssh_test.go` 的进程内服务端单测覆盖，不构成端到端证据。CI 作业须显式设置 `LO_TEST_SSH_ADDR` / `LO_TEST_SSH_USER` / `LO_TEST_SSH_KEY` / `LO_TEST_SSH_KNOWN_HOSTS` / `LO_TEST_REMOTE_ENDPOINT`（缺失即失败，不 Skip）。
+**Remote SSH（CI 已验证，run `48779221869`）**：`ssh-e2e` 阻断作业（真实 sshd + 端口 2004 的真实 LibreOffice，覆盖正常转换、host key 不匹配、认证失败、转发被拒四类路径）。本机非 root 无法完成 sshd 沙箱初始化（`ssh_sandbox_child: sandbox_init: Operation not permitted`），未本地实测；隧道层已有 `transport/ssh_test.go` 的进程内服务端单测覆盖，不构成端到端证据。CI 作业显式设置 `LO_TEST_SSH_ADDR` / `LO_TEST_SSH_USER` / `LO_TEST_SSH_KEY` / `LO_TEST_SSH_KNOWN_HOSTS` / `LO_TEST_REMOTE_ENDPOINT`（缺失即失败，不 Skip）；`TestSSHE2E` 2.24 s，四个子路径全部 PASS。
 
 **M4 数据溯源**：§2.1 的 M4 基线由 2026-12-11 最终 HEAD 数据替换；M4 原始完整表格保留在基线提交 `0661eb4` 的 `docs/compatibility.md`，本文件仅保留一行历史基线摘要并标注日期。
