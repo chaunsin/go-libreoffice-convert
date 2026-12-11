@@ -419,8 +419,17 @@ func TestCallContextCancel(t *testing.T) {
 	}
 
 	// A late reply must still be decodable and then dropped, not kill the
-	// connection or be mistaken for a new call's answer.
+	// connection or be mistaken for a new call's answer. Writing to the peer
+	// pipe only hands off the bytes; the reader processes them asynchronously,
+	// so wait for the wait tables to settle before asserting.
 	p.reply(t, &Reply{TID: req.TID, Method: unotype.MethodQueryInterface, Return: unotype.Any{Type: unotype.TypeVoid}})
+
+	waitForCondition(t, "late reply to be delivered", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+
+		return len(c.waiters) == 0 && len(c.expired) == 0
+	})
 
 	c.mu.Lock()
 	waiters := len(c.waiters)
@@ -1234,6 +1243,24 @@ func negotiatedPair(t *testing.T) (*Conn, *fakePeer) {
 }
 
 // waitValue waits for one value from ch or fails the test after testWaitTimeout.
+// waitForCondition polls until cond holds or testWaitTimeout elapses. URP
+// replies are decoded on the reader goroutine, so a completed peer write does
+// not guarantee that connection state has been updated yet.
+func waitForCondition(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+
+	deadline := time.Now().Add(testWaitTimeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+
+		time.Sleep(time.Millisecond)
+	}
+
+	t.Fatalf("timed out waiting for %s", what)
+}
+
 func waitValue[T any](t *testing.T, ch <-chan T, what string) T {
 	t.Helper()
 
