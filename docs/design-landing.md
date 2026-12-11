@@ -88,7 +88,7 @@ AC-012 逐项见 `docs/reports/ac-012-purego.md`（D14 修订：第三方依赖�
 
 ### 5.3 需真实 LibreOffice 的集成验收 — 默认单元套件不覆盖
 
-以下验收点**必须**在真实 LO 环境验证，由 `LO_TEST_ENDPOINT` 门控的集成测试与 CI LO 矩阵（26.8.x 门禁 + 26.2.x 观测）执行，本机默认 `go test ./...` 不触达：
+以下验收点**必须**在真实 LO 环境验证，由 `LO_TEST_ENDPOINT` 门控的集成测试与 CI LO 矩阵（26.8.x 与 26.2.x 双硬门禁）执行，本机默认 `go test ./...` 不触达：
 
 - §18.4：实际转换 DOCX/XLSX/PPTX、UNO Ready 验证。
 - §18.5：公网经 SSH 隧道完成转换、公网无法直连 UNO 端口、SSH 断开摘除 Worker、服务器恢复重连、远端文件路径可访问。

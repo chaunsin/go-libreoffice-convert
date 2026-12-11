@@ -17,7 +17,7 @@
 | 2 | AC-012 纯 Go 约束 | `make cross`（六平台编译 + 静态检查），报告 `docs/reports/ac-012-purego.md` |
 | 3 | 真实 Runtime 回归 | `LO_TEST_ENDPOINT=... go test ./internal/uno ./internal/engine -run 'TestM2\|TestVersionMatrix\|TestIntegration' -count=1` |
 | 4 | 稳定性与基准（版本级发布时） | `TestStabilityConversions`（1000 次）、`TestBenchChannels`，结果更新 `docs/compatibility.md` |
-| 5 | 26.2.x CI 矩阵结果 | `.github/workflows/ci.yml` 的 `lo-matrix` job（观测态）；结果须**人工回填**兼容性记录后才可升级为硬门禁 |
+| 5 | LibreOffice CI 矩阵结果 | `.github/workflows/ci.yml` 的 `lo-matrix` 作业（26.8.3.1 与 26.2.7.2 均为硬门禁），实测记录见 `docs/compatibility.md` §1 |
 | 6 | 文档一致性 | README 的「已验证版本」只在矩阵通过后更新；`docs/compatibility.md` 不得把未验证版本写成兼容 |
 | 7 | 外部 import 冒烟 | 见 §4 |
 
@@ -80,12 +80,12 @@ go build ./...
 | `quality`（Go 1.26.x / stable） | 硬门禁 |
 | `cross`（六平台 + AC-012） | 硬门禁 |
 | `lo-matrix` 26.8.3.1 | 硬门禁 |
-| `lo-matrix` 26.2.7.2 | **观测态**（`continue-on-error`）：首次 CI 结果必须复制进 `docs/compatibility.md`，并明确标注版本/日期/机器；只有记录通过后才能去掉观测标记、升级为硬门禁 |
+| `lo-matrix` 26.2.7.2 | 硬门禁（2026-12-10 运行 `48538321165` 实测通过并已回填 `docs/compatibility.md` §1.2）。上游已于 2026-11-30 EOL，待 27.2.0 正式发布后按 A3 切换为 `27.2.x + 26.8.x` |
 
-「未验证版本不得宣称兼容」（AC-019 / A3）：观测态 job 即使通过，也**不会自动**改写文档或 README。
+「未验证版本不得宣称兼容」（AC-019 / A3）。后续新增任何 LibreOffice 分支时，须先记录 CI 实测结果到 `docs/compatibility.md`，再更新对外文档与硬门禁配置。
 
 ## 6. 本轮交付边界
 
 - ✅ 本轮已交付：CI/release workflow、`make cross`/`make purego`、AC-012 报告、文档族、发布流程与检查清单、外部 import 冒烟方法。
 - ⛔ **本轮未执行**：`git tag`、`git push`、创建 GitHub Release、向模块代理发布——这些是需维护者在发布窗口触发的外部动作。
-- ⚠️ 26.2.x 在本机未实测（官方包下载超时、国内镜像无历史归档），CI job 结果待首次运行。
+- ✅ 26.2.7.2 已在 GitHub Actions Ubuntu 26.04（运行 `48538321165`）通过版本矩阵与非破坏性集成验证并升级为硬门禁，实测边界与 EOL 替换策略见 `docs/compatibility.md` §1.2–§1.3。

@@ -269,7 +269,7 @@ LO_TEST_ENDPOINT=127.0.0.1:2002 LO_TEST_ENDPOINTS=127.0.0.1:2008,127.0.0.1:2009 
 - 任务级重试 v1.0 不实现（FR-13 延期 v1.1）：引擎 `RetryPolicy` 仅接受零值，非零值在 `New` 即报 "task retry not implemented in v1.0"（fail-fast，不静默忽略）；根包 `Config` 不暴露重试字段。
 - Worker 回收仅实现次数/生命周期两阈值（`PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime`）；design.md §19 的 RSS/`MaxMemoryBytes` 阈值延期，未实现。
 - Windows 仅 `CGO_ENABLED=0` 编译校验，不做运行时功能验证（A4）；原子替换在 Windows 的降级见 FR-06。
-- 26.2.x 未验证（待 CI 矩阵回填），不得宣称兼容。
+- 26.2.7.2 已在 CI Ubuntu 26.04 x86_64 通过 FR-16 矩阵、加密文档与 M6 双向回调等非破坏性集成测试，未运行 1000 次长稳与破坏性断链重连。该分支已于 2026-11-30 上游 EOL，待 27.2.0 正式发布后按 A3 替换，详见 [兼容性记录](compatibility.md)。
 
 ## 10. 兼容性 / 发布
 

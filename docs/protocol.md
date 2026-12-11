@@ -91,7 +91,7 @@ FilterFactory.getElementNames() → 逐个 getByName() → PropertyValue 序列 
 TypeDetection.getByName(Type) → Extensions 关联 → 规范化后并入 Filter
 ```
 
-- 26.8.3.1 实测 **252 个 Filter**；每个文档服务对 PDF 只有唯一 EXPORT Filter。
+- 26.8.3.1 实测 **252 个 Filter**（本机 macOS arm64，CI Ubuntu 26.04 为 254 个），26.2.7.2 实测 **253 个 Filter**（CI Ubuntu 26.04）。每个文档服务对 PDF 只有唯一 EXPORT Filter。
 - `internal/uno/filter.go` 的 `NormalizeFormat` / `ResolveFilter` 是纯函数：显式 `FilterName` 优先，否则按规范化后的扩展名/内部 Type 精确匹配，多个候选时 `DEFAULT` 消歧，仍歧义则报 `ErrAmbiguousFilter` 并列出候选。
 - 能力快照不可变、访问器深拷贝；`Extensions` 等字段**只来自 TypeDetection 关联**，不虚构。
 
@@ -108,7 +108,7 @@ TypeDetection.getByName(Type) → Extensions 关联 → 规范化后并入 Filte
 | 垃圾字节/空 `.docx` | LO 文本回退会**成功导入**，不能作为失败素材；确定性失败素材 = 合法 zip 含非文档条目 |
 | `BuildID` / `Platform` | 无稳定远程 UNO 来源（references 裁剪树不含 officecfg/Setup.xcs），`RuntimeInfo.BuildID` 与 `RuntimeInfo.Platform` 恒空，不用本地 `version.ini` / 客户端 OS 冒充（PRD H8） |
 | 「可接受新加载」探针 | 必须通过 `XDesktop.getComponents()` 枚举计数为 0；早期用 `createEnumeration` 直接探测曾误伤 bridge，已修复（决策文档 §6） |
-| 26.2.x | 本机未实测，CI 矩阵 job 已就位；结果未回填前不宣称兼容（[兼容性记录](compatibility.md)） |
+| 26.2.7.2（26.2.x） | 已在 CI Ubuntu 26.04 x86_64 通过 FR-16 六步（253 个 Filter）、加密文档与 M6 双向回调等非破坏性集成验证并升级为硬门禁，上游已于 2026-11-30 EOL（[兼容性记录](compatibility.md)） |
 
 ## 8. 参考
 

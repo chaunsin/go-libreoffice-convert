@@ -721,6 +721,7 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
 | 2026-11-24 | **D21**：`interaction` 保持独立包（Q3 闭环，对照官方 binaryurp 通用分发 / comphelper·uui 职责划分）；加密兜底探测 `ProbeEncrypted` 迁入 `internal/container`、`setPassword` 方法描述归 `uno.SetPassword`（兑现 AC-034 单一真值源）；按所有权合并文件（fileurl→url、load→session、health→pool/option、spike 测试并入 integration 等，行为零变化）。修复合并引入的 17 处 `funcorder`。build/vet/test 全绿、`make lint` 0 issues；protocol.md 更新当前事实，spec/prd/reports 旧路径保留为决策时基线（详见 D21 同步清单）。 |
 | 2026-11-24 | **D22**：文档分类下沉 `internal/container`（`Classify`/`Class` 词汇），与 `ProbeEncrypted` 共用 `walkCFBDirectory`/`openBoundedZip`/`readBoundedEntry` 骨架，消除 4 处边界常量分叉（统一取 probe 的 8 MiB 目录上限，对 classifier 安全）；`engine/sourceclass.go` 瘦身为纯族映射层，删除 `classifySource` 薄包装。测试随实现迁移（`TestClassify` 入 container、`TestServiceFamilyConsistency` 留 engine）。`make check` 全绿、`make lint` 0 issues、覆盖率 87.3%→87.4%（container 91.1%→95.4%）；architecture.md 更新包职责表，历史文档旧路径登记为决策时基线（详见 D22 同步清单）。 |
 | 2026-11-24 至 2026-11-25 | 完成 Runtime、Worker、引擎、UNO/URP、SDK 与 CLI 审查修复。接入 `PROCESS_EXITED` 映射并登记 `XInteractionHandler2`，保留加载失败的远程异常链。详见 §6.26。 |
+| 2026-12-11 | 回填 LibreOffice 26.2.7.2 CI 实测结果（运行 `48538321165`），按方案 A 将 CI 矩阵中的 26.2.7.2 升级为硬门禁，登记 26.2 EOL 后的 27.2.0 替换策略并同步全量兼容文档。详见 §6.27。 |
 
 ---
 
@@ -1354,3 +1355,16 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 | 集成测试 | 调整迭代器用例关闭 Converter 与删除输出目录的顺序。生成加密夹具时对短时握手失败作有限重试。 | `01de2b7` |
 
 2026-11-25 的 CI 运行 `45537749556` 对 `378432d` 通过了双版本 Go 质量检查、六平台纯 Go 构建及 LibreOffice 版本矩阵作业。`XInteractionHandler2` 的注册表断言见 `TestInteractionHandlerTypesRegistered`，加载错误链回归见 `TestObjectCallErrorClassification` 和 `TestClassifyLoadFailure`。
+
+<a id="compat-262-2026-12-11"></a>
+
+### 6.27 LibreOffice 26.2.7.2 实测回填与 A3 EOL 门禁策略（2026-12-11）
+
+2026-12-10 GitHub Actions 运行 `48538321165`（commit `529b847`，Ubuntu 26.04 x86_64，Go 1.27.5）在作业 `149123483090` 中以官方安装包 `LibreOffice 26.2.7.2`（`8d7f06143746b5cba8a2a22e6ebe1708753266c8`）通过全部 `TestM2*`、`TestVersionMatrix` FR-16 六步（253 个 Filter，`MATRIX RESULT version="26.2.7.2" product="LibreOffice" buildID="" filters=253 PASS`）以及加密文档、M6 双向回调和 6 容器探测等非破坏性集成测试。此前 2026-11-25 的运行 `45537749556`（commit `378432d`）也通过了同等用例。
+
+官方 LibreOffice 26.2 分支已于 2026-11-30 到达 EOL，26.8 分支预计 2027-06-13 EOL，下一个 27.2 分支刚完成分支冻结且尚未发布正式版。用户批准采纳方案 A。
+
+- 将 26.2.7.2 实测结果与覆盖边界回填至 `docs/compatibility.md` §1.2 与 §4，同时注明 CI 跳过了破坏性重连/断链测试且未在 26.2.7.2 上运行 1000 次长稳与三通道基准。
+- 将 `.github/workflows/ci.yml` 中的 `LO 26.2.7.2` 作业从 `observational` 升级为 `gate`，移除 `continue-on-error` 与观测提示步骤，在 27.2.0 正式发布前保持双大版本硬门禁。
+- 按 PRD A3 登记替换策略。27.2.0 正式发布并可从官方源获取后，将矩阵切换为 `27.2.x + 26.8.x`（26.8.x 接任兼容下限）并撤下 26.2.7.2 作业。
+- 同步更新 `README.md`、`AGENTS.md`、`docs/release.md`、`docs/deployment.md`、`docs/protocol.md`、`docs/sdk-guide.md`、`docs/design-landing.md`，并在 `docs/reports/m6-interaction-report.md` 顶部补充状态注记指向最新兼容性记录。

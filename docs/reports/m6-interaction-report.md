@@ -4,6 +4,8 @@
 > 机器：macOS arm64（Apple M5），Go 1.27.4
 > LibreOffice：26.8.3.1 stable（861effc5289d539f15c4c18d1ba8579ffd78728b），独立 profile + 端口 2002
 > 本报告回填 SPEC §11.1 的两项硬门禁：W0 协议数值/字段顺序/wire 形态、W8（FR-26.4）CFB 兜底实测数据。
+>
+> **后续状态补记（2026-12-11）** 本文为 2026-11-20 交付快照。2026-12-10 GitHub Actions 运行 `48538321165`（commit `529b847`，Ubuntu 26.04 x86_64）已在 LibreOffice `26.2.7.2` 上通过 `TestIntegrationInteractionPasswordPath`、`TestIntegrationInteractionWrongPassword`、`TestIntegrationEncryptedLegacyDocViaInteraction`、`TestIntegrationCorruptLegacyDocIsIO` 与 `TestIntegrationProbeRealLOContainers`，R4 未实测区间收窄为 26.2 之前的分支，CI 已将 26.2.7.2 升级为硬门禁，详见 [兼容性记录](../compatibility.md)。
 
 ## 1. 结论摘要
 

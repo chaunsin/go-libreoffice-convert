@@ -1,7 +1,7 @@
 # 兼容性与稳定性记录（M4 / AC-019、AC-020、AC-030）
 
-> 生成日期：2026-11-15　|　依据：`docs/spec/spec-003-m4-stability-matrix-bench.md`、PRD A3/A17、FR-16/FR-17。
-> 测试机：macOS arm64，Go 1.27.4，LibreOffice 26.8.3.1；scratch 实例均为 headless + 独立 profile + 独立端口，用户既有进程未触碰。
+> 生成日期：2026-11-15　|　最后更新：2026-12-11　|　依据：`docs/spec/spec-003-m4-stability-matrix-bench.md`、PRD A3/A17、FR-16/FR-17。
+> 测试环境：本机 macOS arm64（Go 1.27.4，LibreOffice 26.8.3.1，独立 headless profile 与端口）与 GitHub Actions Ubuntu 26.04 x86_64（Go 1.27.5，LibreOffice 26.8.3.1 与 26.2.7.2）。
 > 复现入口：`internal/engine/matrix_test.go`、`internal/engine/stability_test.go`、`internal/engine/bench_test.go`。
 
 ## 1. 版本矩阵（AC-019 / FR-16 / A3）
@@ -10,8 +10,8 @@
 
 | 版本 | 状态 | 依据 |
 | --- | --- | --- |
-| **26.8.3.1** | ✅ **实测 PASS** | `TestVersionMatrix` FR-16 六步全部通过，见下表 |
-| **26.2.x** | ⚠️ **未验证（待 CI）** | 本机未获得可运行的官方发行包，未跑任何用例；**不宣称兼容**。M5 已交付 `.github/workflows/ci.yml` 的 `lo-matrix` 观测态 job（26.2.7.2 官方 Linux 包 URL 已验证可达），结果待首次 CI 运行后人工回填本表 |
+| **26.8.3.1** | ✅ **实测 PASS** | 本机 macOS arm64 与 CI Ubuntu 26.04 x86_64 均通过 `TestVersionMatrix` FR-16 六步及非破坏性集成，本机另通过 1000 次长稳与故障套件，见 §1.1 |
+| **26.2.7.2**（26.2.x） | ✅ **CI 实测 PASS（上游已 EOL）** | 2026-12-10 GitHub Actions 运行 `48538321165`（commit `529b847`，Ubuntu 26.04 x86_64）通过 FR-16 六步、加密文档与 M6 双向回调等非破坏性集成，CI 已升级为硬门禁，见 §1.2。上游 26.2 分支已于 2026-11-30 EOL，替换策略见 §1.3 |
 | 24.x / 25.x | 不纳入 | A3 明确排除 |
 
 ### 1.1 26.8.3.1 实测明细
@@ -27,12 +27,30 @@
 
 跨版本质量口径按 FR-16 执行：**不比较 PDF 二进制**，只记录文件有效性（签名）、页数、大小与耗时；渲染类指标依赖同机器同字体集，本机无对照版本故不采用。
 
-### 1.2 26.2.x 未验证的原因（如实登记）
+同一次 2026-12-10 CI 运行 `48538321165`（作业 `149123482688`，Ubuntu 26.04 x86_64，Go 1.27.5）上的 26.8.3.1 对照结果同为 PASS，能力快照 254 个 Filter，docx 17981 B（24.8 ms）、xlsx 19871 B（38.4 ms）、pptx 15582 B（35.3 ms），均为 1 页并含 `%PDF-` 签名。macOS 与 Linux 官方安装包的内置 Filter 数量存在轻微差异（252 对 254）。
 
-- 官方归档 `downloadarchive.documentfoundation.org/libreoffice/old/26.2.7.2/mac/aarch64/LibreOffice_26.2.7.2_MacOS_aarch64.dmg` 返回 HTTP 200（资源存在），但实测 540 s 仅下载约 5 MB，`curl` 超时（exit 28）；按此速率无法在本轮完成约 300 MB 的下载。
-- 国内镜像（TUNA `/libreoffice/libreoffice/old|26.2.7.2|src`、USTC `/tdf/libreoffice/old|26.2.7.2`）对应路径均为 404，未同步历史版本归档。
-- 按 A3「实际矩阵以 CI 可获得的官方发行包为准」，**26.2.x 保持未验证**；M5 的 `.github/workflows/ci.yml` 已配置 26.2.7.2 观测态 job（`continue-on-error`，不自动改写文档），首次 CI 运行后须把 `MATRIX RESULT` 记录（版本/日期/机器/六步结果）人工回填本表，只有明确通过后才可去掉观测标记、升级为硬门禁；在此之前 README/文档不得写「兼容 26.2.x」。
-- CI 的 `workflow_dispatch` 支持 `lo268_url` / `lo262_url` 覆盖官方包地址，便于镜像不可达时复跑；26.8.3.1 与 26.2.7.2 的 Linux x86_64 deb 归档 URL 均已在 2026-11-15 验证可达（302/206）。
+### 1.2 26.2.7.2 CI 实测明细
+
+数据来源为 2026-12-10 GitHub Actions 运行 `48538321165` 的作业 `149123483090`（commit `529b847`，`ubuntu-26.04` 镜像 `ubuntu26/20261207.23`，`go1.27.5 linux/amd64`，安装包 `LibreOffice 26.2.7.2 8d7f06143746b5cba8a2a22e6ebe1708753266c8`）。
+
+| # | FR-16 步骤 | 结果 | 数据 |
+| --- | --- | --- | --- |
+| 1 | URP 连接 | PASS | 能力快照 253 个 Filter（FilterFactory × TypeDetection） |
+| 2 | ComponentContext | PASS | `ProductName=LibreOffice`、`Version=26.2.7.2`、`BuildID=""` |
+| 3 | Desktop | PASS | `loadComponentFromURL(sample.docx)` 返回组件 |
+| 4 | 接口查询 | PASS | `XServiceInfo.getSupportedServiceNames`、`XStorable`、`XCloseable`、`XMultiServiceFactory.getAvailableServiceNames` |
+| 5 | 三类加载与 PDF 导出 | PASS | docx 24633 B / xlsx 26897 B / pptx 17149 B，均含 `%PDF-` 签名、页数 1，耗时 15.9 / 29.6 / 25.1 ms |
+| 6 | 关闭后重复执行 | PASS | 三类各 close 后立即再转换一次成功，无状态残留 |
+
+原始矩阵记录为 `MATRIX RESULT version="26.2.7.2" product="LibreOffice" buildID="" filters=253 PASS`。
+
+同一作业也通过了 `internal/uno` 的全部 `TestM2*` 与 `internal/engine` 的全部非破坏性集成用例，涵盖 FilterData、流式 IO、迭代器取消、ODF/OOXML 密码矩阵、多密码批量/流式、`XInteractionHandler` 密码与错密码回调、6 种真实容器探测、损坏 `.doc` 归类 IO 及加密 legacy `.doc` 交互加载。CI 跳过了 `TestIntegrationReconnectLifecycle` 与 `TestStabilityMidFlightDisconnect`，且未在 26.2.7.2 上运行 1000 次长稳与三通道基准，因此 26.2.7.2 的已验证范围限于上述 Linux x86_64 矩阵与非破坏性集成套件。
+
+### 1.3 26.2 分支 EOL 替换策略与历史背景（A3）
+
+- 2026-11-15 M4 阶段本机 macOS 下载 26.2.7.2 官方 dmg 超时且国内镜像无历史归档，因此 M4/M5 先将 26.2.7.2 设为 CI 观测态。该作业在 2026-11-25（`378432d`，运行 `45537749556`）与 2026-12-10（`529b847`，运行 `48538321165`）均稳定通过。
+- LibreOffice 官方 26.2 分支已于 2026-11-30 到达 EOL，26.8 分支预计 2027-06-13 EOL，下一个 27.2 分支尚未发布正式版。按决策 §6.27，在 27.2.0 正式发布前将 26.2.7.2 升级为 CI 硬门禁，以保留双大版本跨版本回归覆盖。
+- 27.2.0 正式版发布并可从官方源获取后，按 A3 将 CI 矩阵切换为 `27.2.x` 与 `26.8.x`（由 26.8.x 接任兼容下限），届时撤下 26.2.7.2 作业并回填 27.2.x 实测记录。CI 的 `workflow_dispatch` 继续保留 `lo268_url` / `lo262_url` 覆盖参数以应对归档镜像异常。
 
 ## 2. 稳定性记录（AC-020 / FR-17 / A17）
 
@@ -86,11 +104,11 @@
 
 `make check`（lint-config / build / vet / test / **race** / lint）→ **0 issues**；真实 Runtime 集成 race、M3 回归与全部 M4 套件均通过。零第三方依赖、`CGO_ENABLED=0` 约束未改动（AC-012 属 M5）。
 
-**M5 补充（2026-11-15）**：AC-012 已由 `make cross` 本机验证（六平台编译、无 cgo、Linux 产物静态链接），报告见 `docs/reports/ac-012-purego.md`；CI 双版本/交叉编译/版本矩阵 job 已就位，26.2.x 观测态结果仍待首次 CI 运行回填本表。
+**M5 补充（2026-11-15，2026-12-11 更新）** AC-012 已由 `make cross` 本机与 CI 验证（六平台编译、无 cgo、依赖白名单通过），报告见 `docs/reports/ac-012-purego.md`。26.2.7.2 实测结果已回填 §1.2，CI 矩阵中的 26.8.3.1 与 26.2.7.2 现均为硬门禁。
 
-**M6 交互能力补充（2026-11-20，26.8.3.1 实测）**：URP 双向回调（导出 `XInteractionHandler` → LO 反向 `handle` → 程序化应答）在 26.8.3.1 上稳定可用；加密 ODT / 加密 legacy `.doc` 经策略注入成功转换，错密码由 `PASSWORD_REENTER` 精确区分为 `WRONG_PASSWORD`，截断的 legacy `.doc` 归类为 `IO`（不再误判加密）。CFB 兜底探测的正式基准、真实 LO 容器矩阵与降级条件见 `docs/reports/m6-interaction-report.md`。**旧 Runtime 不支持导出对象协商的版本区间未实测**（本次仅有一个版本），区间未定前不宣称兼容；26.2.x 仍为观测态，待首次 CI 结果回填。
+**M6 交互能力补充（2026-11-20，2026-12-11 更新）** URP 双向回调（导出 `XInteractionHandler` → LO 反向 `handle` → 程序化应答）在 26.8.3.1（本机与 CI）及 26.2.7.2（CI 运行 `48538321165`）上均已实测通过。加密 ODT 与加密 legacy `.doc` 经策略注入成功转换，错密码由 `PASSWORD_REENTER` 精确区分为 `WRONG_PASSWORD`，截断的 legacy `.doc` 归类为 `IO`。CFB 兜底探测的正式基准、真实 LO 容器矩阵与降级条件见 `docs/reports/m6-interaction-report.md`。R4 的旧 Runtime 不支持导出对象协商的版本区间现收窄为 26.2 之前的未纳入分支（25.x 及更早版本仍未实测）。
 
-**加密文档能力补充（2026-11-15，26.8.3.1 实测）**：ODF（writer8 + Password）与 OOXML 加密包（MS Word 2007 XML + Password）在「无密码 / 错密码 / 正确密码」六种组合中，只有正确密码加载成功；ODF 失败为 `ErrLoadAborted` 空引用，OOXML 失败为 `IllegalArgumentException: type detection aborted`，两者均由容器嗅探统一归类为 `ENCRYPTED_DOCUMENT`。两个文档使用不同密码同时转换（ConvertBatch / ConvertStream）全部成功。详见 `docs/decisions-and-open-questions.md` §6.10。26.2.x 的密码加载行为同样未验证，待 CI 矩阵。
+**加密文档能力补充（2026-11-15，2026-12-11 更新）** ODF（writer8 + Password）与 OOXML 加密包（MS Word 2007 XML + Password）在「无密码 / 错密码 / 正确密码」六种组合中均只有正确密码加载成功，多文件不同密码的 `ConvertBatch` 与 `ConvertStream` 全部通过。上述用例已在 26.8.3.1（本机与 CI）及 26.2.7.2（CI 运行 `48538321165`）验证通过，详见 `docs/decisions-and-open-questions.md` §6.10。
 
 ## 5. 复现命令
 

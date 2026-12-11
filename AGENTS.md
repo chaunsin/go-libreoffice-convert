@@ -42,7 +42,7 @@ Use Go 1.26+ while preserving Go 1.26 compatibility, and golangci-lint v2. Valid
 - `make clean` — clean build and coverage artifacts.
 - `make build-cli` — local CLI binary with version / build time / commit hash injected via ldflags (`VERSION=vX.Y.Z` overrides the version).
 
-CI (`.github/workflows/ci.yml`) runs the same gate on Go 1.26 and stable, the cross-compile job and a LibreOffice version matrix (26.8.x gate + 26.2.x observational). `release.yml` builds versioned CLI binaries on `v*` tags.
+CI (`.github/workflows/ci.yml`) runs the same gate on Go 1.26 and stable, the cross-compile job and a LibreOffice version matrix (26.8.x and 26.2.x gates, with 26.2.x kept until LibreOffice 27.2.0 replaces it per A3). `release.yml` builds versioned CLI binaries on `v*` tags.
 
 ### Agent Efficiency & Lint Auto-Fix Workflow
 
