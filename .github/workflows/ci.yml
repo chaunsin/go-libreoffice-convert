@@ -46,7 +46,7 @@ jobs:
           curl -sSfL https://golangci-lint.run/install.sh \
             | sh -s -- -b "$(go env GOPATH)/bin" v2.15.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      - name: make check (lint-config/build/vet/test/race/lint)
+      - name: make check (lint-config/build/vet/test/race/cover-check/lint)
         run: make check
 
   # Pure-Go gate: CGO_ENABLED=0 on every platform; Windows is compile-only.

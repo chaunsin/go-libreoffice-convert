@@ -13,7 +13,7 @@
 
 | # | 检查 | 命令 / 位置 |
 | --- | --- | --- |
-| 1 | 完整质量门 | `make check`（lint-config/build/vet/test/**race**/lint → 0 issues） |
+| 1 | 完整质量门 | `make check`（lint-config/build/vet/test/**race**/cover-check≥85%/lint → 0 issues） |
 | 2 | AC-012 纯 Go 约束 | `make cross`（六平台编译 + 静态检查），报告 `docs/reports/ac-012-purego.md` |
 | 3 | 真实 Runtime 回归 | `LO_TEST_ENDPOINT=... go test ./internal/uno ./internal/engine -run 'TestM2\|TestVersionMatrix\|TestIntegration' -count=1` |
 | 4 | 稳定性与基准（版本级发布时） | `TestStabilityConversions`（1000 次）、`TestBenchChannels`，结果更新 `docs/compatibility.md` |

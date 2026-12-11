@@ -6,6 +6,7 @@ GOLANGCI_LINT ?= golangci-lint
 LINT_CONFIG := .golangci.yaml
 VERSION ?= dev
 BUILD_DIR ?= dist/bin
+MIN_COVERAGE ?= 85.0
 # examples/ is a runnable demo program that needs a live LibreOffice instance,
 # so it is excluded from the coverage metric.
 COVER_PKGS := $(filter-out %/examples,$(shell $(GO) list ./...))
@@ -35,6 +36,23 @@ race: ## 竞态检测（需要启用 cgo 的工具链）
 cover: ## 生成覆盖率报告 coverage.out（不含 examples 演示程序）
 	$(GO) test -coverprofile=coverage.out $(COVER_PKGS)
 	$(GO) tool cover -func=coverage.out | tail -1
+
+.PHONY: cover-check
+cover-check: ## 校验语句覆盖率不低于阈值（不含 examples 演示程序）
+	@set -eu; \
+	tmp="$${TMPDIR:-/tmp}"; \
+	profile=$$(mktemp "$${tmp%/}/go-libreoffice-convert-cover.XXXXXX"); \
+	trap 'rm -f "$$profile"' EXIT; \
+	$(GO) test -coverprofile="$$profile" $(COVER_PKGS); \
+	summary=$$($(GO) tool cover -func="$$profile" | tail -n 1); \
+	printf '%s\n' "$$summary"; \
+	pct=$$(printf '%s\n' "$$summary" | awk '{gsub(/%/, "", $$NF); print $$NF}'); \
+	if awk -v pct="$$pct" -v min="$(MIN_COVERAGE)" 'BEGIN { exit !(pct ~ /^[0-9]+(\.[0-9]+)?$$/ && min ~ /^[0-9]+(\.[0-9]+)?$$/ && pct + 0 >= min + 0) }'; then \
+		printf 'PASS: coverage %s%% >= %s%%\n' "$$pct" "$(MIN_COVERAGE)"; \
+	else \
+		printf 'FAIL: coverage %s%% is below minimum %s%%\n' "$$pct" "$(MIN_COVERAGE)" >&2; \
+		exit 1; \
+	fi
 
 .PHONY: lint-config
 lint-config: ## 校验 golangci-lint 配置
@@ -68,7 +86,7 @@ cross: ## 纯 Go 全量：六平台 CGO_ENABLED=0 交叉编译 + 静态校验
 	sh scripts/check-purego.sh
 
 .PHONY: check
-check: lint-config build vet test race lint ## 提交前完整检查
+check: lint-config build vet test race cover-check lint ## 提交前完整检查
 
 .PHONY: clean
 clean: ## 清理构建与覆盖率产物

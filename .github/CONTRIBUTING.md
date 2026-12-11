@@ -46,10 +46,10 @@ make lint
 # 3. Pure-Go / Zero-CGO verification (100% pure Go)
 make purego
 
-# 4. Full pre-commit test & verification suite (build, vet, unit tests, race detector, lint)
+# 4. Full pre-commit test & verification suite (lint-config, build, vet, unit tests, race detector, >= 85% coverage gate, lint)
 make check
 
-# 5. Statement test coverage excluding examples/ (must be >= 85%)
+# 5. Generate local coverage.out report excluding examples/ (threshold enforced by make cover-check / make check)
 make cover
 ```
 
