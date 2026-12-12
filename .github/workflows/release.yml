@@ -135,7 +135,7 @@ jobs:
         run: |
           gh release create "$TAG" dist/release/* \
             --title "$TAG" --generate-notes --verify-tag
-      - name: Dispatch dry-run notice
+      - name: Upload dry-run archives
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
         with:

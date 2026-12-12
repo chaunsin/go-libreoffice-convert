@@ -421,6 +421,7 @@ jobs:
           sudo unshare --mount --propagation private sh -ec '
             mount --bind "$1" "$2"
             test ! -e "$2/input.docx"
+            cd "$3"
             exec runuser -u nobody -- env HOME="$3" "$4" \
               --headless --norestore --nodefault --nofirststartwizard \
               "-env:UserInstallation=file://$3/profile" \
