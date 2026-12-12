@@ -167,6 +167,8 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 - 至少校验：目标文件存在、非空、具备目标格式签名。PDF 校验 `%PDF-` 起始（可选 `%%EOF` 结束）；其他格式通过**按 `Format`/`Filter` 注册的可扩展校验器**或内置静态签名表校验。**签名数据不来自能力表**——官方 Filter 属性集不含签名字段（H8）；未注册格式降级为「存在 + 非空」并在结果中标注，不解析文档内容（A10）。
 - 临时输出文件必须与**目标同目录、同文件系统**并使用随机后缀，成功后原子替换目标；失败时清理。独立临时目录仅用于其他中间产物且权限 `0700`（FR-12），不得因跨文件系统导致 `os.Rename` 失败。
 - **Windows 降级**：标准库 `os.Rename` 无法原子覆盖已存在目标，v1.0 在 Windows 降级为「先删后移」或明确不支持覆盖并文档化；A4 已定 Windows 仅做编译校验，不做运行时功能验证。
+
+> **v1.0 发布状态注记（2026-12-11）**：上文保留 PRD-001 的原始 A4 基线。发布就绪 PRD-003 将 Windows 验证提升为阻断式真机冒烟，`windows-smoke` CI 已完成真实转换、覆盖已有目标、staging 清理和关闭生命周期验证。Windows 进程树不回收、`GracefulSignal = Kill` 与目录项 `fsync` 缺失仍是已知限制。
 - 输出大小超过 `WithLimits` 上限时判为失败并清理。
 - `Result.Size` 为最终落盘文件字节数；`Duration` 为端到端耗时（并记录加载/导出阶段耗时供基准使用）。
 
@@ -548,14 +550,14 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 | FR-13（任务级重试） | **保持 v1.1 延期**：引擎 `RetryPolicy` fail-fast——非零值在 `New` 报 "task retry not implemented in v1.0"，不静默忽略；根 Config 不暴露重试字段。AC-026「未启用任务级重试」由该行为满足 |
 | design §19 RSS/`MaxMemoryBytes` | **延期未实现**（D16）：回收仅次数/生命周期两阈值（`PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime`） |
 
-### C.2 实现状态补记（2026-11-18，任务终态枚举与第 21 个错误码）
+### C.2 实现状态补记（2026-11-18，任务终态枚举与错误码扩展）
 
 > PRD 正文保留为决策时基线；本补记只登记实现状态，不改写既有 FR/AC 编号与原始验收文本。决策依据见 `docs/decisions-and-open-questions.md` D19。
 
 | 项 | 状态 |
 | --- | --- |
 | FR-03 状态说明（`queued → running → succeeded \| failed \| timed_out`） | **终态枚举已落地**：根包 `loconvert.TaskStatus`（`Result.Status`）——`TaskUnknown`（零值）/`TaskSucceeded`/`TaskFailed`/`TaskCanceled`，`Err == nil` 必为 `TaskSucceeded`。只暴露终态：Queued/Running 在同步 Convert/Batch/Stream 语义下不可观测，不实现，无回调/任务查询 API。原 `timed_out` 由 `CONVERSION_TIMEOUT` 错误码表达；`storeToURL` 派发点之后未确认的超时/连接/协议/清理失败终态为 Unknown（优先于 Canceled/Failed），Worker 仍一律摘除（FR-08 不变） |
-| FR-07 / A13（错误分类） | **公共码 20 → 21**：新增 `INTERNAL_ERROR`（`ErrInternal`）接管「非引擎错误 / 未识别引擎码」兜底，既有 20 个码字符串值不变；`EXECUTION_UNKNOWN` 收窄为引擎无法分类的执行结果（`CodeIO` 落在 load/export/finalize 之外的 op，如 stage/acquire）。「远端效果不确定」由 `Result.Status == TaskUnknown` 表达，调用方不应盲目重试，应先检查目标路径 |
+| FR-07 / A13（错误分类） | **公共码 20 → 21 → 22**：先新增 `INTERNAL_ERROR`（`ErrInternal`）接管「非引擎错误 / 未识别引擎码」兜底，后由 M6 新增 `WRONG_PASSWORD`（`ErrWrongPassword`）区分交互通道确认的密码错误；既有 21 个码字符串值不变。`EXECUTION_UNKNOWN` 收窄为引擎无法分类的执行结果（`CodeIO` 落在 load/export/finalize 之外的 op，如 stage/acquire）。「远端效果不确定」由 `Result.Status == TaskUnknown` 表达，调用方不应盲目重试，应先检查目标路径 |
 | FR-15 / AC-030（可观测性） | `Metrics.TasksUnknown` 新增，为 `TasksFailed` 的**子集**（既有计数语义不变）；任务结果日志新增 `task_status` 字段（`unknown`/`succeeded`/`failed`/`canceled`） |
 | FR-13（任务级重试） | **保持 v1.1 延期**（与 C.1 一致）：终态枚举不引入重试 API；Unknown 任务明确不建议盲目重试 |
 

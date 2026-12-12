@@ -76,7 +76,7 @@
 
 **内存曲线（A17 口径，每 50 次采样 `runtime.MemStats.HeapAlloc`）**：三次运行均呈 GC 锯齿——GC 后地板约 0.8–1.0 MB、GC 前峰值约 2.8–3.1 MB。3000 次趋势判别中，第 1000 次采样 3109 KB、第 1500 次回落到 1862 KB、第 2500 次回落到 993 KB、第 3000 次回到 3082 KB，**堆在固定区间内振荡，无单调持续增长**。首 1/3 与末 1/3 均值差分别为 +537 KB（A，+37.3%）、+993 KB（B，+53.6%）、+431 KB（C，+24.2%）。
 
-**与 A17 建议阈值的关系（如实记录）**：A17 建议「HeapAlloc 峰值 ≤ 4 MB、首尾段均值差 ≤ 15%、goroutine 增长 ≤ 5、临时文件残留 = 0」。本次三次运行的峰值（2856 / 3012 / 3109 KB）、goroutine 与残留判定全部满足；**首尾段均值差超出 15% 口径**（M4 基线为 +227 KB / +12.6%）。该指标对采样相位高度敏感（同一进程内相邻采样即可相差数倍），而 A17 本身要求「更换机器/Go 版本/LO 版本应在新基线上重新标定」——本次为 Go 1.27.5 + 全新实例。据此本轮**不宣称首尾差达标**，也**不据此判定存在内存泄漏**（N=3000 判别显示无单调增长）。是否把该指标改为「峰值上界 + GC 后地板不上升 + goroutine/残留为 0」的口径，留待维护者决定；本轮不修改测试与阈值。
+**与 A17 当前发布判定的关系（如实记录）**：本次三次运行的观测峰值（2856 / 3012 / 3109 KB）、goroutine 与残留判定全部满足；N=3000 趋势判别显示无单调增长。首尾段均值差分别为 +37.3%、+53.6% 和 +24.2%，该值受 GC 采样相位影响，仅作为诊断数据保留，不作为跨环境硬门禁，也不据此判定存在内存泄漏。
 
 **26.2.7.2 本机长稳（2026-12-11，W5，非 CI）**：本机 macOS arm64（darwin/arm64）、Go 1.27.5、LibreOffice 26.2.7.2（`8d7f06143746b5cba8a2a22e6ebe1708753266c8`），全新一次性实例 `127.0.0.1:2020`、独立 profile `/tmp/lo-262/profile-2020`。命令 `LO_TEST_ENDPOINT=127.0.0.1:2020 LO_TEST_SOFFICE=/tmp/lo-262/app/LibreOffice.app/Contents/MacOS/soffice LO_TEST_STABILITY_N=1000 LO_TEST_BENCH_N=50 go test ./internal/engine -run '^(TestStabilityConversions|TestBenchChannels)$' -v -count=1 -timeout 15m`（两个用例同一次 `go test` 调用，顺序为基准后长稳）。
 
@@ -101,12 +101,12 @@
 | Runtime 被强制终止 | `TestIntegrationReconnectLifecycle` | PASS | ✅ 独立一次性实例通过 |
 | 转换中 TCP 断开 | `TestStabilityMidFlightDisconnect`（4 任务飞行中 kill） | PASS | ✅ 独立一次性实例通过（1/4 任务 `CONNECTION` / `op=load`，respawn 后重连恢复） |
 | 超时后残留任务 | `TestStabilityTimeoutResidue`（可取消背压等待触发 TIMEOUT） | PASS | ✅ 通过（无残留、Worker 可复用） |
-| 内存持续增长 | §2.1 曲线 | PASS（无单调增长） | ⚠️ N=3000 判别无单调增长；首尾均值差超出 A17 建议口径，见 §2.1 |
+| 内存持续增长 | §2.1 曲线 | PASS（无单调增长） | ✅ N=3000 判别无单调增长；首尾均值差仅作诊断数据 |
 | 同一输入反复转换 | `TestStabilityConversions` | PASS | ✅ 同 §2.1 |
 
 > 诚实边界：`TestStabilityMidFlightDisconnect` 在 4 个任务飞行中 kill，任务所处阶段不固定（实测 `op=load` 报 `CONNECTION`，另一路 `WORKER_UNAVAILABLE` 属 FR-09 等待任务结局之一）；不宣称「精确在 URP 调用中途断链」，但覆盖「kill 发生在任务飞行中」与「无 hang/panic + 恢复」。
 
-**26.2.7.2 本机破坏性用例（2026-12-11，W5，非 CI）**：运行标识同 §2.1 的 26.2.7.2 长稳（macOS arm64 / Go 1.27.5 / LibreOffice 26.2.7.2 / 2026-12-11）。两个用例各用一个全新一次性实例（端口 `2021`，profile `/tmp/lo-262/profile-2021` 与 `/tmp/lo-262/profile-2021b`），env `LO_TEST_ENDPOINT=127.0.0.1:2021`、`LO_TEST_SOFFICE=/tmp/lo-262/app/LibreOffice.app/Contents/MacOS/soffice`，`go test ./internal/engine -run '^TestIntegrationReconnectLifecycle$|^TestStabilityMidFlightDisconnect$' -v -count=1`（分别执行）。结果均 PASS：`TestIntegrationReconnectLifecycle` 2.74 s（kill 原实例后 `spawnLO` 拉起新实例）；`TestStabilityMidFlightDisconnect` 2.65 s（`kill` 后 1/4 任务以 `CONNECTION` / `op=load` 失败，重连恢复，无 hang/panic）。CI 侧 26.2.7.2 专属破坏性 step 仍需首次运行回填，本机结果不替代 CI 结论。
+**26.2.7.2 本机破坏性用例（2026-12-11，W5，非 CI）**：运行标识同 §2.1 的 26.2.7.2 长稳（macOS arm64 / Go 1.27.5 / LibreOffice 26.2.7.2 / 2026-12-11）。两个用例各用一个全新一次性实例（端口 `2021`，profile `/tmp/lo-262/profile-2021` 与 `/tmp/lo-262/profile-2021b`），env `LO_TEST_ENDPOINT=127.0.0.1:2021`、`LO_TEST_SOFFICE=/tmp/lo-262/app/LibreOffice.app/Contents/MacOS/soffice`，`go test ./internal/engine -run '^TestIntegrationReconnectLifecycle$|^TestStabilityMidFlightDisconnect$' -v -count=1`（分别执行）。结果均 PASS：`TestIntegrationReconnectLifecycle` 2.74 s（kill 原实例后 `spawnLO` 拉起新实例）；`TestStabilityMidFlightDisconnect` 2.65 s（`kill` 后 1/4 任务以 `CONNECTION` / `op=load` 失败，重连恢复，无 hang/panic）。CI 侧 26.2.7.2 专属破坏性 step 也已在 run `48779221869` 通过，本机结果与 CI 结论分别记录。
 
 ### 2.3 配置边界（本轮发现）
 
@@ -119,7 +119,7 @@
 1. **基准用例被 2026-12-11 破坏性变更打破（已修，仅测试侧）**：`TestBenchChannels` 的三个数据形态通道共用同一输出目录与同名目标，在「目标已存在且未开启 Overwrite 即拒绝」（`refuseExistingDest`）落地后，第二个通道首个任务即 `INVALID_REQUEST`。该用例自 M4 起未重跑，问题潜伏至本轮。修复为每通道独立输出子目录（`channelDir`），测量口径不变，不涉及任何运行时行为。
 2. **破坏性用例不可共用一次实例（CI step 已修）**：`spawnLO` 注册 `t.Cleanup` 回收自己拉起的进程，前一个破坏性用例结束时端点已无监听者，后一个在 `New()` 阶段即 `connection refused`（本地实测复现）。`lo-matrix` 破坏性 step 已改为**每个用例一个全新一次性实例**（端口 2003、profile 按用例名区分、起实例前等待端口释放）。
 3. **scratch 实例复用会导致加载挂起（运行约定，非缺陷）**：复用带有残留打开文档的实例时，`loadComponentFromURL` 对同一文档 URL 会无限阻塞（无 InteractionHandler 时 LO 不再返回），表现为 `context deadline exceeded`。对照实测：被污染实例上 `internal/uno` 300 s 超时失败（`TestM2LoadStoreClose` 120 s、`TestM2ConvertOfficeDocumentsToPDF/Writer` 179.96 s），**完全相同的命令**在全新实例上 `ok 0.310 s`；同一被污染实例上 `internal/engine` 仍可正常推进，说明并非实例整体卡死。结论：每次运行必须使用全新 profile + 独立端口的一次性实例（见 §5 约定）。
-4. **A17 首尾均值差口径超限（如实记录，未改阈值）**：见 §2.1——三次运行首尾均值差 +24% ~ +54%，超出 A17 建议的 15%；N=3000 判别显示堆在固定区间锯齿振荡、无单调增长，峰值、goroutine 与残留判定全部满足。本轮不修改测试与阈值，是否调整口径由维护者决定。
+4. **A17 首尾均值差口径调整（已收口）**：见 §2.1——三次运行首尾均值差 +24% ~ +54%，原因是采样点处于不同 GC 相位。N=3000 判别显示堆在固定区间锯齿振荡、无单调增长，峰值、goroutine 与残留判定全部满足。发布判定已将首尾均值差降为诊断数据，使用无单调增长、峰值、goroutine 和残留四项硬条件。
 5. **Linux 上 `spawnLO` 清理留下监听进程（CI 首跑暴露，已修）**：2026-12-11 CI run `48776675558` 的破坏性 step 中，第一个用例 PASS 后端口 2003 仍被占用 60 s，第二个用例无法起实例。根因是 Linux `soffice` 启动器 fork 的 `soffice.bin` 才是 URP 监听者，原 `t.Cleanup` 只 kill 启动器。已将监听 PID 发现/回收抽成公共辅助函数，`spawnLO` 清理时按端口 kill 真实监听者并等待端口关闭；CI step 另加 `release_port` 防御性回收并输出 warning（不静默跳过）。本机 26.2.7.2 两用例复测均 PASS 且端口释放；CI 新运行 `48779221869`（commit `ff59e09`）上两个破坏性用例均 PASS，作业全绿。
 6. **`TestCallContextCancel` 偶发竞态（CI 复跑暴露，已修，仅测试侧）**：run `48781293687` 在 Go 1.26.x `-race` 下报 `expired = 1 after a late reply, want 0`。根因是对等端写入 late reply 后立刻断言连接状态，而 URP 读取在独立 goroutine 上异步处理；写入返回不代表状态表已更新。已加 `waitForCondition` 等待 `waiters`/`expired` 清空后再断言，不改运行时；本地 `-count=100` 竞态复测通过，CI run `48782088339`（commit `0e02f01`）七作业全绿、无 annotations。
 

@@ -233,7 +233,7 @@ CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--pas
 
 ## 7. 安全限制（FR-12 / AC-018）
 
-- 引擎默认私有临时目录 `0700`、临时文件 `0600` 随机后缀；导出临时文件与目标同目录同 FS 以便原子替换。落盘前 `fsync` 临时文件、`rename` 后 `fsync` 父目录，降低崩溃时出现半写入目标的风险；Windows 无法以文件方式打开目录，部分 Unix 文件系统（NFS/FUSE/overlay/tmpfs）拒绝目录 `fsync`（`EINVAL`/`EOPNOTSUPP`），这些情况降级为仅文件层 `fsync`，不把已成功发布的输出报为失败（A4 仅编译校验）。staging 基目录强制 `0700`（Standalone 的 RuntimeDir/ProfileDir 同样）。
+- 引擎默认私有临时目录 `0700`、临时文件 `0600` 随机后缀；导出临时文件与目标同目录同 FS 以便原子替换。落盘前 `fsync` 临时文件、`rename` 后 `fsync` 父目录，降低崩溃时出现半写入目标的风险；Windows 无法以文件方式打开目录，部分 Unix 文件系统（NFS/FUSE/overlay/tmpfs）拒绝目录 `fsync`（`EINVAL`/`EOPNOTSUPP`），这些情况降级为仅文件层 `fsync`，不把已成功发布的输出报为失败。staging 基目录强制 `0700`（Standalone 的 RuntimeDir/ProfileDir 同样）。
 - 目录白名单、输入/输出大小上限、staging 配额经根包 `WithLimits` / `StreamConfig` 配置（§2），由 `internal/engine` 执行；流式与 spill 路径同样受约束，不是绕过限制的旁路。白名单比较基于**规范化并解析符号链接后的绝对路径**，且文件系统操作使用操作前再解析的规范路径（防校验与操作之间的符号链接替换，TOCTOU）。
 - `MaxOutputSize` 默认 **512MiB**（`WithLimits(..., 0, ...)` 显式关闭）：**导出看门狗**在 LO 写入过程中监控输出增长，超限提前中止导出，并把导出临时文件计入 staging 配额；校验阶段再次核对最终大小。
 - 容器嗅探有硬上限：zip 条目 ≤ 10000、中央目录 ≤ 16MiB，防止恶意容器撑爆解析内存。
@@ -263,8 +263,8 @@ LO_TEST_ENDPOINT=127.0.0.1:2002 LO_TEST_ENDPOINTS=127.0.0.1:2008,127.0.0.1:2009 
 - `VersionInfo.BuildID` 与 `RuntimeInfo.Platform`/`Capabilities.Platform` **恒空**：无稳定远程 UNO 来源（references 裁剪树不含 officecfg/Setup.xcs，Setup 模式无稳定的远端 platform/OS 属性），不用客户端本地安装事实冒充远端真相（镜像 BuildID 的 M2 决策，PRD H8）。
 - 任务级重试 v1.0 不实现（FR-13 延期 v1.1）：引擎 `RetryPolicy` 仅接受零值，非零值在 `New` 即报 "task retry not implemented in v1.0"（fail-fast，不静默忽略）；根包 `Config` 不暴露重试字段。
 - Worker 回收仅实现次数/生命周期两阈值（`PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime`）；design.md §19 的 RSS/`MaxMemoryBytes` 阈值延期，未实现。
-- Windows 仅 `CGO_ENABLED=0` 编译校验，不做运行时功能验证（A4）；原子替换在 Windows 的降级见 FR-06。
-- 26.2.7.2 已在 CI Ubuntu 26.04 x86_64 通过 FR-16 矩阵、加密文档与 M6 双向回调等非破坏性集成测试，未运行 1000 次长稳与破坏性断链重连。该分支已于 2026-11-30 上游 EOL，待 27.2.0 正式发布后按 A3 替换，详见 [兼容性记录](compatibility.md)。
+- Windows 已通过 `windows-smoke` 阻断作业完成真实 LibreOffice 转换、Standalone 生命周期、已有目标覆盖和 staging 清理验证。已知限制是关闭时使用 `Kill`、不回收进程树，以及 Windows 不提供目录项 `fsync`。原子替换降级见 FR-06。
+- 26.2.7.2 已在 CI Ubuntu 26.04 x86_64 通过 FR-16 矩阵、加密文档、M6 双向回调、稳定性/基准小值冒烟与破坏性断链重连用例，并在本机 macOS arm64 补跑 1000 次长稳、三通道基准与两个破坏性用例。该分支已于 2026-11-30 上游 EOL，待 27.2.0 正式发布后按 A3 替换，详见 [兼容性记录](compatibility.md)。
 
 ## 10. 兼容性 / 发布
 

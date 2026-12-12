@@ -37,9 +37,9 @@ go-libre 是一个基于 Go 语言实现的 LibreOffice 文档转换 SDK。
 | 设计项 | 最终决定 |
 | --- | --- |
 | 开发语言 | Go |
-| 最低 Go 版本 | 1.21 |
+| 最低 Go 版本 | 1.26 |
 | CGO | 禁止 |
-| LibreOffice 安装管理 | 只探测已有安装 |
+| LibreOffice 安装管理 | 只探测、启动和管理已有安装，不负责下载安装包 |
 | 默认运行模式 | Standalone |
 | Standalone 默认实例 | 1 |
 | Standalone 多实例 | 支持配置 |
@@ -57,7 +57,7 @@ go-libre 是一个基于 Go 语言实现的 LibreOffice 文档转换 SDK。
 | Profile | 每个本地 Worker 独立 |
 | 文档转换 | UNO API |
 | Filter | 运行时发现 |
-| 自动安装 LibreOffice | 不支持 |
+| 自动下载安装 LibreOffice | 不支持；Standalone 只发现并管理本机已有安装 |
 
 ## 1.4 非目标
 
@@ -1485,7 +1485,7 @@ const (
 )
 ```
 
-> **实现现状（2026-11-18，D19）**：公共码共 **21 个**，既有 20 个码的字符串值一律不变；新增 `INTERNAL_ERROR` 接管「非引擎错误 / 未识别引擎码」的兜底。`EXECUTION_UNKNOWN` 语义**收窄**为引擎无法分类的执行结果，即引擎 `CodeIO` 落在 load/export/finalize 之外的 op（如 stage/acquire）；`CodeIO` 在 OpLoad → `DOCUMENT_LOAD_FAILED`、OpExport/OpFinalize → `DOCUMENT_EXPORT_FAILED` 的映射保留。「远端效果不确定」由 `Result.Status == TaskUnknown`（§11.3）表达，不由 `EXECUTION_UNKNOWN` 表达。
+> **实现现状（2026-12-11）**：公共码共 **22 个**，既有 21 个码的字符串值一律不变；新增 `INTERNAL_ERROR` 接管「非引擎错误 / 未识别引擎码」的兜底，新增 `WRONG_PASSWORD` 区分交互通道确认的密码错误。`EXECUTION_UNKNOWN` 语义**收窄**为引擎无法分类的执行结果，即引擎 `CodeIO` 落在 load/export/finalize 之外的 op（如 stage/acquire）；`CodeIO` 在 OpLoad → `DOCUMENT_LOAD_FAILED`、OpExport/OpFinalize → `DOCUMENT_EXPORT_FAILED` 的映射保留。「远端效果不确定」由 `Result.Status == TaskUnknown`（§11.3）表达，不由 `EXECUTION_UNKNOWN` 表达。
 
 统一错误结构：
 

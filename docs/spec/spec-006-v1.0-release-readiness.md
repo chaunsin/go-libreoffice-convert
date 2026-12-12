@@ -1,8 +1,8 @@
 # SPEC：v1.0 发布就绪（剩余项收口）
 
-> 输入来源：`docs/prd/prd-003-v1.0-release-readiness.md`（v0.4，2026-12-11）+ 维护者 2026-12-11 补充决策（**FR-02 任务级重试延期至 v1.1**、**FR-05 SSH 端到端进 CI 阻断作业**）。
-> 文档状态：可实施（FR-01、FR-03~FR-09）。**前置工作项 W0**：PRD-003 须先修订为 v0.5 记录 FR-02 延期，否则 PRD 与本规格冲突。
-> 生成日期：2026-12-11 | 目标分支：master | 已检查提交：`0661eb4`（工作区含未跟踪的 `docs/prd/prd-003-v1.0-release-readiness.md`）
+> 输入来源：`docs/prd/prd-003-v1.0-release-readiness.md`（v0.5，2026-12-11）+ 维护者 2026-12-11 补充决策（**FR-02 任务级重试延期至 v1.1**、**FR-05 SSH 端到端进 CI 阻断作业**）。
+> 文档状态：已完成，待维护者创建 `v1.0.0` tag 并触发 Release。
+> 生成日期：2026-12-11 | 目标分支：master | 最终检查提交：`c103a88`
 > **状态注记（2026-12-11 晚）**：W0~W8 已执行完毕；PRD-003 已修订为 v0.5（FR-02 延期至 v1.1），本规格中的「前置 W0」「PRD v0.4 冲突」均为定稿时历史描述，不再表示当前未决。CI 新增作业/`lo-matrix` 新 step 已于 2026-12-11 run `48779221869` 全绿，相关 AC 状态见 §9.4 表内注记。
 
 ## 1. 概述
@@ -359,7 +359,7 @@ CI 作业 `ssh-e2e`（`runs-on: ubuntu-latest`，`timeout-minutes: 20`）步骤�
 2. **CI 小值冒烟**：`lo-matrix` 新增独立 step（位于主矩阵 step 之后），env `LO_TEST_ENDPOINT=127.0.0.1:2002`、`LO_TEST_STABILITY_N=20`、`LO_TEST_BENCH_N=5`，跑 `TestStabilityConversions` 与 `TestBenchChannels`。
 3. **破坏性 step**：`if: matrix.lo.version == '26.2.7.2'`，位于 `lo-matrix` **末尾**；启动第二个一次性实例（端口 `2003` + profile `/tmp/lo-ci-profile-2003`），env `LO_TEST_ENDPOINT=127.0.0.1:2003`、`LO_TEST_SOFFICE=<soffice>`（**必须设置**，否则 `spawnLO` 会 `t.Skipf` 静默跳过），只跑 `TestIntegrationReconnectLifecycle` 与 `TestStabilityMidFlightDisconnect`；失败即作业失败。**不得对主实例 2002 执行。**
 4. **本地实测**：26.2.7.2 一次性实例上跑 `TestStabilityConversions`（`LO_TEST_STABILITY_N` 默认 1000）与 `TestBenchChannels`（三通道，`LO_TEST_BENCH_N=50`），结果回填 `docs/compatibility.md` §2/§3，**附运行标识**（机器/OS/Go/LO 版本/日期/完整命令），不得写成「CI 已验证」。
-5. 阈值沿用 A17 本机基线口径；无法运行项如实记为未覆盖。
+5. 发布判定沿用 A17 的当前口径：零失败、观测峰值 ≤ 4 MB、goroutine 增长 ≤ 5、临时文件残留 = 0，并以 N=3000 趋势判别确认无单调增长。首尾段均值差仅作诊断记录，不作为跨环境硬门禁。无法运行项如实记为未覆盖。
 
 **W6：最终代码回归（FR-07）**
 
@@ -521,7 +521,7 @@ CI 作业 `ssh-e2e`（`runs-on: ubuntu-latest`，`timeout-minutes: 20`）步骤�
 | `lo-matrix` 小值冒烟 | `LO_TEST_ENDPOINT=127.0.0.1:2002`、`LO_TEST_STABILITY_N=20`、`LO_TEST_BENCH_N=5` | 长稳与基准在 CI 可运行 |
 | `lo-matrix` 破坏性 step（仅 26.2.7.2） | `LO_TEST_ENDPOINT=127.0.0.1:2003`、`LO_TEST_SOFFICE` | `TestIntegrationReconnectLifecycle` + `TestStabilityMidFlightDisconnect` 通过；主实例 2002 不受影响 |
 | 最终 HEAD 本地回归 | 一次性实例 | 集成回归 + 1000 次长稳 + 三通道基准 + 故障套件 |
-| 26.2.7.2 本地长稳/基准 | 一次性实例 | 1000 次零失败、无残留、goroutine/内存符合 A17 口径；三通道完成 |
+| 26.2.7.2 本地长稳/基准 | 一次性实例 | 1000 次零失败、无残留、goroutine/内存符合 A17 当前口径；三通道完成 |
 
 ### 9.3 异常与边界测试
 

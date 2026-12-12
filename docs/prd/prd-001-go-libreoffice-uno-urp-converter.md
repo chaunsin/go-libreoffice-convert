@@ -291,7 +291,7 @@ Application / CLI
 | 维度 | v1.0 要求 |
 | --- | --- |
 | Go | **1.26+**；CI 至少覆盖 1.26 与当前稳定版；`CGO_ENABLED=0` 全平台交叉编译通过 |
-| 平台 | Linux amd64 / arm64、macOS arm64 / amd64 为主测；Windows 仅 `CGO_ENABLED=0` 编译校验，不做运行时功能验证（A4，原子替换在 Windows 的降级见 FR-06） |
+| 平台 | Linux amd64 / arm64、macOS arm64 / amd64 为主测；Windows 的原始 A4 基线为 `CGO_ENABLED=0` 编译校验。v1.0 发布就绪阶段另有阻断式 `windows-smoke` 真机冒烟，原子替换降级见 FR-06 |
 | LibreOffice | 以**运行时能力探测**为主；稳定 UNO 接口为准；不做版本号业务分支 |
 | LO 版本矩阵 | 据 [官网 Release Notes](https://www.libreoffice.org/release-notes/) 于 **2026-11-14 检索**：当前主线 **26.8.x**（26.8.3，2026-11-12）、企业稳定分支 **26.2.x**（26.2.7，2026-11-03；26.2 分支 2026-11-30 EOL）。原方案 24.2/24.8/25.2/25.8 已停止维护，**不纳入 v1.0 CI 矩阵**（A3）。上述数字须在 CI 可用官方发行包上复核；26.2 分支 EOL 后改以 26.8.x 单线为主或换下一稳定分支，替换策略写入兼容性记录；存量旧部署另立 issue，不阻塞 v1.0 |
 | 未验证版本 | 文档必须标注「未验证」，不得宣称兼容；实际矩阵以 CI 可获得的官方发行包为准 |
@@ -359,8 +359,8 @@ Application / CLI
 | A1 | Go Module 路径 | `github.com/chaunsin/go-libreoffice-convert`（与仓库名一致）；原方案示例 `github.com/chaunsin/lo-convert` 标记为**已废弃示例**，统一所有 import |
 | A2 | Endpoint / Worker 映射 | `WithEndpoints([]string)` 每 endpoint 一个 Worker；`WithEndpoint` 为单端点快捷方式；**两者互斥**；`MaxWorkers` 默认取 endpoint 数、允许更小、超出在 `New()` 报错 |
 | A3 | LO 版本矩阵 | v1.0 CI = **26.8.x（主）+ 26.2.x（兼容下限）**；已停止维护的 24.x/25.x 不纳入、不宣称兼容；26.2 分支 EOL 后改 26.8.x 单线或换下一稳定分支；存量旧部署另立 issue；具体数字以 CI 可获得的官方发行包复核为准 |
-| A4 | 平台矩阵 | Linux amd64/arm64、macOS arm64/amd64 主测；Windows 仅 `CGO_ENABLED=0` 交叉编译校验，**不做运行时功能验证**（原子替换降级见 FR-06） |
-| A5 | 依赖策略 | v1.0 **全部零第三方依赖**（含测试，只用标准库 `testing`），`go.sum` 为空；未来若引入须按 §4.2 #7 审计 cgo / Python / Java / 本地 SDK 动态库 / CLI 启动 |
+| A4 | 平台矩阵 | Linux amd64/arm64、macOS arm64/amd64 主测；Windows 原始约束为 `CGO_ENABLED=0` 交叉编译校验。v1.0 发布就绪阶段另有阻断式 `windows-smoke` 真机冒烟，原子替换降级见 FR-06 |
+| A5 | 依赖策略 | v1.0 允许纯 Go 的 `golang.org/x/crypto`（SSH transport）及其间接 `golang.org/x/sys`，禁止 cgo / Python / Java / 本地 SDK 动态库 / `soffice --convert-to`；`scripts/check-purego.sh` 校验构建包图和依赖白名单 |
 | A6 | `ConvertBatch` 返回形态 | `ConvertBatch(ctx, []Request) ([]Result, error)` + `Result.Err`（`nil` 成功），等长同序；整体 `error` 仅表达「整体不可用」；**不引入 `[]BatchResult` 第二套类型** |
 | A7 | 重连策略默认值 | 3 次重试（**不含首次连接**）；初始 200ms、退避 2x、间隔上限 5s、总窗口 ≤ 30s；**次数与窗口任一先到即判耗尽**；返回 `ErrWorkerUnavailable` |
 | A8 | 任务重试 | **v1.0 不实现**，`WithRetryPolicy` 仅预留配置位；v1.1 口径：默认关闭、仅连接类错误、最多 1 次、总尝试上限 = 重连次数 + 任务重试次数 |

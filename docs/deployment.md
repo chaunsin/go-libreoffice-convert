@@ -88,7 +88,7 @@ LibreOffice 是复杂解析引擎；处理外部上传文档时**必须**配合�
 
 ## 6. 可观测性与日志
 
-`WithLogger(*slog.Logger)` 注入，关键字段含 `op` / `source` / `destination` / `filter` / `duration` / `error_code` / `task_status`（任务终态：`unknown`/`succeeded`/`failed`/`canceled`）；记录加载/导出/关闭阶段耗时（也可从 `Result` 的 `LoadDuration`/`ExportDuration` 取）。Standalone 的进程监管事件（重启失败/次数耗尽）同样走注入的 logger；底层 URP 包不直接打印日志。建议对以下事件设告警（按根包 21 个公共错误码匹配）：
+`WithLogger(*slog.Logger)` 注入，关键字段含 `op` / `source` / `destination` / `filter` / `duration` / `error_code` / `task_status`（任务终态：`unknown`/`succeeded`/`failed`/`canceled`）；记录加载/导出/关闭阶段耗时（也可从 `Result` 的 `LoadDuration`/`ExportDuration` 取）。Standalone 的进程监管事件（重启失败/次数耗尽）同样走注入的 logger；底层 URP 包不直接打印日志。建议对以下事件设告警（按根包 22 个公共错误码匹配）：
 
 - `WORKER_UNHEALTHY`（无可用 Worker / 重连耗尽 / 清理失败）、`UNO_CONNECT_FAILED` / `TRANSPORT_DIAL_FAILED` / `UNO_PROTOCOL_ERROR` 持续出现；
 - `task_status=unknown` 或 `Metrics().TasksUnknown` 增长（导出派发点之后效果未确认，是 `TasksFailed` 的子集）：**先检查目标路径再决定是否重试，不要盲目重试**；
