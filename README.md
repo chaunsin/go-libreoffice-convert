@@ -134,6 +134,11 @@ lo-convert --remote --endpoint 127.0.0.1:2002 filters
 # 检查服务实例连通性与健康状态
 lo-convert --remote --endpoint 127.0.0.1:2002 health
 
+# 导出第一页 PDF、提取文本和启动本机 HTTP 服务
+lo-convert preview input.docx preview.pdf
+lo-convert extract input.xlsx
+lo-convert serve --listen 127.0.0.1:8080
+
 # 打印 CLI 构建版本信息
 lo-convert --version
 ```
@@ -151,10 +156,10 @@ lo-convert --version
 
 ## 使用须知与技术边界
 
-- **输入输出与磁盘缓冲**：虽然 SDK 向上提供了基于 `io.Reader` / `io.Writer` 的流式接口，但在与 LibreOffice 交互层，LibreOffice 引擎本身依赖文件系统路径（`file://`）。SDK 会在受控的临时目录中自动处理落盘缓冲与事后原子清理，无需业务层手动维护中间文件。
+- **数据通道**：默认文件通道带暂存配额。显式 `Request.DirectStream` 使用 UNO 流回调。Remote 支持共享目录映射，也可经 SSH 传输输入和输出，LibreOffice 过滤器的内部临时空间由部署管理。
 - **加密与损坏文档识别**：解密完全在 LibreOffice 进程内执行，若密码错误或文件损坏，SDK 会快速返回加载错误，不会弹出 GUI 交互窗口挂起进程。M6 起支持注入 `InteractionHandler` 策略，由 LO 通过 UNO 反向回调程序化应答密码请求，并可精确区分 `WRONG_PASSWORD`；损坏的旧版 `.doc` 不再因 OLE2 magic 被误判为加密。未注入策略时行为与 v1.0 一致（有界容器兜底探测）。
 - **超时与连接管理**：若转换任务超时，SDK 将主动中断并剔除对应的 Worker 连接，防止异常进程挂起。业务层可根据错误码按需实现上层重试逻辑；但 `Result.Status` 为 `TaskUnknown`（导出派发点之后效果无法确认）的任务**不应盲目重试**，应先检查目标路径。
-- **Windows 平台边界（已知限制，非缺陷）**：Standalone 模式在 Windows 上以 `Kill` 结束进程（无优雅关闭语义），且不回收进程树——`soffice.exe` 派生的 `soffice.bin` 可能在 `Close()` 后残留，需由部署侧清理；`syncDir` 在 Windows 上降级为仅 payload 落盘（无目录项 fsync）。真机冒烟由 `windows-smoke` CI 阻断作业覆盖，已在 run `48779221869` 通过，详见 [兼容性说明](docs/compatibility.md)。
+- **Windows 生命周期**：Standalone 将子进程纳入 Job Object。关闭时请求 UNO 退出，超时后回收自管进程树。导出刷新文件数据后执行同卷替换。Windows 的目录项持久性由文件系统决定。
 - **Remote SSH 端到端**：仓库新增 `ssh-e2e` CI 阻断作业（真实 sshd + 真实 LibreOffice，覆盖正常转换、host key 不匹配、认证失败与转发被拒四类路径）。本机未实测（本地非 root 无法完成 sshd 沙箱初始化），但已在 `ssh-e2e` CI 阻断作业 run `48779221869` 通过四个子路径；隧道层本身另有 `transport/ssh_test.go` 的进程内服务端单测覆盖。
 
 ## 文档索引

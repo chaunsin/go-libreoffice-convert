@@ -164,7 +164,7 @@ req := &loconvert.Request{
 
 `Metrics` 的累计计数器与时点快照不保证同一瞬间的全局一致：各计数器为独立原子读，`Workers[]` 在池锁下拷贝。`Workers[]` 在无池的单元测试中为 nil。导出耗时统计包含成功与失败的导出尝试。
 
-`RuntimeInfo`/`Metrics`/`Limits`/`Capabilities`/`FilterView` 都是根包的**纯值别名**（指向 `internal/engine` 的同名视图类型），不暴露 UNO 引用；`StreamConfig`/`HealthConfig`/`ReconnectPolicy` 是根包自有结构。`BuildID` 与 `Platform` 恒空的原因见 §9。
+`RuntimeInfo`/`Metrics`/`Limits`/`Capabilities`/`FilterView` 都是根包的**纯值别名**（指向 `internal/engine` 的同名视图类型），不暴露 UNO 引用；`StreamConfig`/`HealthConfig`/`ReconnectPolicy` 是根包自有结构。`BuildID` 和 `Platform` 支持可信部署元数据，详见 §9。
 
 批量示例：
 
