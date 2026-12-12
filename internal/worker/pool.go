@@ -168,23 +168,9 @@ func (p *Pool) Acquire(ctx context.Context) (*Worker, error) {
 			return nil, ErrClosed
 		}
 
-		if len(p.idle) > 0 {
-			// FIFO keeps leases fair: the longest-idle worker is handed out
-			// first instead of repeatedly reusing the most recently released
-			// one (which would let the others go cold).
-			w := p.idle[0]
-			p.idle = slices.Delete(p.idle, 0, 1)
-
-			if w.State() == StateIdle {
-				w.state.Store(int32(StateBusy))
-				p.mu.Unlock()
-
-				return w, nil
-			}
-			// Stale entry; retry the scan.
+		if w := p.leaseIdle(""); w != nil {
 			p.mu.Unlock()
-
-			continue
+			return w, nil
 		}
 
 		prospects := slices.ContainsFunc(p.workers, func(w *Worker) bool {
@@ -207,6 +193,18 @@ func (p *Pool) Acquire(ctx context.Context) (*Worker, error) {
 	}
 }
 
+// TryAcquire leases an already idle worker other than the excluded endpoint.
+// Task replay never waits for a worker reconnect or requeues for admission.
+func (p *Pool) TryAcquire(exclude string) *Worker {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.closed {
+		return nil
+	}
+	return p.leaseIdle(exclude)
+}
+
 // Release returns a busy worker to the idle set. It is a no-op for workers
 // that are no longer busy (defensive against double release). A worker that
 // reached a recycling threshold is rebuilt through the reconnect path instead
@@ -220,6 +218,17 @@ func (p *Pool) Release(w *Worker) {
 	}
 
 	w.tasks.Add(1)
+
+	if p.cfg.RecycleProcess != nil {
+		w.state.Store(int32(StateUnhealthy))
+		p.signalChange()
+
+		select {
+		case p.drainNotify <- struct{}{}:
+		default:
+		}
+		return
+	}
 
 	if p.shouldRecycle(w) {
 		p.startReconnectLocked(w)
@@ -397,6 +406,22 @@ func (p *Pool) Close() error {
 	return p.closeErr
 }
 
+// leaseIdle preserves the FIFO order of the remaining workers. Hold p.mu.
+func (p *Pool) leaseIdle(exclude string) *Worker {
+	index := slices.IndexFunc(p.idle, func(w *Worker) bool {
+		return w.State() == StateIdle && w.Endpoint() != exclude
+	})
+	if index < 0 {
+		return nil
+	}
+
+	w := p.idle[index]
+	p.idle = slices.Delete(p.idle, index, index+1)
+
+	w.state.Store(int32(StateBusy))
+	return w
+}
+
 // shouldRecycle reports whether w hit a recycling threshold. It must be called
 // with p.mu held.
 func (p *Pool) shouldRecycle(w *Worker) bool {
@@ -489,15 +514,23 @@ func (p *Pool) probe(w *Worker) {
 	ctx, cancel := context.WithTimeout(p.stopContext(), p.cfg.HealthCheckTimeout)
 	defer cancel()
 
+	if p.cfg.RecycleProcess != nil && p.checkProcessMemory(ctx, w) {
+		return
+	}
+
 	err := w.Conn().Probe(ctx)
 	if err == nil {
 		w.failures.Store(0)
 
 		p.mu.Lock()
 		if w.State() == StateUnhealthy {
-			w.state.Store(int32(StateIdle))
-			p.idle = append(p.idle, w)
-			p.signalChange()
+			if p.cfg.RecycleProcess != nil && p.shouldRecycle(w) {
+				p.startReconnectLocked(w)
+			} else {
+				w.state.Store(int32(StateIdle))
+				p.idle = append(p.idle, w)
+				p.signalChange()
+			}
 		}
 		p.mu.Unlock()
 
@@ -525,6 +558,31 @@ func (p *Pool) probe(w *Worker) {
 		p.startReconnectLocked(w)
 	}
 	p.mu.Unlock()
+}
+
+func (p *Pool) checkProcessMemory(ctx context.Context, w *Worker) bool {
+	p.mu.Lock()
+	switch w.State() {
+	case StateIdle:
+		p.removeIdle(w)
+		w.state.Store(int32(StateUnhealthy))
+		p.signalChange()
+	case StateUnhealthy:
+	default:
+		p.mu.Unlock()
+		return true
+	}
+	p.mu.Unlock()
+
+	restarted, err := p.cfg.RecycleProcess(ctx, w.endpoint)
+	if err != nil && ctx.Err() == nil && p.cfg.Logger != nil {
+		p.cfg.Logger.WarnContext(ctx, "worker memory check failed", "endpoint", w.endpoint, "error", err)
+	}
+
+	if restarted {
+		p.startReconnect(w)
+	}
+	return restarted
 }
 
 // startReconnect launches the reconnect singleflight for w when none is running.

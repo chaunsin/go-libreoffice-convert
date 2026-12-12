@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -162,6 +163,93 @@ func TestIntegrationConvertStreamIO(t *testing.T) {
 
 	if !bytes.HasPrefix(buf.Bytes(), []byte("%PDF-")) {
 		t.Error("streamed output does not start with the PDF signature")
+	}
+}
+
+func TestIntegrationDirectStream(t *testing.T) {
+	c := newConverterForTest(t)
+	for _, extension := range []string{"docx", "xlsx", "pptx"} {
+		t.Run(extension, func(t *testing.T) {
+			input, err := os.ReadFile("testdata/sample." + extension)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var out bytes.Buffer
+
+			res, err := c.Convert(t.Context(), Request{
+				SourceReader: bytes.NewReader(input), DestinationWriter: &out,
+				Format: "pdf", AutoDetectFilter: true, ReadOnly: true, DirectStream: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !res.OutputValidated || res.Size != int64(out.Len()) || !bytes.HasPrefix(out.Bytes(), []byte("%PDF-")) {
+				t.Fatalf("invalid PDF result: %+v", res)
+			}
+		})
+	}
+
+	if m := c.Metrics(); m.StagedBytes != 0 || m.TempFilesLive != 0 || m.TempBytesLive != 0 {
+		t.Fatalf("direct streaming staged data: %+v", m)
+	}
+}
+
+func TestIntegrationTaskRetryBeforeDispatch(t *testing.T) {
+	addr := testEndpoint(t)
+
+	c, err := New(
+		WithLogger(testLogger()),
+		WithEndpoints([]string{"127.0.0.1:1", "127.0.0.1:2"}),
+		WithPoolDial(func(ctx context.Context, _ string, log *slog.Logger) (worker.Session, error) {
+			return worker.NewUnoSession(ctx, addr, log)
+		}),
+		WithRetryPolicy(RetryPolicy{MaxAttempts: 1}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = c.Close() })
+
+	first, err := c.p.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	other, err := c.p.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	session, ok := first.UnoSession()
+	if !ok {
+		t.Fatal("expected real UNO session")
+	}
+
+	if closeErr := session.RawConn().Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+
+	c.p.Release(first)
+	c.p.Release(other)
+
+	out := filepath.Join(t.TempDir(), "retry.pdf")
+
+	res, err := c.Convert(t.Context(), Request{
+		Source: "testdata/sample.docx", Destination: out,
+		Format: "pdf", AutoDetectFilter: true, ReadOnly: true,
+	})
+	if err != nil || res.Worker != other.Endpoint() {
+		t.Fatalf("convert after leasing a disconnected worker: result=%+v err=%v", res, err)
+	}
+
+	assertPDF(t, out)
+
+	if m := c.Metrics(); m.TasksStarted != 1 || m.TasksSucceeded != 1 ||
+		m.TaskRetries != 1 || m.TasksRetried != 1 || m.ExportCount != 1 {
+		t.Fatalf("unexpected task replay metrics: %+v", m)
 	}
 }
 

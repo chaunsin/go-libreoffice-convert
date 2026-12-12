@@ -5,7 +5,7 @@
 ## 1. 版本策略
 
 - 遵循**语义化版本**（SemVer）；Go Module 路径 `github.com/chaunsin/go-libreoffice-convert`（A1），与仓库名一致。
-- **Go Module 不需要单独发布动作**：推送 `vX.Y.Z` tag 后，Go 工具链/模块代理直接按 tag 解析。唯一直接第三方依赖为 `golang.org/x/crypto`（SSH transport，D14 修订 A5；纯 Go、无 cgo），间接依赖 `golang.org/x/sys`；`go.sum` 非空，`scripts/check-purego.sh` 按构建包图校验依赖白名单。
+- 推送 `vX.Y.Z` tag 后，私有仓库的授权用户可通过 `GOPRIVATE` 与已认证的 Git 凭证解析该版本。唯一直接第三方依赖为 `golang.org/x/crypto`，依赖白名单由 `scripts/check-purego.sh` 校验。
 - **CLI 与 SDK 同仓库同 tag 发布**（A15）：`release.yml` 在 tag 推送时构建多平台 CLI 二进制并创建 GitHub Release。
 - **版本前缀约定**：源码默认值 `cmd/lo-convert/version.go` 的 `version = "1.0.0"` **不带 `v` 前缀**（语义化版本本体）；一切 `-ldflags -X main.version=` 注入值**等于 git tag（带 `v`）**。`Makefile` 默认 `VERSION ?= v1.0.0`（`VERSION=dev make build-cli` 保留开发构建），`release.yml` 的 `workflow_dispatch` 默认 tag 为 `v1.0.0`。因此 `lo-convert --version` 在未注入时输出 `1.0.0`、release 构建输出 `v1.0.0`，二者均视为正确。
 - CLI 源码内 `version` / `buildTime` / `commitHash` 均为 `var`（默认 `1.0.0` / `unknown` / `unknown`），release 构建用 `-ldflags "-X main.version=$TAG -X main.buildTime=<UTC RFC3339> -X main.commitHash=<git rev-parse HEAD>"` 注入，避免手工同步。本地等价入口：`make build-cli`（`VERSION=... make build-cli` 可指定版本）。`lo-convert --version` 或 `version` 子命令可查看三项构建信息。
@@ -19,14 +19,15 @@
 | 2 | AC-012 纯 Go 约束 | `make cross`（六平台编译 + 静态检查），报告 `docs/reports/ac-012-purego.md` |
 | 3 | 真实 Runtime 回归 | `LO_TEST_ENDPOINT=... go test ./internal/uno ./internal/engine -run 'TestM2\|TestVersionMatrix\|TestIntegration' -count=1` |
 | 4 | 稳定性与基准（版本级发布时） | `TestStabilityConversions`（1000 次）、`TestBenchChannels`，结果更新 `docs/compatibility.md` |
-| 5 | LibreOffice CI 矩阵结果 | `.github/workflows/ci.yml` 的 `lo-matrix` 作业（26.8.3.1 与 26.2.7.2 均为硬门禁），实测记录见 `docs/compatibility.md` §1 |
+| 5 | LibreOffice 发布矩阵 | 默认分支同一候选 SHA 的 CI 通过正式版 **27.2.x + 26.8.x**。当前开发回归沿用 26.2.x + 26.8.x |
 | 6 | 文档一致性 | README 的「已验证版本」只在矩阵通过后更新；`docs/compatibility.md` 不得把未验证版本写成兼容 |
 | 7 | 外部 import 冒烟 | 见 §4 |
+| 8 | 扩展范围与产物 | [SPEC-006 §12](spec/spec-006-v1.0-release-readiness.md#12-首次发布验收清单2026-12-12) 全部通过，下载候选 dry-run 产物并核验六平台归档与 SHA256SUMS |
 
 ## 3. 发布步骤
 
 ```sh
-# 1. 确认本地与 CI 全绿（main 分支）
+# 1. 确认 master 的候选提交满足上表
 make check && make cross
 
 # 2. 打带注释的 tag（本轮不执行，由维护者在发布窗口执行）
@@ -34,14 +35,14 @@ git tag -s v1.0.0 -m "v1.0.0"
 git push origin v1.0.0
 ```
 
-tag push 触发 `.github/workflows/release.yml`：
+tag push 触发 `.github/workflows/release.yml`。该工作流先核验 tag 解引用后的提交与默认分支成功 CI 的 SHA 一致，且所有硬门禁已成功，再执行以下检查：
 
 1. `make check` + `make cross` 复核；
 2. 六平台 `CGO_ENABLED=0` CLI 构建（`-trimpath -ldflags "-s -w -X main.version=$TAG -X main.buildTime=$build_time -X main.commitHash=$commit_hash"`）；
 3. Unix 打包 `.tar.gz`、Windows 打包 `.zip`，生成 `SHA256SUMS`；
 4. `gh release create "$TAG" ... --generate-notes --verify-tag` 上传产物。
 
-产物命名：`lo-convert-<tag>-<os>-<arch>.tar.gz` / `.zip`。`workflow_dispatch` 可指定 tag 做**干跑**（只构建产物、不创建 Release）。
+产物名为 `lo-convert-<tag>-<os>-<arch>.tar.gz` 或 `.zip`。通过 `workflow_dispatch` 填入候选的完整 `commit` 和 `version=v1.0.0` 做干跑。可在 Actions 下载归档与 SHA256SUMS 并核对 `--version` 中的 commit。
 
 ## 4. 外部项目 `import` 冒烟
 
@@ -76,7 +77,7 @@ go mod tidy
 go build ./...
 ```
 
-发布后可用 `go list -m -versions github.com/chaunsin/go-libreoffice-convert` 确认代理已收录 tag。
+发布后使用有仓库读取权限的普通账号，配置 `GOPRIVATE=github.com/chaunsin/go-libreoffice-convert` 和 Git 凭证，在干净模块执行 `go get github.com/chaunsin/go-libreoffice-convert@v1.0.0` 并构建。用同一授权身份下载 GitHub Release 的 CLI 和 SHA256SUMS，核对校验和、版本和提交。
 
 ## 5. CI 矩阵与版本回填
 

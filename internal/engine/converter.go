@@ -83,6 +83,11 @@ func NewWithContext(ctx context.Context, opts ...Option) (*Converter, error) {
 		return nil, verr
 	}
 
+	o.SharedPaths, err = resolveSharedPaths(o.SharedPaths)
+	if err != nil {
+		return nil, err
+	}
+
 	dir, owned, err := setupTempDir(o.TempDir)
 	if err != nil {
 		return nil, err
@@ -92,6 +97,7 @@ func NewWithContext(ctx context.Context, opts ...Option) (*Converter, error) {
 		worker.WithHealthCheck(o.HealthCheckInterval, o.HealthCheckTimeout, o.HealthCheckFailures),
 		worker.WithReconnectPolicy(o.ReconnectPolicy),
 		worker.WithRecycling(o.MaxTasksPerWorker, o.MaxWorkerLifetime),
+		worker.WithMemoryRecycle(o.RecycleProcess),
 		worker.WithLogger(o.Logger),
 	}
 	if o.PoolDial != nil {
@@ -173,7 +179,10 @@ func (c *Converter) Runtime(ctx context.Context) (*RuntimeInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &RuntimeInfo{ProductName: caps.ProductName, Version: caps.Version, BuildID: caps.BuildID, Platform: caps.Platform}, nil
+	return &RuntimeInfo{
+		ProductName: caps.ProductName, Version: caps.Version,
+		BuildID: caps.BuildID, Platform: caps.Platform, Endpoint: caps.Endpoint,
+	}, nil
 }
 
 // RefreshCapabilities rebuilds every non-removed worker's snapshot (FR-04
@@ -283,7 +292,7 @@ func (c *Converter) runTask(ctx context.Context, req Request) Result {
 
 	defer func() { <-c.sem }()
 
-	return c.convert(taskCtx, req)
+	return c.convertWithRetry(taskCtx, req)
 }
 
 // runAdmitted is the executor used by batch/stream. It applies metrics and the
@@ -305,7 +314,37 @@ func (c *Converter) convertWithoutAdmission(ctx context.Context, req Request) Re
 	}
 	defer cancel()
 
-	return c.convert(taskCtx, req)
+	return c.convertWithRetry(taskCtx, req)
+}
+
+func (c *Converter) convertWithRetry(ctx context.Context, req Request) Result {
+	start := time.Now()
+
+	res := c.convert(ctx, req, nil)
+	for attempt := range c.opts.Retry.MaxAttempts {
+		if !res.retryBeforeDispatch || ctx.Err() != nil {
+			break
+		}
+
+		next := c.p.TryAcquire(res.Worker)
+		if next == nil {
+			break
+		}
+
+		c.m.taskRetries.Add(1)
+
+		if attempt == 0 {
+			c.m.tasksRetried.Add(1)
+		}
+
+		if c.log != nil {
+			c.log.DebugContext(ctx, "replaying conversion before dispatch", "attempt", attempt+2)
+		}
+
+		res = c.convert(ctx, req, next)
+		res.Duration = time.Since(start)
+	}
+	return res
 }
 
 // workerLimit is the single concurrency cap for batch/stream executor pools.

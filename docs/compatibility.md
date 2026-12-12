@@ -203,3 +203,15 @@ make check
 **Remote SSH（CI 已验证，run `48779221869`）**：`ssh-e2e` 阻断作业（真实 sshd + 端口 2004 的真实 LibreOffice，覆盖正常转换、host key 不匹配、认证失败、转发被拒四类路径）。本机非 root 无法完成 sshd 沙箱初始化（`ssh_sandbox_child: sandbox_init: Operation not permitted`），未本地实测；隧道层已有 `transport/ssh_test.go` 的进程内服务端单测覆盖，不构成端到端证据。CI 作业显式设置 `LO_TEST_SSH_ADDR` / `LO_TEST_SSH_USER` / `LO_TEST_SSH_KEY` / `LO_TEST_SSH_KNOWN_HOSTS` / `LO_TEST_REMOTE_ENDPOINT`（缺失即失败，不 Skip）；`TestSSHE2E` 2.24 s，四个子路径全部 PASS。
 
 **M4 数据溯源**：§2.1 的 M4 基线由 2026-12-11 最终 HEAD 数据替换；M4 原始完整表格保留在基线提交 `0661eb4` 的 `docs/compatibility.md`，本文件仅保留一行历史基线摘要并标注日期。
+
+## 7. 首发扩展范围本机验证（2026-12-12）
+
+环境为 macOS arm64、Go 1.27.5，基线提交 `2193742` 加当前工作区的首发扩展。每次使用独立 LibreOffice profile 和端点。
+
+| LibreOffice | 已通过的实测 |
+| --- | --- |
+| 26.8.3.1 (`861effc5`) | DOCX、XLSX、PPTX 的 UNO 流回调转 PDF、文本提取和首页预览。租用前已知断开的连接可换空闲 Worker 重试。连续 1000 次转换全部成功，goroutine 8→8，暂存残留为 0。四类基准各 50 次。重连生命周期、任务执行中断链和超时清理通过 |
+| 26.2.7.2 (`8d7f0614`) | 同样通过三类文档、首次派发前重试、1000 次长稳、四类基准各 50 次，以及重连、执行中断链和超时清理 |
+| 26.8.3.1 补充 | Unix pipe、Standalone RSS 排空重启并重连、HTTP 返回有效 PDF、Prometheus 计数以及 OpenTelemetry Collector 0.167.0 向本地 OTLP/HTTP 接收端转发均通过 |
+
+UNO 流回调消除了 SDK 文件暂存。LibreOffice 的 PDF 过滤器仍使用自身临时文件，见官方 core `34554daa` 的 `filter/source/pdf/pdffilter.cxx`。最终发布矩阵仍须使用 27.2 正式版与 26.8 在同一候选提交验收。

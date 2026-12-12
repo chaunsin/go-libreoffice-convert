@@ -24,6 +24,12 @@ type InteractionEvent struct {
 	Mode string
 	// Continuations lists the continuation interface names LO offered.
 	Continuations []string
+	// Host identifies the presented authentication or certificate request.
+	Host string
+	// CertificateValidity is the UNO security certificate validation mask.
+	CertificateValidity int32
+	// ClashingName is the entry a NameClashResolveRequest would replace.
+	ClashingName string
 }
 
 // InteractionResponse is a policy's answer. The zero value means "unhandled":
@@ -33,6 +39,8 @@ type InteractionResponse struct {
 	Choice InteractionChoice
 	// Password is used only when Choice is InteractionPassword.
 	Password string
+	// Username and Password supply network credentials for InteractionAuthenticate.
+	Username string
 }
 
 // InteractionChoice selects a UNO interaction continuation.
@@ -45,6 +53,7 @@ const (
 	InteractionAbort
 	InteractionRetry
 	InteractionPassword
+	InteractionAuthenticate
 )
 
 // InteractionHandler is the public strategy interface. Implementations receive
@@ -122,6 +131,7 @@ func (a handlerAdapter) Handle(ctx context.Context, ev interaction.Event) intera
 	return interaction.Response{
 		Choice:   toInternalChoice(out.Choice),
 		Password: out.Password,
+		Username: out.Username,
 	}
 }
 
@@ -132,6 +142,7 @@ func toInternalEvent(ev InteractionEvent) interaction.Event {
 		Document:      ev.Document,
 		Mode:          ev.Mode,
 		Continuations: slices.Clone(ev.Continuations),
+		Host:          ev.Host, CertificateValidity: ev.CertificateValidity, ClashingName: ev.ClashingName,
 	}
 }
 
@@ -142,11 +153,12 @@ func toPublicEvent(ev interaction.Event) InteractionEvent {
 		Document:      ev.Document,
 		Mode:          ev.Mode,
 		Continuations: slices.Clone(ev.Continuations),
+		Host:          ev.Host, CertificateValidity: ev.CertificateValidity, ClashingName: ev.ClashingName,
 	}
 }
 
 func fromInternalResponse(r interaction.Response) InteractionResponse {
-	return InteractionResponse{Choice: fromInternalChoice(r.Choice), Password: r.Password}
+	return InteractionResponse{Choice: fromInternalChoice(r.Choice), Password: r.Password, Username: r.Username}
 }
 
 // toInternalChoice maps a public InteractionChoice to the internal policy
@@ -167,6 +179,8 @@ func toInternalChoice(c InteractionChoice) interaction.Choice {
 		return interaction.ChoiceRetry
 	case InteractionPassword:
 		return interaction.ChoicePassword
+	case InteractionAuthenticate:
+		return interaction.ChoiceAuthenticate
 	default:
 		return interaction.ChoiceDefault
 	}
@@ -188,6 +202,8 @@ func fromInternalChoice(c interaction.Choice) InteractionChoice {
 		return InteractionRetry
 	case interaction.ChoicePassword:
 		return InteractionPassword
+	case interaction.ChoiceAuthenticate:
+		return InteractionAuthenticate
 	default:
 		return InteractionDefault
 	}

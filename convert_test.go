@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
@@ -40,6 +41,107 @@ func TestNewRemoteDialFailure(t *testing.T) {
 
 	if e.Code != ErrUNOConnect {
 		t.Fatalf("New code = %s, want %s", e.Code, ErrUNOConnect)
+	}
+}
+
+func TestIntegrationTextContent(t *testing.T) {
+	endpoint := os.Getenv("LO_TEST_ENDPOINT")
+	if endpoint == "" {
+		t.Skip("set LO_TEST_ENDPOINT to a disposable LibreOffice instance")
+	}
+
+	cfg := Config{Mode: ModeRemote, Remote: RemoteConfig{
+		Endpoints: []Endpoint{{Address: endpoint, Metadata: RuntimeMetadata{BuildID: "tested-build", Platform: "tested-platform"}}},
+		Transport: transport.NewTCP(),
+	}}
+
+	client, err := NewWithContext(t.Context(), WithConfig(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = client.Close() })
+
+	info, err := client.Runtime(t.Context())
+	if err != nil || info.BuildID != "tested-build" || info.Platform != "tested-platform" {
+		t.Fatalf("runtime metadata: %+v, %v", info, err)
+	}
+
+	for _, ext := range []string{"docx", "xlsx", "pptx"} {
+		t.Run(ext, func(t *testing.T) {
+			req := &Request{InputPath: filepath.Join("testdata", "sample."+ext)}
+
+			sections, extractErr := client.ExtractText(t.Context(), req)
+			if extractErr != nil || len(sections) == 0 || strings.TrimSpace(sections[0].Text) == "" {
+				t.Fatalf("text extraction result: %+v, %v", sections, extractErr)
+			}
+
+			req.OutputPath = filepath.Join(t.TempDir(), "preview.pdf")
+
+			res, previewErr := client.Preview(t.Context(), req)
+			if previewErr != nil || !res.OutputValidated {
+				t.Fatalf("preview result: %+v, %v", res, previewErr)
+			}
+		})
+	}
+}
+
+func TestIntegrationPipe(t *testing.T) {
+	address := os.Getenv("LO_TEST_ENDPOINT")
+	if !strings.HasPrefix(address, "pipe://") {
+		t.Skip("set LO_TEST_ENDPOINT to pipe://NAME for a disposable LibreOffice acceptor")
+	}
+
+	c, err := NewWithContext(t.Context(), WithConfig(Config{Mode: ModeRemote, Remote: RemoteConfig{
+		Endpoints: []Endpoint{{Address: address}},
+	}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = c.Close() })
+
+	res, err := c.Convert(t.Context(), &Request{
+		InputPath: filepath.Join("testdata", "sample.docx"), OutputPath: filepath.Join(t.TempDir(), "pipe.pdf"), OutputFormat: "pdf",
+	})
+	if err != nil || !res.OutputValidated {
+		t.Fatalf("pipe conversion: %+v, %v", res, err)
+	}
+}
+
+func TestIntegrationStandaloneRSS(t *testing.T) {
+	exe := os.Getenv("LO_TEST_SOFFICE")
+	if exe == "" {
+		t.Skip("set LO_TEST_SOFFICE to a LibreOffice executable for Standalone RSS testing")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	c, err := NewWithContext(ctx, WithConfig(Config{
+		Mode:       ModeStandalone,
+		Standalone: StandaloneConfig{Executable: exe, RestartBackoff: 100 * time.Millisecond},
+		Pool:       PoolConfig{MaxMemoryBytes: 1},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = c.Close() })
+
+	dir := t.TempDir()
+	for _, name := range []string{"before-recycle.pdf", "after-recycle.pdf"} {
+		r, err := c.Convert(ctx, &Request{
+			InputPath:  filepath.Join("testdata", "sample.docx"),
+			OutputPath: filepath.Join(dir, name), OutputFormat: "pdf",
+		})
+		if err != nil || !r.OutputValidated {
+			t.Fatalf("convert across RSS recycle: %+v, %v", r, err)
+		}
+	}
+
+	if c.Metrics().Reconnects == 0 {
+		t.Fatal("expected an RSS-driven worker restart and reconnect")
 	}
 }
 
@@ -192,6 +294,65 @@ func TestRefreshCapabilitiesUpdatesVersion(t *testing.T) {
 	if got := c.mapResult(nil, engine.Result{}).LibreOfficeVersion; got != want {
 		t.Errorf("result version after refresh = %+v, want %+v", got, want)
 	}
+}
+
+func TestPeriodicCapabilityRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		initial := uno.NewCapabilities(uno.RuntimeInfo{Version: "26.8.3.1"}, nil)
+		next := uno.NewCapabilities(uno.RuntimeInfo{Version: "26.8.4.1"}, nil)
+		session := &stubSession{caps: initial, refreshCaps: next, refreshErr: errors.New("probe unavailable")}
+		logger := slog.New(slog.DiscardHandler)
+		address := "127.0.0.1:2002"
+
+		eng, err := engine.NewWithContext(t.Context(), engine.WithEndpoint(address), engine.WithLogger(logger),
+			engine.WithPoolDial(func(context.Context, string, *slog.Logger) (worker.Session, error) { return session, nil }),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		refreshCtx, cancel := context.WithCancel(t.Context())
+
+		c := &Converter{
+			engine: eng, version: parseVersion("26.8.3.1", ""),
+			cfg: Config{
+				Mode: ModeRemote, logger: logger, CapabilityRefreshInterval: 10 * time.Millisecond,
+				Remote: RemoteConfig{Endpoints: []Endpoint{{Address: address, Metadata: RuntimeMetadata{BuildID: "verified"}}}},
+			},
+			refreshDone: make(chan struct{}), stopRefresh: cancel,
+		}
+		defer func() { _ = c.Close() }()
+
+		go c.refreshCapabilitiesPeriodically(refreshCtx)
+
+		time.Sleep(11 * time.Millisecond)
+		synctest.Wait()
+
+		if c.Version() != parseVersion("26.8.3.1", "") {
+			t.Fatal("failed refresh discarded the known runtime version")
+		}
+
+		session.mu.Lock()
+		session.refreshErr = nil
+		session.mu.Unlock()
+
+		time.Sleep(10 * time.Millisecond)
+		synctest.Wait()
+
+		if c.Version() != parseVersion("26.8.4.1", "verified") {
+			t.Fatalf("periodic refresh and endpoint metadata: %+v", c.Version())
+		}
+
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		select {
+		case <-c.refreshDone:
+		default:
+			t.Fatal("periodic refresh still active after Close")
+		}
+	})
 }
 
 // TestRuntimeMetricsRefresh exercises the FR-14 / AC-030 delegations against
@@ -942,6 +1103,7 @@ type stubSession struct {
 	mu          sync.RWMutex
 	caps        *uno.Capabilities
 	refreshCaps *uno.Capabilities
+	refreshErr  error
 }
 
 func (s *stubSession) Probe(context.Context) error { return nil }
@@ -956,6 +1118,10 @@ func (s *stubSession) Capabilities() *uno.Capabilities {
 func (s *stubSession) RefreshCapabilities(context.Context) (*uno.Capabilities, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.refreshErr != nil {
+		return nil, s.refreshErr
+	}
 
 	if s.refreshCaps != nil {
 		s.caps = s.refreshCaps

@@ -280,22 +280,26 @@ func TestStabilityMidFlightDisconnect(t *testing.T) {
 // TestStabilityTimeoutResidue verifies the timeout path leaves no staging
 // residue and the worker comes back (FR-17: "residual tasks after timeout").
 func TestStabilityTimeoutResidue(t *testing.T) {
-	// An endless reader plus a tiny staging quota makes the task block in
-	// reserve() — the ctx-cancelable backpressure wait (AC-029) — until the
-	// deadline fires. A blocked io.Pipe Read would NOT be cancelable.
+	// A competing export holds the quota, so a task with a bounded input
+	// waits in reserve() until its deadline (AC-029).
 	c := newConverterForTest(t,
 		WithTempFileQuota(64<<10),
 		WithStreamBufferSize(4<<10),
 		WithSpillThreshold(1<<20),
 	)
 
+	if err := c.temp.reserve(t.Context(), c.temp.quota); err != nil {
+		t.Fatal(err)
+	}
+
 	res, err := c.Convert(context.Background(), Request{
-		SourceReader:      endlessReader{},
+		SourceReader:      bytes.NewReader(make([]byte, 4096)),
 		DestinationWriter: &bytes.Buffer{},
 		Format:            "pdf",
 		AutoDetectFilter:  true,
 		Timeout:           300 * time.Millisecond,
 	})
+	c.temp.release(c.temp.quota)
 
 	if err == nil && res.Err == nil {
 		t.Fatal("timeout must fail the task")
@@ -454,17 +458,6 @@ func TestStabilityOversizedInput(t *testing.T) {
 	}
 
 	t.Log("STABILITY oversized inputs rejected before URP, no residue, worker reusable")
-}
-
-// endlessReader produces bytes until the task hits its staging quota and
-// blocks in the cancelable backpressure wait.
-type endlessReader struct{}
-
-func (endlessReader) Read(p []byte) (int, error) {
-	for i := range p {
-		p[i] = 'x'
-	}
-	return len(p), nil
 }
 
 // stabilityN is the conversion count for the 1000-cycle gate

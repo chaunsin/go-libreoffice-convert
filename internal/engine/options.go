@@ -24,18 +24,13 @@ import (
 // internal/worker directly (C2).
 type ReconnectPolicy = worker.ReconnectPolicy
 
-// RetryPolicy is the configuration slot for FR-13 task-level retries. v1.0
-// does not implement task retries (A8): New rejects any non-zero policy with
-// "task retry not implemented in v1.0" (fail-fast) and accepts only the zero
-// value (a no-op). The type exists so call signatures stay stable when retries
-// land in a later version.
+// MaxTaskRetries bounds opt-in task replay independently of worker reconnects.
+const MaxTaskRetries = 3
+
+// RetryPolicy bounds task retries before any document operation is dispatched.
 type RetryPolicy struct {
-	// MaxAttempts is the number of task retries per conversion. Must be >= 0;
-	// any positive value is rejected in v1.0.
+	// MaxAttempts counts additional attempts. Zero disables task replay.
 	MaxAttempts int
-	// RetryableCodes lists the error codes a retry may be attempted on. A
-	// non-empty list is rejected in v1.0.
-	RetryableCodes []Code
 }
 
 // Limits are the optional security caps (FR-12 / A11). MaxInputSize treats 0
@@ -85,9 +80,11 @@ type Options struct {
 	// ReconnectPolicy configures FR-09 reconnection. A zero ReconnectPolicy
 	// is replaced by worker.DefaultReconnectPolicy during validation.
 	ReconnectPolicy worker.ReconnectPolicy
-	// Retry is the FR-13 slot; v1.0 accepts only the zero value and rejects any
-	// non-zero policy because task retries are not implemented.
-	Retry RetryPolicy
+	// Retry is opt-in and independent of worker reconnection.
+	Retry          RetryPolicy
+	RecycleProcess func(context.Context, string) (bool, error)
+	TransferFiles  bool
+	SharedPaths    []SharedPath
 	// Logger receives structured logs (FR-15). Defaults to slog.Default().
 	Logger *slog.Logger
 	// Limits hold the optional security caps.
@@ -199,10 +196,22 @@ func WithReconnectPolicy(p worker.ReconnectPolicy) Option {
 	return func(o *Options) { o.ReconnectPolicy = p }
 }
 
-// WithRetryPolicy sets the FR-13 slot. v1.0 does not implement task retries
-// (A8): New rejects any non-zero policy, so only the zero value is accepted.
+// WithRetryPolicy sets the maximum number of additional task attempts.
 func WithRetryPolicy(p RetryPolicy) Option {
 	return func(o *Options) { o.Retry = p }
+}
+
+// WithMemoryRecycle applies the Standalone runtime's drained-worker RSS check.
+func WithMemoryRecycle(recycle func(context.Context, string) (bool, error)) Option {
+	return func(o *Options) { o.RecycleProcess = recycle }
+}
+
+// WithRemoteFiles selects stream transport or shared filesystem path mapping.
+func WithRemoteFiles(transfer bool, mappings []SharedPath) Option {
+	return func(o *Options) {
+		o.TransferFiles = transfer
+		o.SharedPaths = mappings
+	}
 }
 
 // WithLogger injects the structured logger (FR-15).
@@ -390,12 +399,8 @@ func (o *Options) validate(workerCount int) error {
 		return errors.New("converter: reconnect total window must be positive")
 	}
 
-	if o.Retry.MaxAttempts < 0 {
-		return errors.New("converter: retry attempts must be >= 0")
-	}
-
-	if o.Retry.MaxAttempts > 0 || len(o.Retry.RetryableCodes) > 0 {
-		return errors.New("converter: task retry not implemented in v1.0; leave Retry zero")
+	if o.Retry.MaxAttempts < 0 || o.Retry.MaxAttempts > MaxTaskRetries {
+		return fmt.Errorf("converter: task retries must be between 0 and %d", MaxTaskRetries)
 	}
 
 	if o.Limits.MaxInputSize < 0 || o.Limits.MaxOutputSize < 0 {

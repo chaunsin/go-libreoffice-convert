@@ -51,14 +51,14 @@ LO 通过 `file://` URL 读写，因此路径必须对 **LO 进程**可见且一
 - 对源目录有读权限、对目标目录有写权限，导出临时文件与目标**同目录同 FS**（原子替换要求）；
 - 源/目标路径经目录白名单解析后传入（开启白名单时，`..` 穿越与符号链接目录按解析后的绝对路径判定）。
 
-不支持跨主机路径搬运、也不实现 LO 侧零落地流式；字节流输入由 SDK 先写入私有临时目录再交给 LO。
+配置 `Remote.SharedPaths` 可将客户端挂载根转换为 LO 主机的路径。配置 `Remote.TransferFiles` 可通过 SSH 隧道传输 UNO 输入输出回调数据，客户端路径由 SDK 打开和发布。CLI 使用 `--remote --ssh-address HOST:22 --ssh-user USER --ssh-key KEY --ssh-known-hosts FILE --transfer-files`。
 
 ## 3. 临时目录与配额
 
 | 项 | 建议 |
 | --- | --- |
 | `TempDir` | 独占、可写、`0700`；SDK 自建时 `Close` 自动删除。容器场景挂 tmpfs/emptyDir 并保证 SDK 与 LO 都能读 |
-| `TempFileQuota` | **≥ `MaxWorkers × 典型输入大小` 并留余量**；过小会造成 hold-and-wait 背压（可 `ctx` 取消但不自愈）。**导出临时文件也计入 staging 配额**（导出看门狗按观测增长计费），估算须包含导出增量 |
+| `TempFileQuota` | 至少容纳单项输入与输出，并为其他在途输出留余量。未知长度的读取器任务等候当前暂存时段释放，支持 `ctx` 取消。**导出临时文件也计入配额** |
 | `MaxTempFileSize` / `MaxInputSize` / `MaxOutputSize` | 按业务上限设置，防止超大输入撑爆磁盘。`MaxOutputSize` 默认 **512MiB**（`WithLimits(..., 0, ...)` 显式关闭）；导出看门狗在 LO 写入过程中超限即提前中止导出 |
 | 清理 | 所有任务路径结束即清理；部署侧仍应监控目录残留作为兜底告警 |
 
@@ -67,7 +67,7 @@ LO 通过 `file://` URL 读写，因此路径必须对 **LO 进程**可见且一
 - 默认 10s 周期探活、5s 超时、连续 3 次失败触发重连；重连全量重建会话对象链与能力表，并通过「可接受新加载」探针（Desktop 组件计数为 0）才回池。
 - 探针发现**未重启的同一 LO 仍有残留文档**时，Worker 保持摘除、不放行新任务：**Remote 模式**需部署系统 kill-restart Runtime（SDK 只关连接、不杀远程进程）；**Standalone 模式**由 SDK 管理自有进程（按 `RestartLimit` 重启、进程组回收），重启次数耗尽后该 worker 保持下线并记录结构化日志。
 - 重连次数或总窗口任一耗尽 → 公共错误码 `WORKER_UNHEALTHY`（引擎内部 `WORKER_UNAVAILABLE`），等待外部编排恢复；不会无限挂起、不会静默丢弃任务。
-- 超时任务一律摘除、不默认重试（v1.0 无任务级重试；引擎 `RetryPolicy` 非零值在 `New` 即报 "task retry not implemented in v1.0"，FR-13 延期 v1.1）。
+- 超时任务一律摘除。`Config.Retry` 仅重放租用后确认连接中断、尚未调用 LibreOffice 的文件型任务，且要求另一个空闲 Worker。
 
 ## 4.1 加密文档与密码（部署侧注意）
 
@@ -94,6 +94,28 @@ LibreOffice 是复杂解析引擎；处理外部上传文档时**必须**配合�
 - `task_status=unknown` 或 `Metrics().TasksUnknown` 增长（导出派发点之后效果未确认，是 `TasksFailed` 的子集）：**先检查目标路径再决定是否重试，不要盲目重试**；
 - `Metrics().TempFilesLive` 长期非零、`BackpressureNs` 快速增长（`Metrics()` 在 `Close` 后仍可读，便于报告最终资源占用）；
 - `Capabilities()` 报错（能力探测失败不降级）或 Runtime 版本偏离矩阵。
+
+`lo-convert serve` 在 loopback 提供 `/metrics`。以下 OpenTelemetry Collector 配置使用 Prometheus receiver 采集并通过 OTLP/HTTP 转发。
+
+```yaml
+receivers:
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: lo-convert
+          static_configs:
+            - targets: [127.0.0.1:8080]
+exporters:
+  otlp_http:
+    endpoint: https://telemetry.example.net:4318
+service:
+  pipelines:
+    metrics:
+      receivers: [prometheus]
+      exporters: [otlp_http]
+```
+
+将 Collector 配置为与 HTTP 服务共用 loopback 的运行环境。指标仅包含聚合计数与 gauge。文档名、端点地址和回调凭证均不作为标签。
 
 ## 7. 升级与兼容
 

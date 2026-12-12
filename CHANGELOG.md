@@ -5,13 +5,17 @@
 
 > 条目标题不带 `v` 前缀（`## [1.0.0]`），对应的 git tag 为 `v1.0.0`（`docs/release.md` §1 的前缀约定）。
 
-## [1.0.0] - 未发布（待维护者创建 tag `v1.0.0`）
+## [1.0.0] - 未发布
 
 首个正式发布版本。纯 Go 实现的 LibreOffice 文档转换 SDK（根包 `loconvert`）与 CLI（`cmd/lo-convert`），
 通过 UNO/URP 二进制协议与 LibreOffice 常驻长连接通信，无需 CGO、Python-UNO 或 Java。
 
 ### 新增（Added）
 
+- `Config.Retry` 及 `TaskRetries`/`TasksRetried`，支持任务派发前的有限重试。
+- `Request.DirectStream`、SSH 文件传输和共享目录映射。Pipe 地址使用 `pipe://NAME`，端点可配置各自的传输。
+- Standalone RSS 超限回收、Windows Job Object、周期能力刷新与部署侧身份信息。
+- 首页 PDF 预览、Writer/Calc/Impress 文本提取、HTTP 同步转换和 Prometheus 指标。兼容 OpenTelemetry Collector 的 Prometheus receiver。
 - **两种运行模式**：Standalone（SDK 自动发现、启动并回收本机 LibreOffice 进程）与 Remote（SSH 隧道或自定义 `transport.Transport`）。
 - **四种调用入口**：`Convert`、`ConvertBatch`（等长同序）、`ConvertStream`（`<-chan *Request` → `<-chan *Result`）、`ConvertIter`（`iter.Seq2`）。
 - **流式 IO**：`Request.SourceReader` / `Request.DestinationWriter`，私有 staging 目录、临时文件配额与可取消背压。
@@ -49,9 +53,6 @@
 - 实测记录以 `docs/compatibility.md` 为准（矩阵、长稳、基准、故障场景与质量门）。
 - 本轮新增的 `windows-smoke` 与 `ssh-e2e` CI 阻断作业、以及 26.2.7.2 破坏性用例 step 的结论，同样以 `docs/compatibility.md` 的回填为准；未验证项不写入本文。
 
-### 1.0 不包含（Not included）
+### 首发验收
 
-- **任务级重试**（PRD-001 FR-13）：延期至 v1.1。引擎 `RetryPolicy` 仍为 fail-fast（非零值在 `New()` 报错），根包 `Config` 不暴露重试字段，`Metrics` 不含重试计数。
-- RSS / `MaxMemoryBytes` 回收（D16 延期结论不变）。
-- Windows Job Objects 进程树回收；Windows 下 `GracefulSignal` 仍为 `Kill`（已知限制）。
-- LibreOffice 27.2.x 矩阵切换（待 27.2.0 正式发布）。
+任务级重试、RSS 回收、FR-18 后续候选、Windows 生命周期及兼容矩阵切换均纳入首发验收。以 [SPEC-006 §12](docs/spec/spec-006-v1.0-release-readiness.md#12-首次发布验收清单2026-12-12) 的逐项证据为准。

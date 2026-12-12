@@ -8,7 +8,7 @@
 
 - 字节流输入必须先完整写入 SDK 私有临时目录才能交给 LO 加载；
 - 「流式」指**调用方数据与结果逐项流动**（输入 reader 分块读、输出 writer 分块写、结果逐项返回），**不等于 LO 内部零落地**；
-- LO 侧零落地流式（`XInputStream`/`XOutputStream` 反向回调）属 FR-18 后续候选，须独立提案。
+- `Request.DirectStream` 使用 `XInputStream`、`XSeekable` 和 `XOutputStream` 回调，输入与校验后的输出在 Go 侧受限缓冲。LibreOffice 的 PDF 过滤器仍创建自身临时文件。需要限制临时写入介质时，在部署侧将 LibreOffice 的临时目录放在内存文件系统。
 
 ## 2. 三级数据通道（FR-20）
 
@@ -45,7 +45,7 @@
 - 所有路径（成功、失败、超时、取消、close veto）任务结束即清理 staged 输入与临时输出；M4 的 1000 次稳定性与三通道基准均实测残留为 0。
 - 未注册输出格式校验降级为「存在且非空」并在 `Result.OutputValidated=false` 标注。
 
-⚠️ **配额边界**：`TempFileQuota < MaxWorkers × 典型输入大小` 会让并发任务各占住部分配额又互相等待（hold-and-wait）。等待可 `ctx` 取消，但任务不会自愈完成；部署必须留足余量。详见 [兼容性记录](compatibility.md#23-配置边界本轮发现)。
+读取器型任务按转换器排队取得暂存时段，并持有时段至清理完成。大小未知的输入由此避免同时持有部分配额并相互等待。等候支持 context 取消。单文件自身超额时立即失败。独立的路径请求继续使用 Worker 并发限制。
 
 ## 5. 配置（FR-20）
 

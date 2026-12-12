@@ -27,10 +27,37 @@ type tempSpace struct {
 	files  int
 	freed  chan struct{}
 	waitNs atomic.Int64
+	// A reader has no reliable size ahead of time. Hold its turn until its
+	// staged input and export have both been cleaned up.
+	stageTurn chan struct{}
 }
 
 func newTempSpace(dir string, quota int64) *tempSpace {
-	return &tempSpace{dir: dir, quota: quota, freed: make(chan struct{})}
+	return &tempSpace{
+		dir: dir, quota: quota, freed: make(chan struct{}), stageTurn: make(chan struct{}, 1),
+	}
+}
+
+func (t *tempSpace) acquireStageTurn(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	select {
+	case t.stageTurn <- struct{}{}:
+		return nil
+	default:
+	}
+
+	start := time.Now()
+	defer func() { t.waitNs.Add(int64(time.Since(start))) }()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case t.stageTurn <- struct{}{}:
+		return nil
+	}
 }
 
 // reserve waits until n more bytes fit under the quota, then adds them. It is
@@ -45,7 +72,7 @@ func (t *tempSpace) reserve(ctx context.Context, n int64) error {
 	for {
 		t.mu.Lock()
 
-		if t.used+n <= t.quota {
+		if n <= t.quota-t.used {
 			t.used += n
 			t.mu.Unlock()
 			return nil
@@ -58,6 +85,7 @@ func (t *tempSpace) reserve(ctx context.Context, n int64) error {
 
 		select {
 		case <-ctx.Done():
+			t.waitNs.Add(int64(time.Since(waitStart)))
 			return ctx.Err()
 		case <-ch:
 		}
@@ -77,7 +105,7 @@ func (t *tempSpace) reserveNow(n int64) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	if t.used+n > t.quota {
+	if n > t.quota-t.used {
 		return false
 	}
 
@@ -283,6 +311,10 @@ func (c *Converter) stageCopy(ctx context.Context, r io.Reader) (*stagedFile, er
 
 			if c.opts.Limits.MaxInputSize > 0 && nextTotal > c.opts.Limits.MaxInputSize {
 				return fail(fmt.Errorf("%w: input exceeds %d bytes", ErrInvalidRequest, c.opts.Limits.MaxInputSize))
+			}
+
+			if nextTotal > c.temp.quota {
+				return fail(fmt.Errorf("%w: staged input exceeds %d-byte quota", ErrIO, c.temp.quota))
 			}
 
 			if err := c.temp.reserve(ctx, int64(n)); err != nil {

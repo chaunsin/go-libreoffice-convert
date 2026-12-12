@@ -34,10 +34,10 @@ const (
 	cleanupTimeout = 10 * time.Second
 )
 
-// convert runs one task on the worker worker. Every failure path releases the
+// convert runs one attempt on a worker. Every failure path releases the
 // worker (drained — v1.0 arbitration lets the health checker decide reuse,
 // spec §2.5) and removes all temporary files it created.
-func (c *Converter) convert(ctx context.Context, req Request) Result {
+func (c *Converter) convert(ctx context.Context, req Request, worker *workerpkg.Worker) Result {
 	start := time.Now()
 	res := Result{
 		Source:      req.Source,
@@ -51,6 +51,19 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	// keep the worker reusable immediately, while protocol/connection/
 	// timeout/cleanup failures drain it for health-check arbitration.
 	drained := false
+
+	defer func() {
+		if worker == nil {
+			return
+		}
+
+		if drained {
+			c.p.Drain(worker)
+		} else {
+			c.p.Release(worker)
+		}
+	}()
+
 	// exportDispatched flips right before storeToURL is sent; failures from
 	// that point on may have taken effect remotely (StatusUnknown).
 	exportDispatched := false
@@ -75,15 +88,28 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	}
 
 	// 2. Byte-stream inputs are staged into the private directory (FR-20).
-	var staged *stagedFile
+	var (
+		staged      *stagedFile
+		directInput []byte
+	)
 
-	if req.SourceReader != nil {
-		sf, stageErr := c.stage(ctx, req.SourceReader)
-		if stageErr != nil {
+	direct := req.DirectStream || c.opts.TransferFiles
+
+	if req.SourceReader != nil || direct {
+		if stageErr := c.temp.acquireStageTurn(ctx); stageErr != nil {
 			return fail(OpStage, stageErr)
 		}
+		defer func() { <-c.temp.stageTurn }()
 
-		staged = sf
+		if direct {
+			directInput, err = c.readTransferInput(ctx, req.SourceReader, srcRef)
+		} else {
+			staged, err = c.stage(ctx, req.SourceReader)
+		}
+
+		if err != nil {
+			return fail(OpStage, err)
+		}
 	}
 
 	defer func() {
@@ -104,24 +130,27 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	}()
 
 	// 3. Worker lease.
-	worker, err := c.p.Acquire(ctx)
-	if err != nil {
-		return fail(OpAcquire, err)
+	if worker == nil {
+		worker, err = c.p.Acquire(ctx)
+		if err != nil {
+			return fail(OpAcquire, err)
+		}
 	}
 
 	res.Worker = worker.Endpoint()
 
-	defer func() {
-		if drained {
-			c.p.Drain(worker)
-		} else {
-			c.p.Release(worker)
-		}
-	}()
-
 	session, ok := worker.UnoSession()
 	if !ok {
 		return fail(OpAcquire, errors.New("converter: worker session is not backed by uno"))
+	}
+
+	if raw := session.RawConn(); raw != nil && c.opts.Retry.MaxAttempts > 0 && !direct &&
+		req.SourceReader == nil && req.DestinationWriter == nil {
+		if connectionErr := raw.TerminalError(); connectionErr != nil {
+			failed := fail(OpAcquire, connectionErr)
+			failed.retryBeforeDispatch = errors.Is(failed.Err, ErrConnection)
+			return failed
+		}
 	}
 
 	// 4. The task binds the capability snapshot taken at acquisition (FR-04).
@@ -132,12 +161,29 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 
 	// 5. Temporary output beside the destination (same filesystem) or in the
 	// private directory for writer-mode tasks.
-	tmpOut, err := c.exportTemp(req)
-	if err != nil {
-		return fail(OpExport, err)
-	}
+	var (
+		tmpOut    string
+		streamOut *uno.OutputStream
+	)
 
-	tempFiles = append(tempFiles, tmpOut)
+	switch {
+	case req.ExtractText:
+		// Text extraction shares the load and cleanup path with conversion.
+	case direct:
+		limit := c.temp.quota
+		if outputCap := c.opts.Limits.MaxOutputSize; outputCap > 0 {
+			limit = min(limit, outputCap)
+		}
+
+		streamOut = uno.NewOutputStream(limit)
+	default:
+		tmpOut, err = c.exportTemp(req)
+		if err != nil {
+			return fail(OpExport, err)
+		}
+
+		tempFiles = append(tempFiles, tmpOut)
+	}
 
 	// 6. Load. If a policy is injected (request-level overrides config-level),
 	// export a fresh XInteractionHandler for this task and pass its OID in the
@@ -153,7 +199,12 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 
 	if policy != nil {
 		if raw := session.RawConn(); raw != nil {
-			handler = interaction.NewInteraction(ctx, raw, policy, c.log)
+			handler = interaction.NewInteraction(ctx, raw, interaction.PolicyFunc(func(ctx context.Context, event interaction.Event) interaction.Response {
+				if event.Type == uno.NameClashResolveRequest.Name && !req.Overwrite {
+					return interaction.Response{Choice: interaction.ChoiceAbort}
+				}
+				return policy.Handle(ctx, event)
+			}), c.log)
 
 			handlerOID, err = session.Export(handler)
 			if err != nil {
@@ -179,14 +230,28 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	// file:// URL to LibreOffice. This minimizes the B2 read-side TOCTOU window:
 	// between validateRequest and here the worker was acquired, the export temp
 	// created and the interaction handler exported — all potential swap points.
-	srcPath, err := c.sourcePath(staged, srcRef)
-	if err != nil {
-		return fail(OpValidate, err)
-	}
+	srcURL := directStreamURL
 
-	srcURL, err := uno.FileURL(srcPath)
-	if err != nil {
-		return fail(OpLoad, err)
+	var srcPath string
+
+	if direct {
+		oid, exportErr := session.Export(uno.NewInputStream(directInput))
+		if exportErr != nil {
+			return fail(OpLoad, exportErr)
+		}
+		defer session.Unexport(oid)
+
+		lprops = append(lprops, streamProperty("InputStream", oid, uno.XInputStream))
+	} else {
+		srcPath, err = c.sourcePath(staged, srcRef)
+		if err != nil {
+			return fail(OpValidate, err)
+		}
+
+		srcURL, err = c.fileURL(srcPath)
+		if err != nil {
+			return fail(OpLoad, err)
+		}
 	}
 
 	loadStart := time.Now()
@@ -219,6 +284,35 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 		}
 	}()
 
+	if req.ExtractText {
+		limit := int64(16 << 20)
+		if outputCap := c.opts.Limits.MaxOutputSize; outputCap > 0 {
+			limit = min(limit, outputCap)
+		}
+
+		sections, readErr := doc.ExtractText(ctx, limit)
+		if readErr != nil {
+			switch {
+			case errors.Is(readErr, uno.ErrTextLimit):
+				readErr = errors.Join(ErrOutputInvalid, readErr)
+			case errors.Is(readErr, uno.ErrUnsupportedInterface):
+				readErr = errors.Join(ErrUnsupportedFormat, readErr)
+			}
+			return fail(OpLoad, readErr)
+		}
+
+		if closeErr := closeDocument(doc, c.log); closeErr != nil {
+			return fail(OpClose, closeErr)
+		}
+
+		closed = true
+		res.Text = sections
+		res.Duration = time.Since(start)
+		res.Status = StatusSucceeded
+		c.logResult(res)
+		return res
+	}
+
 	// 7. Filter resolution (FR-04: load first, resolve second).
 	filter, op, err := c.resolveFilter(ctx, doc, caps, session, srcPath, srcRef, req, res.Format)
 	if err != nil {
@@ -228,21 +322,44 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	res.FilterName = filter.Name
 
 	// 8. Export to the temporary output.
-	dstURL, err := uno.FileURL(tmpOut)
-	if err != nil {
-		return fail(OpExport, err)
-	}
-
 	sprops, err := storeProps(filter.Name, req.FilterData, req.StoreOptions)
 	if err != nil {
 		return fail(OpExport, err)
 	}
 
-	exportDispatched = true
+	sprops = withInteractionHandler(sprops, handlerOID)
 
-	exportDuration, held, err := c.exportWithWatchdog(ctx, doc, dstURL, sprops, tmpOut)
-	res.ExportDuration = exportDuration
-	exportHeld = held
+	var directOutput []byte
+
+	if direct {
+		oid, exportErr := session.Export(streamOut)
+		if exportErr != nil {
+			return fail(OpExport, exportErr)
+		}
+		defer session.Unexport(oid)
+
+		sprops = append(sprops, streamProperty("OutputStream", oid, uno.XOutputStream))
+		exportDispatched = true
+		exportStart := time.Now()
+		err = storeToURL(ctx, doc, directStreamURL, sprops)
+		res.ExportDuration = time.Since(exportStart)
+		c.m.exported(res.ExportDuration)
+
+		var sinkErr error
+
+		directOutput, sinkErr = streamOut.Result()
+		if sinkErr != nil {
+			err = errors.Join(ErrOutputInvalid, sinkErr)
+		}
+	} else {
+		dstURL, urlErr := c.fileURL(tmpOut)
+		if urlErr != nil {
+			return fail(OpExport, urlErr)
+		}
+
+		exportDispatched = true
+		res.ExportDuration, exportHeld, err = c.exportWithWatchdog(ctx, doc, dstURL, sprops, tmpOut)
+	}
 
 	if err != nil {
 		return fail(OpExport, err)
@@ -256,16 +373,25 @@ func (c *Converter) convert(ctx context.Context, req Request) Result {
 	closed = true
 
 	// 10. Output validation (FR-06).
-	size, validated, err := c.validateOutput(tmpOut, formatKey(res.Format, filter))
+	format := formatKey(res.Format, filter)
+	if direct {
+		res.Size, res.OutputValidated, err = validateDirectOutput(directOutput, format)
+	} else {
+		res.Size, res.OutputValidated, err = c.validateOutput(tmpOut, format)
+	}
+
 	if err != nil {
 		return fail(OpValidate, err)
 	}
 
-	res.Size = size
-	res.OutputValidated = validated
-
 	// 11. Finalize: atomic replace or stream out.
-	if err := c.finalizeOutput(ctx, tmpOut, req.Destination, req.DestinationWriter, req.Overwrite, srcRef); err != nil {
+	if direct {
+		err = c.publishTransferOutput(ctx, req, srcRef, directOutput)
+	} else {
+		err = c.finalizeOutput(ctx, tmpOut, req.Destination, req.DestinationWriter, req.Overwrite, srcRef)
+	}
+
+	if err != nil {
 		return fail(OpFinalize, err)
 	}
 
@@ -377,6 +503,20 @@ func (c *Converter) exportWithWatchdog(
 		// storeToURL observed.
 		err = watched.err
 	}
+	// A short export can finish before the first poll. Charge its final size
+	// while the export file is still live. The normal validation step handles
+	// missing files and output size/signature errors.
+	if err == nil {
+		if info, statErr := os.Stat(tmpOut); statErr == nil && info.Size() > watched.held {
+			if limit := c.opts.Limits.MaxOutputSize; limit > 0 && info.Size() > limit {
+				err = fmt.Errorf("%w: output exceeds %d bytes", ErrOutputInvalid, limit)
+			} else if c.temp.reserveNow(info.Size() - watched.held) {
+				watched.held = info.Size()
+			} else {
+				err = fmt.Errorf("%w: export temp needs %d bytes, staging quota is %d", ErrIO, info.Size(), c.temp.quota)
+			}
+		}
+	}
 	return duration, watched.held, err
 }
 
@@ -474,17 +614,21 @@ func uncertainStage(op string) bool {
 // sources the returned sourceRef is threaded to sourcePath and re-verified
 // immediately before the load; for byte-stream sources it is nil.
 func (c *Converter) validateRequestWithSource(req Request) (*sourceRef, error) {
+	if req.DirectStream && (req.SourceReader == nil || req.DestinationWriter == nil) {
+		return nil, fmt.Errorf("%w: direct streaming requires both a source reader and a destination writer", ErrInvalidRequest)
+	}
+
 	if err := ValidatePropertyMaps(req); err != nil {
 		return nil, err
 	}
 
 	format := uno.NormalizeFormat(req.Format)
 
-	if format == "" && req.FilterName == "" {
+	if !req.ExtractText && format == "" && req.FilterName == "" {
 		return nil, fmt.Errorf("%w: Format and FilterName are both empty", ErrInvalidRequest)
 	}
 
-	if !req.AutoDetectFilter && req.FilterName == "" {
+	if !req.ExtractText && !req.AutoDetectFilter && req.FilterName == "" {
 		return nil, fmt.Errorf(
 			"%w: AutoDetectFilter is disabled without FilterName (set AutoDetectFilter: true or choose a FilterName)",
 			ErrInvalidRequest,
@@ -495,7 +639,7 @@ func (c *Converter) validateRequestWithSource(req Request) (*sourceRef, error) {
 		return nil, fmt.Errorf("%w: exactly one of Source or SourceReader is required", ErrInvalidRequest)
 	}
 
-	if (req.Destination == "") == (req.DestinationWriter == nil) {
+	if !req.ExtractText && (req.Destination == "") == (req.DestinationWriter == nil) {
 		return nil, fmt.Errorf("%w: exactly one of Destination or DestinationWriter is required", ErrInvalidRequest)
 	}
 

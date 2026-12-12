@@ -7,6 +7,7 @@ package platform
 
 import (
 	"bufio"
+	"errors"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -70,6 +71,31 @@ func TestSetProcessGroupNilSysProcAttr(t *testing.T) {
 
 	if !cmd.SysProcAttr.Setpgid {
 		t.Error("Setpgid is false, want true")
+	}
+}
+
+func TestManagedProcessTreeRSS(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestProcessHelper$") //nolint:gosec // Only starts this test binary with a fixed helper pattern.
+
+	cmd.Env = append(os.Environ(), "GO_WANT_PLATFORM_HELPER=sleep")
+
+	tree, err := StartProcessTree(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = KillGroup(cmd.Process)
+		_ = cmd.Wait()
+		_ = tree.Close()
+	}()
+
+	rss, err := tree.ResidentBytes(t.Context())
+	if errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EPERM) {
+		t.Skipf("host sandbox prevents RSS sampling: %v", err)
+	}
+
+	if err != nil || rss <= 0 {
+		t.Fatalf("owned process RSS = %d, %v", rss, err)
 	}
 }
 

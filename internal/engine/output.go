@@ -272,25 +272,15 @@ func (c *Converter) finalizeOutput(ctx context.Context, tmp, destination string,
 }
 
 // replaceFile renames tmp onto destination. POSIX rename replaces the target
-// atomically; Windows cannot overwrite an existing target with os.Rename, so
-// it degrades to remove-then-rename (FR-06 / A4: compile-verified only). The
-// payload is synced before the rename and the parent directory after it, so a
-// crash cannot leave the destination pointing at unsynced data.
+// in place. Windows uses Go's same-volume MoveFileEx replacement. If the move
+// fails, the old destination remains intact. Sync the payload before the
+// replacement and the directory afterwards on systems that support it.
 func replaceFile(tmp, dst string) error {
 	if err := syncFile(tmp); err != nil {
 		return fmt.Errorf("converter: sync export %q: %w", tmp, err)
 	}
 
-	err := os.Rename(tmp, dst)
-	if err != nil && runtime.GOOS == "windows" && errors.Is(err, os.ErrExist) {
-		if rmErr := os.Remove(dst); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			return rmErr
-		}
-
-		err = os.Rename(tmp, dst)
-	}
-
-	if err != nil {
+	if err := os.Rename(tmp, dst); err != nil {
 		return err
 	}
 

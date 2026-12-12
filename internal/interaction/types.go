@@ -53,7 +53,10 @@ type Event struct {
 	// ("PASSWORD_CREATE"/"PASSWORD_ENTER"/"PASSWORD_REENTER"), else empty.
 	Mode string
 	// Continuations lists the canonical continuation interface names LO offered.
-	Continuations []string
+	Continuations       []string
+	Host                string
+	CertificateValidity int32
+	ClashingName        string
 }
 
 // Choice is the continuation a policy selects.
@@ -68,6 +71,7 @@ const (
 	ChoiceAbort
 	ChoiceRetry
 	ChoicePassword
+	ChoiceAuthenticate
 )
 
 // Response is a policy's answer to an Event. For ChoicePassword, Password is
@@ -75,6 +79,7 @@ const (
 type Response struct {
 	Choice   Choice
 	Password string
+	Username string
 }
 
 // Policy is the strategy abstraction implemented by built-in policies and by

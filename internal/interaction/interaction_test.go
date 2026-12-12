@@ -145,6 +145,84 @@ type replyCall struct {
 	method *unotype.Method
 }
 
+func TestExplicitInteractionContinuations(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		event    Event
+		response Response
+		selected *unotype.Type
+	}{
+		{
+			"credentials",
+			Event{Type: uno.AuthenticationRequest.Name, Host: "documents.example"},
+			Response{Choice: ChoiceAuthenticate, Username: "account", Password: "fixture"},
+			uno.SupplyAuthentication,
+		},
+		{
+			"missing host",
+			Event{Type: uno.URLAuthenticationRequest.Name},
+			Response{Choice: ChoiceAuthenticate, Password: "fixture"},
+			uno.XInteractionAbort,
+		},
+		{
+			"certificate approved",
+			Event{Type: uno.CertificateValidationRequest.Name, Host: "documents.example"},
+			Response{Choice: ChoiceApprove},
+			uno.XInteractionApprove,
+		},
+		{
+			"certificate default",
+			Event{Type: uno.CertificateValidationRequest.Name, Host: "documents.example"},
+			Response{},
+			uno.XInteractionAbort,
+		},
+		{"replace", Event{Type: uno.NameClashResolveRequest.Name}, Response{Choice: ChoiceApprove}, uno.ReplaceExisting},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			caller := &explicitCaller{}
+
+			h := NewInteraction(t.Context(), caller, nil, nil)
+			defer h.Close()
+
+			refs := []any{unotype.Interface{OID: "one", Type: uno.XInteractionContinuation}}
+			if !h.selectExplicitContinuation(t.Context(), test.event, refs, test.response) || caller.selected != test.selected {
+				t.Fatalf("selected %v, want %v", caller.selected, test.selected)
+			}
+
+			if test.selected == uno.SupplyAuthentication && (!caller.userSet || !caller.passwordSet) {
+				t.Fatal("authentication continuation was selected without credentials")
+			}
+
+			if test.selected != uno.SupplyAuthentication && (caller.userSet || caller.passwordSet) {
+				t.Fatal("credentials supplied outside an explicit authentication answer")
+			}
+		})
+	}
+}
+
+type explicitCaller struct {
+	selected             *unotype.Type
+	userSet, passwordSet bool
+}
+
+func (c *explicitCaller) Call(_ context.Context, oid string, iface *unotype.Type, method *unotype.Method, args []any) (any, []any, error) {
+	switch method {
+	case unotype.MethodQueryInterface:
+		return unotype.Any{Type: iface, Value: unotype.Interface{OID: oid}}, nil, nil
+	case uno.CanSetUser, uno.CanSetAuthPassword:
+		return true, nil, nil
+	case uno.SetAuthUser:
+		c.userSet = args[0] == "account"
+	case uno.SetAuthPassword:
+		c.passwordSet = args[0] == "fixture"
+	case uno.Select:
+		c.selected = iface
+	}
+	return nil, nil, nil
+}
+
+func (*explicitCaller) SendReplyAsync(string, *unotype.Method, any, bool) error { return nil }
+
 func (c *scriptedCaller) Call(_ context.Context, _ string, iface *unotype.Type, m *unotype.Method, args []any) (any, []any, error) {
 	c.mu.Lock()
 

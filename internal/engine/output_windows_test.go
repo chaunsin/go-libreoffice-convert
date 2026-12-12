@@ -9,15 +9,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
 // TestReplaceFileWindowsExistingTarget publishes a staged export onto a
 // destination that already exists (AC-119). replaceFile must succeed and the
-// destination must carry the new payload. The bare os.Rename probe records
-// whether the remove-then-rename fallback in replaceFile is reachable at all
-// on this Go/Windows build: Go renames with MoveFileEx(MOVEFILE_REPLACE_EXISTING),
-// which is expected to replace silently instead of returning os.ErrExist.
+// destination must carry the new payload.
 func TestReplaceFileWindowsExistingTarget(t *testing.T) {
 	dir := t.TempDir()
 
@@ -44,22 +42,29 @@ func TestReplaceFileWindowsExistingTarget(t *testing.T) {
 		t.Fatalf("staged temp %s survived the replace (err=%v)", tmp, err)
 	}
 
-	// AC-119 reachability evidence for the remove-then-rename fallback.
-	probeTmp := filepath.Join(dir, "probe.tmp")
-	probeDst := filepath.Join(dir, "probe.pdf")
+}
 
-	writeFile(t, probeTmp, "probe-new")
-	writeFile(t, probeDst, "probe-old")
-
-	switch err := os.Rename(probeTmp, probeDst); {
-	case err == nil:
-		t.Log("AC-119: bare os.Rename replaced an existing target without error; " +
-			"the os.ErrExist fallback branch in replaceFile is NOT reachable on this build")
-	case errors.Is(err, os.ErrExist):
-		t.Log("AC-119: bare os.Rename returned os.ErrExist; " +
-			"the remove-then-rename fallback branch in replaceFile IS reachable")
-	default:
-		t.Logf("AC-119: bare os.Rename returned %v (neither nil nor os.ErrExist)", err)
+func TestReplaceFileWindowsLockedTarget(t *testing.T) {
+	dir := t.TempDir()
+	tmp, dst := filepath.Join(dir, "new.tmp"), filepath.Join(dir, "out.pdf")
+	writeFile(t, tmp, "new")
+	writeFile(t, dst, "old")
+	path, err := syscall.UTF16PtrFromString(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := syscall.CreateFile(path, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil,
+		syscall.OPEN_EXISTING, syscall.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.CloseHandle(handle) }()
+	if err := replaceFile(tmp, dst); err == nil {
+		t.Fatal("replacement succeeded while the target denied delete sharing")
+	}
+	data, err := os.ReadFile(dst)
+	if err != nil || string(data) != "old" {
+		t.Fatalf("failed replacement changed the target: %q, %v", data, err)
 	}
 }
 

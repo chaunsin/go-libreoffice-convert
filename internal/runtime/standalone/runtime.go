@@ -65,11 +65,12 @@ type workerDirs struct {
 }
 
 type worker struct {
-	id       string
-	port     int
-	dirs     workerDirs
-	proc     *process // guarded by Runtime.mu
-	restarts int      // guarded by Runtime.mu
+	id        string
+	port      int
+	dirs      workerDirs
+	proc      *process // guarded by Runtime.mu
+	restarts  int      // guarded by Runtime.mu
+	recycling bool     // a requested restart does not count as a crash
 }
 
 // New validates the configuration and discovers the executable. It does not
@@ -223,6 +224,73 @@ func (r *Runtime) Endpoints() []string {
 
 // Transport returns the loopback TCP transport (design.md §3.3).
 func (r *Runtime) Transport() transport.Transport { return r.tr }
+
+// RecycleAboveRSS runs only while the caller has drained this endpoint.
+// The supervisor owns starting and publishing the next process generation.
+func (r *Runtime) RecycleAboveRSS(ctx context.Context, addr string, limit int64) (bool, error) {
+	r.mu.Lock()
+
+	var w *worker
+
+	for _, candidate := range r.workers {
+		if endpoint(candidate.port) == addr {
+			w = candidate
+			break
+		}
+	}
+
+	if w == nil || w.proc == nil || r.closing {
+		r.mu.Unlock()
+		return false, nil
+	}
+
+	current := w.proc
+	r.mu.Unlock()
+
+	rss, err := current.tree.ResidentBytes(ctx)
+	if err != nil || rss <= limit {
+		return false, err
+	}
+
+	r.mu.Lock()
+	if r.closing || w.proc != current || w.recycling {
+		r.mu.Unlock()
+		return false, nil
+	}
+
+	w.recycling = true
+	r.mu.Unlock()
+
+	if err := current.stop(r.cfg.ShutdownTimeout); err != nil {
+		r.mu.Lock()
+		if w.proc == current {
+			w.recycling = false
+		}
+		r.mu.Unlock()
+		return true, err
+	}
+
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		r.mu.Lock()
+		replaced := w.proc != current
+		r.mu.Unlock()
+
+		if replaced {
+			return true, nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return true, ctx.Err()
+		case <-r.stopCh:
+			return true, nil
+		case <-ticker.C:
+		}
+	}
+}
 
 // Close terminates only the processes this runtime started and removes the
 // session directory (design.md §6.7). It first stops supervision so no worker

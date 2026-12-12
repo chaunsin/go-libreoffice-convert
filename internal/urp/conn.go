@@ -389,6 +389,15 @@ func (c *Conn) Close() error {
 	return c.nc.Close()
 }
 
+// TerminalError returns a locally confirmed connection failure without sending
+// a request. A nil result does not guarantee that a subsequent call can start.
+func (c *Conn) TerminalError() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.err
+}
+
 // CurrentContextMode reports whether the peer agreed to the CurrentContext
 // protocol property.
 func (c *Conn) CurrentContextMode() bool {

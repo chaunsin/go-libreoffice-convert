@@ -257,15 +257,21 @@ LO_TEST_ENDPOINT=127.0.0.1:2002 LO_TEST_ENDPOINTS=127.0.0.1:2008,127.0.0.1:2009 
 
 ## 9. 已知限制
 
-- LO 侧恒经 `file://`，不实现 LO 内部零落地流式（FR-18 候选）；字节流 IO（`Request.SourceReader`/`DestinationWriter`）已是根包公共 API，但输入仍先 staging 到私有临时文件再交 LO（见 [流式与缓冲策略](streaming.md)）。
+- 字节流 IO 默认使用文件通道。设置 `Request.DirectStream` 并同时提供 `SourceReader` 和 `DestinationWriter`，转换引擎通过 UNO 流回调传输输入和校验后的输出，内存缓冲受配置限制。LibreOffice 过滤器与 profile 有各自的临时目录行为。
 - 加密/损坏文档的判定以**交互通道的三态证据**为主：注入 `InteractionHandler` 后，LO 通过 UNO `XInteractionHandler` 回调发起密码请求，SDK 可程序化应答；`PASSWORD_REENTER` 会精确区分 `WRONG_PASSWORD`。未注入策略时退化到有界的 CFB 目录流名 / ODF manifest 兜底探测，行为与 v1.0 一致。旧版「损坏 `.doc` 因 OLE2 magic 被误判为加密」的限制已在 M6 修复（见 [M6 报告](reports/m6-interaction-report.md)）。
 - 人工交互（弹窗/等待 stdin）仍不支持；交互策略是程序化的 UNO 回调应答。静态密码 `Request.Password` 与策略注入可共存；密码不进入日志、`InteractionEvent` 或错误文本。加密的 legacy `.doc`（Word 自有加密）不携带 `EncryptionInfo` 流，只能靠交互通道识别，CFB 兜底不覆盖它。
-- `VersionInfo.BuildID` 与 `RuntimeInfo.Platform`/`Capabilities.Platform` **恒空**：无稳定远程 UNO 来源（references 裁剪树不含 officecfg/Setup.xcs，Setup 模式无稳定的远端 platform/OS 属性），不用客户端本地安装事实冒充远端真相（镜像 BuildID 的 M2 决策，PRD H8）。
-- 任务级重试 v1.0 不实现（FR-13 延期 v1.1）：引擎 `RetryPolicy` 仅接受零值，非零值在 `New` 即报 "task retry not implemented in v1.0"（fail-fast，不静默忽略）；根包 `Config` 不暴露重试字段。
-- Worker 回收仅实现次数/生命周期两阈值（`PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime`）；design.md §19 的 RSS/`MaxMemoryBytes` 阈值延期，未实现。
-- Windows 已通过 `windows-smoke` 阻断作业完成真实 LibreOffice 转换、Standalone 生命周期、已有目标覆盖和 staging 清理验证。已知限制是关闭时使用 `Kill`、不回收进程树，以及 Windows 不提供目录项 `fsync`。原子替换降级见 FR-06。
+- 配置 `Standalone.Metadata` 或远端 `Endpoint.Metadata` 可提供经核验的 `BuildID` 和 `Platform`。设定 `Config.CapabilityRefreshInterval` 启用周期刷新。刷新失败保留上一份快照，关闭时停止后台刷新。
+- `Config.Retry.MaxAttempts` 控制任务重试次数，范围 0–3，默认为 0。只在文件通道租用的连接已确认断开、尚未派发任务，且有另一个空闲 Worker 时重放。所有尝试共用原截止时间。
+- `PoolConfig.MaxMemoryBytes` 为 Standalone 自管 LibreOffice 进程树的 RSS 阈值。0 关闭。超过阈值后排空并重启，健康探针通过后再次派发。
+- Windows Standalone 使用 Job Object 回收进程树，尝试 UNO 优雅退出并在失败时强制回收。输出先刷新文件数据，再执行同卷替换。Windows 的目录项持久性由文件系统决定。
 - 26.2.7.2 已在 CI Ubuntu 26.04 x86_64 通过 FR-16 矩阵、加密文档、M6 双向回调、稳定性/基准小值冒烟与破坏性断链重连用例，并在本机 macOS arm64 补跑 1000 次长稳、三通道基准与两个破坏性用例。该分支已于 2026-11-30 上游 EOL，待 27.2.0 正式发布后按 A3 替换，详见 [兼容性记录](compatibility.md)。
 
 ## 10. 兼容性 / 发布
 
 见 [兼容性记录](compatibility.md)、[发布流程](release.md)、[流式与缓冲策略](streaming.md)、[部署契约](deployment.md)。
+
+## 11. 预览、文本提取和采集
+
+`Converter.Preview` 使用现有输入、输出与加载配置导出第一页 PDF。其 CLI 对应 `lo-convert preview SOURCE PREVIEW.pdf`。`Converter.ExtractText` 读取 Writer 正文、Calc 工作表或 Impress 幻灯片，返回按文档顺序排列的 `TextSection`。CLI `lo-convert extract SOURCE` 输出 JSON。
+
+`Converter.WritePrometheus` 输出聚合计数器和 gauges。运行 `lo-convert serve` 可通过 `GET /metrics` 抓取，通过 `GET /healthz` 查看可用性。同步转换使用 `POST /v1/convert?format=pdf`，请求体为文档字节。服务仅监听 loopback，输入和输出各限 64 MiB。

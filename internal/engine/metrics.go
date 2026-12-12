@@ -25,6 +25,10 @@ type Metrics struct {
 	// the storeToURL dispatch point was reached but the effect cannot be confirmed.
 	// Always a subset of TasksFailed.
 	TasksUnknown uint64
+	// TaskRetries counts additional attempts, and TasksRetried counts tasks
+	// with at least one additional attempt.
+	TaskRetries  uint64
+	TasksRetried uint64
 	// LoadsFailed counts failures in the OpLoad stage (AC-020 asks LO-side
 	// failures to be classified separately from SDK failures).
 	LoadsFailed uint64
@@ -119,12 +123,14 @@ func (c *Converter) Metrics() Metrics {
 
 // metricsCounters holds the atomic counters embedded in the Converter.
 type metricsCounters struct {
-	started     atomic.Uint64
-	inFlight    atomic.Int64
-	succeeded   atomic.Uint64
-	failed      atomic.Uint64
-	unknown     atomic.Uint64
-	loadsFailed atomic.Uint64
+	started      atomic.Uint64
+	inFlight     atomic.Int64
+	succeeded    atomic.Uint64
+	failed       atomic.Uint64
+	unknown      atomic.Uint64
+	loadsFailed  atomic.Uint64
+	taskRetries  atomic.Uint64
+	tasksRetried atomic.Uint64
 
 	stagedBytes   atomic.Uint64
 	bufferedBytes atomic.Uint64
@@ -205,6 +211,8 @@ func (m *metricsCounters) snapshot(t *tempSpace) Metrics {
 		TasksSucceeded: m.succeeded.Load(),
 		TasksFailed:    m.failed.Load(),
 		TasksUnknown:   m.unknown.Load(),
+		TaskRetries:    m.taskRetries.Load(),
+		TasksRetried:   m.tasksRetried.Load(),
 		LoadsFailed:    m.loadsFailed.Load(),
 
 		StagedBytes:    m.stagedBytes.Load(),

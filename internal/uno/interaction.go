@@ -14,6 +14,54 @@ import "github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 // are taken from the official IDL (udkapi/com/sun/star/task/XInteraction*.idl,
 // offapi/com/sun/star/task/*.idl), not guessed (PRD H8 / R3).
 var (
+	// AuthenticationRequest follows ucb/{AuthenticationRequest,URLAuthenticationRequest,CertificateValidationRequest,
+	// NameClashResolveRequest}.idl at core 34554daa.
+	AuthenticationRequest = &unotype.Type{
+		Class: unotype.ClassException, Name: "com.sun.star.ucb.AuthenticationRequest",
+		Base: ClassifiedInteractionRequest, Fields: []unotype.Field{
+			{Name: "ServerName", Type: unotype.TypeString},
+			{Name: "Diagnostic", Type: unotype.TypeString},
+			{Name: "HasRealm", Type: unotype.TypeBoolean},
+			{Name: "Realm", Type: unotype.TypeString},
+			{Name: "HasUserName", Type: unotype.TypeBoolean},
+			{Name: "UserName", Type: unotype.TypeString},
+			{Name: "HasPassword", Type: unotype.TypeBoolean},
+			{Name: "Password", Type: unotype.TypeString},
+			{Name: "HasAccount", Type: unotype.TypeBoolean},
+			{Name: "Account", Type: unotype.TypeString},
+		},
+	}
+	URLAuthenticationRequest = &unotype.Type{
+		Class: unotype.ClassException, Name: "com.sun.star.ucb.URLAuthenticationRequest",
+		Base: AuthenticationRequest, Fields: []unotype.Field{{Name: "URL", Type: unotype.TypeString}},
+	}
+	CertificateValidationRequest = &unotype.Type{
+		Class: unotype.ClassException, Name: "com.sun.star.ucb.CertificateValidationRequest",
+		Base: ClassifiedInteractionRequest, Fields: []unotype.Field{
+			{Name: "CertificateValidity", Type: unotype.TypeLong},
+			{Name: "Certificate", Type: XCertificate},
+			{Name: "HostName", Type: unotype.TypeString},
+		},
+	}
+	NameClashResolveRequest = &unotype.Type{
+		Class: unotype.ClassException, Name: "com.sun.star.ucb.NameClashResolveRequest",
+		Base: ClassifiedInteractionRequest, Fields: []unotype.Field{
+			{Name: "TargetFolderURL", Type: unotype.TypeString},
+			{Name: "ClashingName", Type: unotype.TypeString},
+			{Name: "ProposedNewName", Type: unotype.TypeString},
+		},
+	}
+	SupplyAuthentication = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.ucb.XInteractionSupplyAuthentication"}
+	ReplaceExisting      = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.ucb.XInteractionReplaceExistingData"}
+	// CanSetUser follows XInteractionSupplyAuthentication.idl, after the inherited select (3),
+	// canSetRealm (4), setRealm (5) and the user/password capability methods.
+	CanSetUser         = &unotype.Method{Name: "canSetUserName", FunctionID: 6, Return: unotype.TypeBoolean}
+	SetAuthUser        = &unotype.Method{Name: "setUserName", FunctionID: 7, Return: unotype.TypeVoid, In: []*unotype.Type{unotype.TypeString}}
+	CanSetAuthPassword = &unotype.Method{Name: "canSetPassword", FunctionID: 8, Return: unotype.TypeBoolean}
+	SetAuthPassword    = &unotype.Method{Name: "setPassword", FunctionID: 9, Return: unotype.TypeVoid, In: []*unotype.Type{unotype.TypeString}}
+)
+
+var (
 	XInteractionHandler      = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.task.XInteractionHandler"}
 	XInteractionHandler2     = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.task.XInteractionHandler2"}
 	XInteractionRequest      = &unotype.Type{Class: unotype.ClassInterface, Name: "com.sun.star.task.XInteractionRequest"}
@@ -191,6 +239,12 @@ func registerInteractionTypes(reg *unotype.Registry) {
 		XInteractionAbort,
 		XInteractionRetry,
 		XInteractionPassword,
+		SupplyAuthentication,
+		ReplaceExisting,
+		AuthenticationRequest,
+		URLAuthenticationRequest,
+		CertificateValidationRequest,
+		NameClashResolveRequest,
 		// Exception/struct/enum types carried by getRequest() and their
 		// dependencies. Without them a single callback tears down the bridge.
 		XStorage,

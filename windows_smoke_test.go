@@ -7,12 +7,17 @@ package loconvert
 
 import (
 	"context"
+	"crypto/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/platform"
+	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
+	"github.com/chaunsin/go-libreoffice-convert/transport"
 )
 
 // Windows real-machine smoke (FR-04 / AC-118 / AC-119). It is gated by
@@ -35,6 +40,7 @@ func TestWindowsSmoke(t *testing.T) {
 	exe := requireWindowsSmoke(t)
 
 	before := windowsImagePIDs(t, filepath.Base(exe))
+	children := windowsImagePIDs(t, "soffice.bin")
 
 	root := t.TempDir()
 	outDir := filepath.Join(root, "out")
@@ -94,6 +100,87 @@ func TestWindowsSmoke(t *testing.T) {
 	}
 
 	assertDirectChildExited(t, exe, before)
+	assertDirectChildExited(t, "soffice.bin", children)
+}
+
+func TestWindowsSmokeRSSRecycle(t *testing.T) {
+	exe := requireWindowsSmoke(t)
+	before := windowsImagePIDs(t, "soffice.bin")
+	c, err := New(WithConfig(Config{
+		Mode:       ModeStandalone,
+		Standalone: StandaloneConfig{Executable: exe, RestartBackoff: 100 * time.Millisecond},
+		Pool:       PoolConfig{MaxMemoryBytes: 1},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	dir := t.TempDir()
+	source := filepath.Join("testdata", "sample.docx")
+	windowsConvert(t, c, source, filepath.Join(dir, "before.pdf"), nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for c.Metrics().Reconnects == 0 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("over-limit worker was not recycled")
+		case <-ticker.C:
+		}
+	}
+	windowsConvert(t, c, source, filepath.Join(dir, "after.pdf"), nil)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	assertDirectChildExited(t, "soffice.bin", before)
+}
+
+func TestWindowsSmokePipe(t *testing.T) {
+	exe := requireWindowsSmoke(t)
+	before := windowsImagePIDs(t, "soffice.bin")
+	profile, err := uno.FileURL(filepath.Join(t.TempDir(), "profile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "lo-ci-" + rand.Text()
+	cmd := exec.Command(exe, "--headless", "--norestore", "--nodefault", "--nofirststartwizard", //nolint:gosec // LO_TEST_SOFFICE selects the CI-installed LibreOffice for this test.
+		"-env:UserInstallation="+profile, "--accept=pipe,name="+name+";urp;StarOffice.ComponentContext")
+	tree, err := platform.StartProcessTree(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = tree.Close()
+		_ = cmd.Wait()
+		assertDirectChildExited(t, "soffice.bin", before)
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	dialer := &transport.PipeTransport{}
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		conn, dialErr := dialer.DialContext(ctx, "pipe", name)
+		if dialErr == nil {
+			_ = conn.Close()
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("pipe did not become ready: %v", dialErr)
+		case <-ticker.C:
+		}
+	}
+	c, err := NewWithContext(ctx, WithConfig(Config{Mode: ModeRemote, Remote: RemoteConfig{
+		Endpoints: []Endpoint{{Address: "pipe://" + name}},
+	}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	windowsConvert(t, c, filepath.Join("testdata", "sample.docx"), filepath.Join(t.TempDir(), "pipe.pdf"), nil)
 }
 
 // TestWindowsSmokeSDKOwnedStaging covers the SDK-owned staging directory: when
@@ -303,10 +390,8 @@ func windowsImagePIDs(t *testing.T, image string) map[string]struct{} {
 	return pids
 }
 
-// assertDirectChildExited waits for every process this test started under the
-// configured executable to exit. Only the direct child is asserted: Windows
-// has no Job Objects here, so descendants such as soffice.bin are a documented
-// limitation rather than a failure.
+// assertDirectChildExited waits for new processes of the selected image to
+// exit. Callers check both the launcher and the LibreOffice worker image.
 func assertDirectChildExited(t *testing.T, exe string, before map[string]struct{}) {
 	t.Helper()
 

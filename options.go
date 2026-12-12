@@ -44,6 +44,10 @@ type Config struct {
 	Stream     StreamConfig
 	Health     HealthConfig
 	Reconnect  ReconnectPolicy
+	Retry      RetryPolicy
+	// CapabilityRefreshInterval enables background capability reloads when
+	// positive. A zero interval keeps explicit and reconnect-driven refresh.
+	CapabilityRefreshInterval time.Duration
 
 	// interactionHandler is the process-wide default interaction policy (SPEC
 	// M6b Q1). A request-level Request.InteractionHandler overrides it.
@@ -79,11 +83,31 @@ func (c *Config) validate() error {
 		}
 
 		if !hasSSH && c.Remote.Transport == nil {
-			return newError(ErrInvalidConfig, "config", "", errors.New("remote mode requires SSH or a custom Transport"))
+			for _, ep := range c.Remote.Endpoints {
+				if ep.Transport == nil && !strings.HasPrefix(strings.TrimSpace(ep.Address), "pipe://") {
+					return newError(ErrInvalidConfig, "config", "", errors.New("remote mode requires SSH or a custom Transport"))
+				}
+			}
+		}
+
+		if c.Pool.MaxMemoryBytes != 0 {
+			return newError(ErrInvalidConfig, "config", "", errors.New("worker RSS recycling requires Standalone mode"))
 		}
 
 		if hasSSH && strings.TrimSpace(c.Remote.SSH.Address) == "" {
 			return newError(ErrInvalidConfig, "config", "", errors.New("remote SSH address is required"))
+		}
+
+		if c.Remote.TransferFiles && (!hasSSH || len(c.Remote.SharedPaths) > 0) {
+			return newError(ErrInvalidConfig, "config", "", errors.New("remote file transfer requires SSH and is exclusive with shared path mapping"))
+		}
+
+		if c.Remote.TransferFiles {
+			for _, ep := range c.Remote.Endpoints {
+				if ep.Transport != nil || strings.HasPrefix(strings.TrimSpace(ep.Address), "pipe://") {
+					return newError(ErrInvalidConfig, "config", "", errors.New("file transfer endpoints must use the configured SSH transport"))
+				}
+			}
 		}
 
 		effectiveWorkers = len(c.Remote.Endpoints)
@@ -92,7 +116,8 @@ func (c *Config) validate() error {
 	}
 
 	if c.Standalone.WorkerCount < 0 || c.Pool.MaxWorkers < 0 || c.Pool.QueueSize < 0 ||
-		c.Pool.MaxTasksPerWorker < 0 || c.Pool.MaxWorkerLifetime < 0 || c.Timeout.TaskTimeout < 0 {
+		c.Pool.MaxTasksPerWorker < 0 || c.Pool.MaxWorkerLifetime < 0 ||
+		c.Pool.MaxMemoryBytes < 0 || c.Timeout.TaskTimeout < 0 {
 		return newError(ErrInvalidConfig, "config", "", errors.New("worker counts, queue size, recycling thresholds and timeouts must be >= 0"))
 	}
 
@@ -110,6 +135,14 @@ func (c *Config) validate() error {
 // with the same rules the engine applies, so illegal values fail New with
 // INVALID_CONFIG instead of a misclassified connect error.
 func (c *Config) validateTuning() error {
+	if c.CapabilityRefreshInterval < 0 {
+		return errors.New("capability refresh interval must be >= 0")
+	}
+
+	if c.Retry.MaxAttempts < 0 || c.Retry.MaxAttempts > engine.MaxTaskRetries {
+		return fmt.Errorf("task retries must be between 0 and %d", engine.MaxTaskRetries)
+	}
+
 	if c.Limits.MaxInputSize < 0 || c.Limits.MaxOutputSize < 0 {
 		return errors.New("size limits must be >= 0")
 	}
@@ -186,6 +219,7 @@ type StandaloneConfig struct {
 	ShutdownTimeout time.Duration
 	RestartLimit    int
 	RestartBackoff  time.Duration
+	Metadata        RuntimeMetadata
 }
 
 // RemoteConfig configures the tunneled runtime (design.md §8.5). SSH and a
@@ -196,14 +230,34 @@ type RemoteConfig struct {
 	Endpoints []Endpoint
 	SSH       transport.SSHConfig
 	Transport transport.Transport
+	// TransferFiles carries input and output bytes over the SSH-backed UNO
+	// connection, so local paths need not exist on the LibreOffice host.
+	TransferFiles bool
+	// SharedPaths maps local mount roots to the LibreOffice host's roots.
+	SharedPaths []SharedPath
 }
+
+// SharedPath maps one local filesystem root to the same directory on the
+// LibreOffice host. RemoteRoot uses slash-separated absolute paths.
+type SharedPath = engine.SharedPath
 
 // Endpoint is one remote UNO target reachable from the SSH server
 // (design.md §7.2). Address is what the SSH server can reach, not a public
 // address of the Go client. Connections always use TCP.
 type Endpoint struct {
-	ID      string
-	Address string
+	// Transport overrides the Remote default. A pipe://NAME address selects
+	// a local LibreOffice pipe when the override is nil.
+	Transport transport.Transport
+	ID        string
+	Address   string
+	Metadata  RuntimeMetadata
+}
+
+// RuntimeMetadata describes the LibreOffice installation as supplied by its
+// deployment operator. Omit values that cannot be verified.
+type RuntimeMetadata struct {
+	BuildID  string
+	Platform string
 }
 
 // PoolConfig bounds concurrency and queueing (design.md §10.4). Zero QueueSize
@@ -215,6 +269,9 @@ type PoolConfig struct {
 	QueueSize         int
 	MaxTasksPerWorker int
 	MaxWorkerLifetime time.Duration
+	// MaxMemoryBytes is the RSS ceiling of one owned Standalone process tree.
+	// Zero disables RSS-driven recycling.
+	MaxMemoryBytes int64
 }
 
 // TimeoutConfig holds the conversion deadline (design.md §8.3). TaskTimeout is
@@ -262,6 +319,10 @@ type ReconnectPolicy struct {
 	MaxInterval     time.Duration
 	TotalWindow     time.Duration
 }
+
+// RetryPolicy configures opt-in replay on a different idle worker. Only path
+// requests with a confirmed disconnect before the first task call can replay.
+type RetryPolicy = engine.RetryPolicy
 
 // Option mutates Config.
 type Option func(*Config)

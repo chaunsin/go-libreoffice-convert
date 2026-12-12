@@ -48,7 +48,10 @@ func (r *Runtime) supervise(w *worker) {
 			return
 		}
 
-		if w.restarts >= r.cfg.RestartLimit {
+		requested := w.recycling
+
+		w.recycling = false
+		if !requested && w.restarts >= r.cfg.RestartLimit {
 			restarts := w.restarts
 			r.mu.Unlock()
 
@@ -57,7 +60,9 @@ func (r *Runtime) supervise(w *worker) {
 			return
 		}
 
-		w.restarts++
+		if !requested {
+			w.restarts++
+		}
 		r.mu.Unlock()
 
 		if r.cfg.RestartBackoff > 0 {

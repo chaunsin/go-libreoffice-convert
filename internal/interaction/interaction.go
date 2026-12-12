@@ -234,6 +234,22 @@ func (i *Interaction) process(call *urp.IncomingCall) {
 	resp := i.policy.Handle(ctx, ev)
 	i.tracker.observe(ev, resp)
 
+	switch ev.Type {
+	case uno.AuthenticationRequest.Name, uno.URLAuthenticationRequest.Name,
+		uno.CertificateValidationRequest.Name, uno.NameClashResolveRequest.Name:
+		handled := i.selectExplicitContinuation(ctx, ev, conts, resp)
+
+		var result any
+		if call.Method == uno.HandleInteractionRequest {
+			result = handled
+		}
+
+		if err := i.caller.SendReplyAsync(call.TID, call.Method, result, false); err != nil && i.log != nil {
+			i.log.WarnContext(context.Background(), "interaction: deferred reply failed", "error", err)
+		}
+		return
+	}
+
 	// Select the chosen continuation on the request object using the
 	// continuations already retrieved during translate.
 	i.selectContinuation(ctx, conts, resp)
@@ -308,6 +324,15 @@ func applyRequestAny(ev Event, ret any) Event {
 			if s, ok := st.Values[i].(string); ok {
 				ev.Document = s
 			}
+		case "ServerName", "HostName":
+			ev.Host, _ = st.Values[i].(string)
+			if strings.ContainsAny(ev.Host, "@/\\\r\n") {
+				ev.Host = ""
+			}
+		case "CertificateValidity":
+			ev.CertificateValidity, _ = st.Values[i].(int32)
+		case "ClashingName":
+			ev.ClashingName, _ = st.Values[i].(string)
 		}
 	}
 	return ev
@@ -392,7 +417,7 @@ func (i *Interaction) selectContinuation(ctx context.Context, seq []any, resp Re
 		want = uno.XInteractionDisapprove
 	case ChoiceRetry:
 		want = uno.XInteractionRetry
-	case ChoiceDefault, ChoiceAbort, ChoicePassword:
+	case ChoiceDefault, ChoiceAbort, ChoicePassword, ChoiceAuthenticate:
 		// Password was handled above; default/abort use the first continuation.
 	}
 
@@ -420,6 +445,78 @@ func (i *Interaction) selectContinuation(ctx context.Context, seq []any, resp Re
 	if ref, ok := seq[0].(unotype.Interface); ok {
 		_, _, _ = i.caller.Call(ctx, ref.OID, ref.Type, uno.Select, nil)
 	}
+}
+
+func (i *Interaction) selectExplicitContinuation(ctx context.Context, event Event, refs []any, response Response) bool {
+	var want *unotype.Type
+
+	switch event.Type {
+	case uno.AuthenticationRequest.Name, uno.URLAuthenticationRequest.Name:
+		if response.Choice == ChoiceAuthenticate && event.Host != "" {
+			want = uno.SupplyAuthentication
+		}
+	case uno.CertificateValidationRequest.Name:
+		if response.Choice == ChoiceApprove && event.Host != "" {
+			want = uno.XInteractionApprove
+		}
+	case uno.NameClashResolveRequest.Name:
+		if response.Choice == ChoiceApprove {
+			want = uno.ReplaceExisting
+		}
+	}
+
+	if want != nil && i.selectMatching(ctx, refs, want, response) {
+		return true
+	}
+	return i.selectMatching(ctx, refs, uno.XInteractionAbort, Response{}) ||
+		i.selectMatching(ctx, refs, uno.XInteractionDisapprove, Response{})
+}
+
+func (i *Interaction) selectMatching(ctx context.Context, refs []any, want *unotype.Type, response Response) bool {
+	for _, item := range refs {
+		ref, ok := item.(unotype.Interface)
+		if !ok {
+			continue
+		}
+
+		iface, supported := i.queryIface(ctx, ref, want)
+		if !supported {
+			continue
+		}
+
+		if want == uno.SupplyAuthentication && !i.setCredentials(ctx, ref.OID, iface, response) {
+			continue
+		}
+
+		if _, _, err := i.caller.Call(ctx, ref.OID, iface, uno.Select, nil); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (i *Interaction) setCredentials(ctx context.Context, oid string, iface *unotype.Type, response Response) bool {
+	for _, credential := range []struct {
+		canSet, set *unotype.Method
+		value       string
+	}{
+		{uno.CanSetUser, uno.SetAuthUser, response.Username},
+		{uno.CanSetAuthPassword, uno.SetAuthPassword, response.Password},
+	} {
+		if credential.value == "" {
+			continue
+		}
+
+		ok, _, err := i.caller.Call(ctx, oid, iface, credential.canSet, nil)
+		if err != nil || ok != true {
+			return false
+		}
+
+		if _, _, err := i.caller.Call(ctx, oid, iface, credential.set, []any{credential.value}); err != nil {
+			return false
+		}
+	}
+	return response.Username != "" || response.Password != ""
 }
 
 // queryIface reports whether a continuation implements iface. UNO

@@ -48,6 +48,10 @@ type Request struct {
 	// mutually exclusive with OutputPath. The export lands in the staging
 	// directory first and is copied through after validation.
 	DestinationWriter io.Writer
+	// DirectStream uses UNO stream callbacks in place of the file-backed
+	// channel. Supply both SourceReader and DestinationWriter. The input and
+	// validated output are buffered within the configured size limits.
+	DirectStream bool
 
 	// FilterData carries per-filter export options as name→value pairs (e.g.
 	// PDF "PageRange" string, "Quality" int32). PDFExportOptions is a typed
@@ -143,6 +147,10 @@ type Result struct {
 // toConverterRequest validates the public request and maps it onto the engine
 // request. Validation failures are INVALID_CONFIG (design.md §13).
 func (r *Request) toConverterRequest() (engine.Request, error) {
+	return r.toEngineRequest(false)
+}
+
+func (r *Request) toEngineRequest(extract bool) (engine.Request, error) {
 	if r == nil {
 		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("nil request"))
 	}
@@ -151,7 +159,7 @@ func (r *Request) toConverterRequest() (engine.Request, error) {
 		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("exactly one of InputPath or SourceReader is required"))
 	}
 
-	if (r.OutputPath == "") == (r.DestinationWriter == nil) {
+	if !extract && (r.OutputPath == "") == (r.DestinationWriter == nil) {
 		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("exactly one of OutputPath or DestinationWriter is required"))
 	}
 
@@ -164,6 +172,8 @@ func (r *Request) toConverterRequest() (engine.Request, error) {
 		SourceReader:      r.SourceReader,
 		Destination:       r.OutputPath,
 		DestinationWriter: r.DestinationWriter,
+		DirectStream:      r.DirectStream,
+		ExtractText:       extract,
 		Format:            r.OutputFormat,
 		FilterName:        r.FilterName,
 		Password:          r.Password,
@@ -188,7 +198,7 @@ func (r *Request) toConverterRequest() (engine.Request, error) {
 		out.InteractionHandler = toInternalPolicy(r.InteractionHandler)
 	}
 
-	if out.Format == "" && out.FilterName == "" {
+	if !extract && out.Format == "" && out.FilterName == "" {
 		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("OutputFormat or FilterName is required"))
 	}
 
