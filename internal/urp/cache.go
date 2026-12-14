@@ -55,9 +55,7 @@ type cacheUndo[K comparable] struct {
 }
 
 func newLRUCache[K comparable](size int) *lruCache[K] {
-	if size < 0 {
-		size = 0
-	}
+	size = max(size, 0)
 
 	return &lruCache[K]{
 		size:    size,

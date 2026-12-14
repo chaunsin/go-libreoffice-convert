@@ -7,21 +7,23 @@
 //
 // Usage:
 //
-//	lo-convert [--remote] [-e host:port] [-t d] [-v] [-h] convert SRC DST -f F [-n N]
-//	lo-convert [--remote] [-e host:port] [-t d] [-v] [-h] batch -f F [-o D] FILE...
-//	lo-convert [--remote] [-e host:port] [-t d] [-h] filters
-//	lo-convert [--remote] [-e host:port] [-t d] [-h] health
-//	lo-convert [--remote] [-e host:port] [-t d] [-h] serve [--listen IP:port] [--workers N]
+//	lo-convert [global flags] convert SRC DST -f F [-n N]
+//	lo-convert [global flags] batch -f F [-o D] FILE...
+//	lo-convert [global flags] filters
+//	lo-convert [global flags] health
+//	lo-convert [global flags] serve [--listen IP:port] [--workers N]
 //	lo-convert [global flags] preview SOURCE PREVIEW.pdf
 //	lo-convert [global flags] extract SOURCE
-//	lo-convert [--remote] [-e host:port] [-t d] [-h] version
+//	lo-convert [global flags] version
 //	lo-convert help [command]
 //
 // Global flags: --remote connects to an already-running LibreOffice instead of
-// starting a local one, -e/--endpoint host:port (remote mode only; default
-// 127.0.0.1:2002, overridden by LO_ENDPOINT), -t/--timeout duration (default 90s),
-// -v/--version prints the build information and exits, -h/--help displays help
-// and exits. Exit codes: 0 success
+// starting a local one, -e/--endpoint host:port or pipe://NAME (remote mode
+// only; default 127.0.0.1:2002, overridden by LO_ENDPOINT), --ssh-address
+// host:port (requires --remote and a host:port endpoint) with --ssh-user,
+// --ssh-key, --ssh-known-hosts and optional --transfer-files, -t/--timeout
+// duration (default 90s), -v/--version prints the build information and exits,
+// -h/--help displays help and exits. Exit codes: 0 success
 // (or --help), 1 argument/configuration error, 2 conversion failure, 3 partial batch failure, 4 unhealthy.
 // SIGINT/SIGTERM cancel the run so staging files and remote documents are
 // cleaned up before exit.

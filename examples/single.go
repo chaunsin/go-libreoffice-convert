@@ -183,9 +183,8 @@ func sceneErrors(ctx context.Context, args []string) error {
 }
 
 func showError(label string, err error, want loconvert.ErrorCode) {
-	var cerr *loconvert.Error
-
-	if !errors.As(err, &cerr) {
+	cerr, ok := errors.AsType[*loconvert.Error](err)
+	if !ok {
 		_, _ = fmt.Fprintf(os.Stdout, "%s: %v (not a *loconvert.Error)\n", label, err)
 		return
 	}

@@ -244,7 +244,7 @@ func RunStream[In, Out any](ctx context.Context, c *Converter, in <-chan In, out
 // ConvertStream yielding (Result, error) pairs. Breaking out of the range
 // loop cancels the underlying production, which stops the input pump and the
 // in-flight tasks, releasing workers and temporary files.
-func (c *Converter) ConvertIter(ctx context.Context, in func(yield func(Request) bool)) iter.Seq2[Result, error] {
+func (c *Converter) ConvertIter(ctx context.Context, in iter.Seq[Request]) iter.Seq2[Result, error] {
 	return func(yield func(Result, error) bool) {
 		iterCtx, cancel := context.WithCancel(ctx)
 		defer cancel()

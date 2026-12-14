@@ -157,7 +157,7 @@ func TestFrameHeader(t *testing.T) {
 	if err != nil {
 		t.Fatalf("frame: %v", err)
 	}
-	defer releaseFrame(out)
+	defer out.release()
 
 	if len(out.data) != 11 {
 		t.Fatalf("frame length = %d, want 11", len(out.data))

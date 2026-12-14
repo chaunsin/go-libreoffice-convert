@@ -21,6 +21,42 @@ import (
 	"time"
 )
 
+// spawnChild is deliberately not waited on: the grandchild outlives fakelo
+// unless the whole process group is killed, mirroring the orphaned soffice.bin
+// scenario.
+func spawnChild() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+
+	cmd := exec.Command(exe, "--hold") //nolint:gosec // G204: re-executing this test binary itself as the grandchild.
+	if err := cmd.Start(); err != nil {
+		return
+	}
+
+	_, _ = os.Stdout.WriteString("grandchild " + strconv.Itoa(cmd.Process.Pid) + "\n")
+}
+
+func acceptPort(args []string) string {
+	for _, a := range args {
+		if !strings.HasPrefix(a, "--accept=") {
+			continue
+		}
+
+		for part := range strings.SplitSeq(a, ",") {
+			port, ok := strings.CutPrefix(part, "port=")
+			if !ok {
+				continue
+			}
+
+			port, _, _ = strings.Cut(port, ";")
+			return port
+		}
+	}
+	return ""
+}
+
 func main() {
 	args := os.Args[1:]
 	if slices.Contains(args, "--hold") {
@@ -50,40 +86,4 @@ func main() {
 		}
 		_ = conn.Close()
 	}
-}
-
-// spawnChild is deliberately not waited on: the grandchild outlives fakelo
-// unless the whole process group is killed, mirroring the orphaned soffice.bin
-// scenario.
-func spawnChild() {
-	exe, err := os.Executable()
-	if err != nil {
-		return
-	}
-
-	cmd := exec.Command(exe, "--hold") //nolint:gosec // G204: re-executing this test binary itself as the grandchild.
-	if err := cmd.Start(); err != nil {
-		return
-	}
-
-	_, _ = os.Stdout.WriteString("grandchild " + strconv.Itoa(cmd.Process.Pid) + "\n")
-}
-
-func acceptPort(args []string) string {
-	for _, a := range args {
-		if !strings.HasPrefix(a, "--accept=") {
-			continue
-		}
-		for _, part := range strings.Split(a, ",") {
-			if !strings.HasPrefix(part, "port=") {
-				continue
-			}
-			port := strings.TrimPrefix(part, "port=")
-			if i := strings.IndexByte(port, ';'); i >= 0 {
-				port = port[:i]
-			}
-			return port
-		}
-	}
-	return ""
 }

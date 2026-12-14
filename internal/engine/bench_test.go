@@ -319,14 +319,8 @@ func startPeakSampler(c *Converter) *peakSampler {
 				live := c.Metrics().TempFilesLive
 
 				p.mu.Lock()
-				if ms.HeapAlloc > p.peakHeap {
-					p.peakHeap = ms.HeapAlloc
-				}
-
-				if live > p.peakFiles {
-					p.peakFiles = live
-				}
-
+				p.peakHeap = max(p.peakHeap, ms.HeapAlloc)
+				p.peakFiles = max(p.peakFiles, live)
 				p.mu.Unlock()
 			}
 		}

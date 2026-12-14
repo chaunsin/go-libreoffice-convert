@@ -134,16 +134,6 @@ func (s *OutputStream) Handle(call *urp.IncomingCall) (*urp.Reply, error) {
 	return &urp.Reply{}, nil
 }
 
-func streamArg[T any](call *urp.IncomingCall) (T, bool) {
-	if len(call.Args) == 1 {
-		value, ok := call.Args[0].(T)
-		return value, ok
-	}
-
-	var zero T
-	return zero, false
-}
-
 // Result seals the stream and returns the payload. Sealing prevents a late
 // callback from mutating bytes the conversion is about to validate and publish.
 func (s *OutputStream) Result() ([]byte, error) {
@@ -152,6 +142,16 @@ func (s *OutputStream) Result() ([]byte, error) {
 
 	s.closed = true
 	return s.data.Bytes(), s.err
+}
+
+func streamArg[T any](call *urp.IncomingCall) (T, bool) {
+	if len(call.Args) == 1 {
+		value, ok := call.Args[0].(T)
+		return value, ok
+	}
+
+	var zero T
+	return zero, false
 }
 
 func streamException(message string) *urp.Reply {

@@ -50,9 +50,7 @@ func (c SSHConfig) withDefaults() SSHConfig {
 		c.HandshakeTimeout = 10 * time.Second
 	}
 
-	if c.KeepAliveInterval < 0 {
-		c.KeepAliveInterval = 0
-	}
+	c.KeepAliveInterval = max(c.KeepAliveInterval, 0)
 	return c
 }
 

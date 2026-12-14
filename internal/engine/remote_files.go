@@ -55,9 +55,10 @@ func (c *Converter) fileURL(local string) (string, error) {
 		return uno.FileURL(local)
 	}
 
-	var remote string
-
-	best := 0
+	var (
+		remote string
+		best   int
+	)
 
 	for _, mapping := range c.opts.SharedPaths {
 		relative, err := filepath.Rel(mapping.LocalRoot, local)

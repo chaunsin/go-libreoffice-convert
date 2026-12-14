@@ -246,8 +246,8 @@ var frameBufPool = sync.Pool{
 
 // frame wraps a message body in the 8-byte block header: big-endian body size
 // followed by message count (writer.cxx:409-416). The returned buffer is owned
-// by the caller and must be handed to releaseFrame after its bytes are written;
-// it must not be retained past that point.
+// by the caller and must be released with b.release() after its bytes are
+// written; it must not be retained past that point.
 func frame(body []byte) (*frameBuf, error) {
 	if len(body) > maxBlockSize {
 		return nil, fmt.Errorf("urp: message size %d exceeds %d", len(body), maxBlockSize)
@@ -272,9 +272,9 @@ func frame(body []byte) (*frameBuf, error) {
 	return b, nil
 }
 
-// releaseFrame returns a framed buffer to the pool. It must be called exactly
-// once for every frame() result after the bytes have been consumed.
-func releaseFrame(b *frameBuf) {
+// release returns a framed buffer to the pool. It is nil-safe and must be
+// called exactly once for every frame() result after its bytes are consumed.
+func (b *frameBuf) release() {
 	if b == nil || cap(b.data) > maxPooledFrameCap {
 		return
 	}

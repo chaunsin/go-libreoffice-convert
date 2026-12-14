@@ -17,7 +17,7 @@ func TestFrameHeaderAndPayload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("frame: %v", err)
 	}
-	defer releaseFrame(out)
+	defer out.release()
 
 	if len(out.data) != frameHeaderSize+len(body) {
 		t.Fatalf("len = %d, want %d", len(out.data), frameHeaderSize+len(body))
@@ -62,7 +62,7 @@ func TestFrameReuseCycles(t *testing.T) {
 			t.Fatalf("payload mismatch for %d-byte body", len(payload))
 		}
 
-		releaseFrame(out)
+		out.release()
 	}
 }
 
@@ -73,17 +73,17 @@ func TestFrameRejectsOversizedBodyAndDropsLargePoolBuffer(t *testing.T) {
 	}
 
 	const largeCap = maxPooledFrameCap + 1234
-	releaseFrame(&frameBuf{data: make([]byte, 0, largeCap)})
-	releaseFrame(nil)
+	(&frameBuf{data: make([]byte, 0, largeCap)}).release()
+	(*frameBuf)(nil).release()
 
 	got, err := frame([]byte("small"))
 	if err != nil {
 		t.Fatalf("frame(small): %v", err)
 	}
-	defer releaseFrame(got)
+	defer got.release()
 
 	if cap(got.data) == largeCap {
-		t.Fatalf("releaseFrame pooled oversized buffer with cap %d > %d", cap(got.data), maxPooledFrameCap)
+		t.Fatalf("frameBuf.release pooled oversized buffer with cap %d > %d", cap(got.data), maxPooledFrameCap)
 	}
 }
 
@@ -95,6 +95,6 @@ func BenchmarkFrame(b *testing.B) {
 			b.Fatal(err)
 		}
 
-		releaseFrame(out)
+		out.release()
 	}
 }

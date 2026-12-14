@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -79,13 +80,7 @@ func sceneFuncs() map[string]sceneFunc {
 }
 
 func sceneNames() []string {
-	names := make([]string, 0, len(sceneFuncs()))
-	for name := range sceneFuncs() {
-		names = append(names, name)
-	}
-
-	slices.Sort(names)
-	return names
+	return slices.Sorted(maps.Keys(sceneFuncs()))
 }
 
 func usage(w *os.File) {

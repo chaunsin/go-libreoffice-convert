@@ -384,7 +384,7 @@ func (c *Conn) Close() error {
 	// writeLoop exits on c.err without draining the queue, so return any
 	// frames still queued here instead of stranding their buffers.
 	for _, msg := range c.queue {
-		releaseFrame(msg)
+		msg.release()
 	}
 
 	c.queue = nil
@@ -453,11 +453,12 @@ func (c *Conn) writeLoop() {
 		}
 
 		msg := c.queue[0]
+		c.queue[0] = nil
 		c.queue = c.queue[1:]
 		c.mu.Unlock()
 
 		_, err := c.nc.Write(msg.data)
-		releaseFrame(msg)
+		msg.release()
 
 		if err != nil {
 			c.mu.Lock()
