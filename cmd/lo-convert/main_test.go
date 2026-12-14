@@ -133,6 +133,11 @@ func TestGlobalUsage(t *testing.T) {
 		"Usage:\n  lo-convert [global flags] <command> [command flags]",
 		"-e, --endpoint",
 		"--remote",
+		"pipe://NAME",
+		"--ssh-user USER",
+		"--ssh-key FILE",
+		"--ssh-known-hosts FILE",
+		"requires --remote and --ssh-address",
 		"-t, --timeout",
 		"-v, --version",
 		"-h, --help",
@@ -257,42 +262,71 @@ func TestCommandConfigFailures(t *testing.T) {
 	}
 }
 
-func TestVersionRuntimeProbeFailureIsOptional(t *testing.T) {
-	// An unreachable --remote endpoint must not turn `version` into a
-	// failure: the build identity is still printed and the command exits zero.
-	// The standalone probe is config-only (TestCliConfigAndDefaultCtx) so this
-	// unit test never starts a real LibreOffice process.
-	probeCfg := func() []loconvert.Option {
-		return []loconvert.Option{loconvert.WithConfig(cliConfig("127.0.0.1:1", time.Millisecond, true))}
-	}
-	if got := cmdVersion(t.Context(), nil, probeCfg, time.Millisecond); got != exitOK {
-		t.Fatalf("exit = %d, want %d", got, exitOK)
+func TestGlobalFlagsConfig(t *testing.T) {
+	const endpoint = "127.0.0.1:2002"
+
+	sshArgs := []string{"--remote", "--ssh-address=gw:22", "--ssh-user=lo", "--ssh-key=key", "--ssh-known-hosts=hosts"}
+
+	for _, tc := range []struct {
+		name          string
+		args          []string
+		mode          loconvert.Mode
+		ssh, transfer bool
+	}{
+		{"default standalone", nil, loconvert.ModeStandalone, false, false},
+		{"explicit remote", []string{"--remote"}, loconvert.ModeRemote, false, false},
+		{"SSH shared storage", sshArgs, loconvert.ModeRemote, true, false},
+		{"SSH transfer", append(sshArgs, "--transfer-files"), loconvert.ModeRemote, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var flags globalFlags
+			if err := newGlobalFlagSet(&flags).Parse(append([]string{"-e", endpoint, "-t", "5s"}, tc.args...)); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg, err := flags.config()
+			if err != nil || cfg.Mode != tc.mode || cfg.Timeout.TaskTimeout != 5*time.Second {
+				t.Fatalf("mode = %v, timeout = %v, err = %v", cfg.Mode, cfg.Timeout.TaskTimeout, err)
+			}
+
+			r := cfg.Remote
+			if tc.mode == loconvert.ModeStandalone {
+				if len(r.Endpoints) != 0 || r.Transport != nil || r.TransferFiles {
+					t.Fatal("standalone mode applied remote options")
+				}
+				return
+			}
+
+			if len(r.Endpoints) != 1 || r.Endpoints[0].Address != endpoint || r.TransferFiles != tc.transfer || (r.Transport == nil) != tc.ssh {
+				t.Fatalf("unexpected remote settings: %+v", r)
+			}
+
+			if tc.ssh && (r.SSH.Address != "gw:22" || r.SSH.User != "lo" || r.SSH.PrivateKeyPath != "key" || r.SSH.KnownHostsPath != "hosts") {
+				t.Fatal("SSH settings were not propagated")
+			}
+		})
 	}
 }
 
-func TestCliConfigAndDefaultCtx(t *testing.T) {
-	t.Run("default standalone", func(t *testing.T) {
-		cfg := cliConfig("127.0.0.1:2002", 5*time.Second, false)
-		if cfg.Mode != loconvert.ModeStandalone {
-			t.Fatalf("cliConfig = %+v, want standalone mode", cfg)
-		}
+func TestInvalidSSHOptions(t *testing.T) {
+	t.Setenv("LO_ENDPOINT", "127.0.0.1:2002")
+	withMockConverter(t, &fakeConverterClient{caps: &loconvert.Capabilities{}})
 
-		if cfg.Timeout.TaskTimeout != 5*time.Second {
-			t.Fatalf("cliConfig = %+v, want 5s timeout", cfg)
+	for _, args := range [][]string{
+		{"--ssh-address=gw:22", "health"},
+		{"--remote", "-e", "pipe://local", "--ssh-address=gw:22", "health"},
+		{"--remote", "--ssh-user=lo", "health"},
+		{"--remote", "--ssh-key=key", "health"},
+		{"--remote", "--ssh-known-hosts=hosts", "health"},
+		{"--remote", "--transfer-files", "health"},
+	} {
+		if code := run(args); code != exitUsage {
+			t.Errorf("run(%v) = %d, want usage", args, code)
 		}
-	})
+	}
+}
 
-	t.Run("explicit remote", func(t *testing.T) {
-		cfg := cliConfig("127.0.0.1:2002", 5*time.Second, true)
-		if cfg.Mode != loconvert.ModeRemote || len(cfg.Remote.Endpoints) != 1 {
-			t.Fatalf("cliConfig = %+v", cfg)
-		}
-
-		if cfg.Remote.Endpoints[0].Address != "127.0.0.1:2002" || cfg.Timeout.TaskTimeout != 5*time.Second {
-			t.Fatalf("cliConfig = %+v", cfg)
-		}
-	})
-
+func TestDefaultCtx(t *testing.T) {
 	ctx, cancel := defaultCtx(t.Context())
 	defer cancel()
 

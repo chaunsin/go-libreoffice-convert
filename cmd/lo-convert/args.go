@@ -4,6 +4,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"strings"
@@ -14,6 +15,23 @@ import (
 // flag.BoolVar registers values that implement it.
 type boolFlag interface {
 	IsBoolFlag() bool
+}
+
+// parseFileArgs handles interspersed file paths and flags. The second result
+// tells the caller whether to continue after a usage error or help request.
+func parseFileArgs(fs *flag.FlagSet, args []string) (int, bool) {
+	reordered, err := reorderArgs(fs, args)
+	if err != nil {
+		return failUsage("%v", err), false
+	}
+
+	if err = fs.Parse(reordered); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK, false
+		}
+		return exitUsage, false
+	}
+	return exitOK, true
 }
 
 // reorderArgs moves flags ahead of positional arguments so flags may appear

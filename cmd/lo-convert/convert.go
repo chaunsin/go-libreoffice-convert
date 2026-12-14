@@ -189,16 +189,8 @@ func cmdConvert(ctx context.Context, args []string, cfg func() []loconvert.Optio
 		fs    = newConvertFlagSet(&flags)
 	)
 
-	reordered, argErr := reorderArgs(fs, args)
-	if argErr != nil {
-		return failUsage("%v", argErr)
-	}
-
-	if err := fs.Parse(reordered); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return exitOK
-		}
-		return exitUsage
+	if status, ok := parseFileArgs(fs, args); !ok {
+		return status
 	}
 
 	rest := fs.Args()
@@ -212,18 +204,9 @@ func cmdConvert(ctx context.Context, args []string, cfg func() []loconvert.Optio
 		return failUsage("%v", err)
 	}
 
-	src, err := expandPath(rest[0])
+	src, dst, err := conversionPaths(rest[0], rest[1])
 	if err != nil {
-		return failUsage("input path: %v", err)
-	}
-
-	dst, err := expandPath(rest[1])
-	if err != nil {
-		return failUsage("output path: %v", err)
-	}
-
-	if sameFile(src, dst) {
-		return failUsage("output path would overwrite source file %q; choose a different destination", src)
+		return failUsage("%v", err)
 	}
 
 	pw, err := resolveConvertPassword(flags.password, flags.passwordFile)

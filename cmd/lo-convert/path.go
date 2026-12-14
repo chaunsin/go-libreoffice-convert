@@ -70,6 +70,28 @@ func expandPathWithHome(path string, userHomeDir func() (string, error)) (string
 	return "", fmt.Errorf("%w: %q (use ./%s for a relative path)", ErrUserExpansionForbidden, path, path)
 }
 
+// conversionPaths checks both convert and preview before starting LibreOffice.
+func conversionPaths(input, output string) (string, string, error) {
+	if input == "" || output == "" {
+		return "", "", errors.New("input and output paths are required")
+	}
+
+	src, err := expandPath(input)
+	if err != nil {
+		return "", "", fmt.Errorf("input path: %w", err)
+	}
+
+	dst, err := expandPath(output)
+	if err != nil {
+		return "", "", fmt.Errorf("output path: %w", err)
+	}
+
+	if sameFile(src, dst) {
+		return "", "", fmt.Errorf("output path would overwrite source file %q; choose a different destination", src)
+	}
+	return src, dst, nil
+}
+
 // sameFile reports whether src and dst refer to the same file (or would once dst
 // is created), so the CLI can reject a self-overwriting conversion before
 // starting LibreOffice. The engine enforces the same rule authoritatively; this

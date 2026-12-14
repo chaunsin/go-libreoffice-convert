@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	loconvert "github.com/chaunsin/go-libreoffice-convert"
@@ -47,6 +48,12 @@ func TestContentCommands(t *testing.T) {
 		}
 	}
 
+	client.err = &loconvert.Error{Code: loconvert.ErrInvalidConfig}
+
+	if status := run([]string{"extract", "bad.xlsx"}); status != exitUsage {
+		t.Errorf("invalid request: exit %d", status)
+	}
+
 	client.err = errors.New("conversion failed")
 
 	if status := run([]string{"extract", "bad.docx"}); status != exitFailed {
@@ -55,5 +62,51 @@ func TestContentCommands(t *testing.T) {
 
 	if status := run([]string{"preview", "bad.docx", "preview.pdf"}); status != exitFailed {
 		t.Errorf("failed preview: exit %d", status)
+	}
+}
+
+func TestContentPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	client := &contentTestConverter{}
+	withMockConverter(t, client)
+
+	if code := run([]string{"preview", "~/source.docx", "~/out.pdf"}); code != exitOK ||
+		client.source != filepath.Join(home, "source.docx") || client.destination != filepath.Join(home, "out.pdf") {
+		t.Fatalf("preview exit %d for %q to %q", code, client.source, client.destination)
+	}
+
+	if code := run([]string{"extract", "~/data.xlsx"}); code != exitOK || client.source != filepath.Join(home, "data.xlsx") {
+		t.Fatalf("extract exit %d, source %q", code, client.source)
+	}
+
+	if code := run([]string{"extract", "--", "-file.docx"}); code != exitOK || client.source != "-file.docx" {
+		t.Fatalf("literal path exit %d, source %q", code, client.source)
+	}
+}
+
+func TestContentRejectsInvalidPathsBeforeStartup(t *testing.T) {
+	original := newConverter
+
+	t.Cleanup(func() { newConverter = original })
+
+	newConverter = func(context.Context, ...loconvert.Option) (cmdConverter, error) {
+		t.Fatal("invalid paths reached runtime startup")
+		return nil, errors.New("unexpected startup")
+	}
+
+	for _, args := range [][]string{
+		{"preview", "source.pdf", "./source.pdf"},
+		{"preview", "source.docx", "~other/out.pdf"},
+		{"preview", "source.docx", ""},
+		{"extract", "~other/file"},
+		{"extract", "--unknown"},
+		{"extract", ""},
+	} {
+		if code := run(args); code != exitUsage {
+			t.Errorf("run(%v) = %d, want usage error", args, code)
+		}
 	}
 }

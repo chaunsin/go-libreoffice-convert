@@ -6,6 +6,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"os"
 
@@ -23,12 +25,16 @@ func contentUsage(command string) {
 	} else {
 		fmt.Fprintln(os.Stderr, "Usage: lo-convert extract SOURCE")
 	}
+
+	fmt.Fprintln(os.Stderr, "Paths support ~/ for the current user's home. Use -- before paths starting with '-'.")
 }
 
 func cmdContent(ctx context.Context, command string, args []string, options func() []loconvert.Option) int {
-	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		contentUsage(command)
-		return exitOK
+	fs := flag.NewFlagSet(command, flag.ContinueOnError)
+
+	fs.Usage = func() { contentUsage(command) }
+	if status, ok := parseFileArgs(fs, args); !ok {
+		return status
 	}
 
 	argc := 1
@@ -36,15 +42,31 @@ func cmdContent(ctx context.Context, command string, args []string, options func
 		argc = 2
 	}
 
-	if len(args) != argc {
+	if fs.NArg() != argc || fs.Arg(0) == "" {
 		contentUsage(command)
 		return exitUsage
 	}
 
-	client, err := newConverter(ctx, options()...)
+	var (
+		req loconvert.Request
+		err error
+	)
+	if command == "preview" {
+		req.InputPath, req.OutputPath, err = conversionPaths(fs.Arg(0), fs.Arg(1))
+	} else {
+		req.InputPath, err = expandPath(fs.Arg(0))
+	}
+
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return exitFailed
+		return failUsage("%v", err)
+	}
+
+	cmdCtx, cancel := defaultCtx(ctx)
+	defer cancel()
+
+	client, err := newConverter(cmdCtx, options()...)
+	if err != nil {
+		return contentFailure(err)
 	}
 
 	defer func() { _ = client.Close() }()
@@ -55,22 +77,28 @@ func cmdContent(ctx context.Context, command string, args []string, options func
 		return exitFailed
 	}
 
-	req := &loconvert.Request{InputPath: args[0]}
 	if command == "preview" {
-		req.OutputPath = args[1]
-		_, err = converter.Preview(ctx, req)
+		_, err = converter.Preview(cmdCtx, &req)
 	} else {
 		var sections []loconvert.TextSection
 
-		sections, err = converter.ExtractText(ctx, req)
+		sections, err = converter.ExtractText(cmdCtx, &req)
 		if err == nil {
 			err = json.NewEncoder(os.Stdout).Encode(sections)
 		}
 	}
 
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return exitFailed
+		return contentFailure(err)
 	}
 	return exitOK
+}
+
+func contentFailure(err error) int {
+	fmt.Fprintln(os.Stderr, err)
+
+	if errors.Is(err, &loconvert.Error{Code: loconvert.ErrInvalidConfig}) {
+		return exitUsage
+	}
+	return exitFailed
 }

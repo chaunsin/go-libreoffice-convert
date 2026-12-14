@@ -12,6 +12,8 @@
 //	lo-convert [--remote] [-e host:port] [-t d] [-h] filters
 //	lo-convert [--remote] [-e host:port] [-t d] [-h] health
 //	lo-convert [--remote] [-e host:port] [-t d] [-h] serve [--listen IP:port] [--workers N]
+//	lo-convert [global flags] preview SOURCE PREVIEW.pdf
+//	lo-convert [global flags] extract SOURCE
 //	lo-convert [--remote] [-e host:port] [-t d] [-h] version
 //	lo-convert help [command]
 //
@@ -32,6 +34,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -72,18 +75,19 @@ func newGlobalFlagSet(flags *globalFlags) *flag.FlagSet {
 	fs := flag.NewFlagSet("lo-convert", flag.ContinueOnError)
 	fs.Usage = usage
 
-	fs.StringVar(&flags.endpoint, "endpoint", defaultEndpoint(), "LibreOffice URP endpoint `host:port`")
-	fs.StringVar(&flags.endpoint, "e", defaultEndpoint(), "LibreOffice URP endpoint `host:port` (shorthand)")
+	endpoint := defaultEndpoint()
+	fs.StringVar(&flags.endpoint, "endpoint", endpoint, "LibreOffice host:port or pipe://NAME (--remote only)")
+	fs.StringVar(&flags.endpoint, "e", endpoint, "LibreOffice endpoint (--remote only, shorthand)")
 
 	fs.DurationVar(&flags.timeout, "timeout", 90*time.Second, "worker timeout per task")
 	fs.DurationVar(&flags.timeout, "t", 90*time.Second, "worker timeout per task (shorthand)")
 
 	fs.BoolVar(&flags.remote, "remote", false, "connect to an already-running LibreOffice endpoint instead of starting a local one")
-	fs.StringVar(&flags.ssh.Address, "ssh-address", "", "SSH gateway host:port (remote mode)")
-	fs.StringVar(&flags.ssh.User, "ssh-user", "", "SSH user")
-	fs.StringVar(&flags.ssh.PrivateKeyPath, "ssh-key", "", "SSH private key file")
-	fs.StringVar(&flags.ssh.KnownHostsPath, "ssh-known-hosts", "", "OpenSSH known_hosts file")
-	fs.BoolVar(&flags.transfer, "transfer-files", false, "carry local document paths over the SSH-backed UNO session")
+	fs.StringVar(&flags.ssh.Address, "ssh-address", "", "SSH gateway host:port (--remote only)")
+	fs.StringVar(&flags.ssh.User, "ssh-user", "", "SSH user (requires --ssh-address)")
+	fs.StringVar(&flags.ssh.PrivateKeyPath, "ssh-key", "", "SSH private key file (requires --ssh-address)")
+	fs.StringVar(&flags.ssh.KnownHostsPath, "ssh-known-hosts", "", "OpenSSH known_hosts file (requires --ssh-address)")
+	fs.BoolVar(&flags.transfer, "transfer-files", false, "transfer documents over SSH (requires --remote and --ssh-address)")
 
 	fs.BoolVar(&flags.showVersion, "version", false, "print build version, build time and commit hash, then exit")
 	fs.BoolVar(&flags.showVersion, "v", false, "print build version, build time and commit hash, then exit (shorthand)")
@@ -97,9 +101,12 @@ func usage() {
 
 Global Flags:
       --remote               connect to an already-running LibreOffice instead of starting a local one
-      --ssh-address host:port  SSH gateway in remote mode, with --ssh-user, --ssh-key and --ssh-known-hosts
-      --transfer-files       carry the document and export over SSH without a shared mount
-  -e, --endpoint host:port   LibreOffice URP endpoint (remote mode only; default "127.0.0.1:2002", env LO_ENDPOINT)
+  -e, --endpoint ADDRESS     host:port or local pipe://NAME (--remote only, default "127.0.0.1:2002", env LO_ENDPOINT)
+      --ssh-address HOST:PORT  SSH gateway for a remote TCP endpoint (requires --remote)
+      --ssh-user USER        SSH login (required with --ssh-address)
+      --ssh-key FILE         SSH private key (required with --ssh-address)
+      --ssh-known-hosts FILE OpenSSH known_hosts (required with --ssh-address)
+      --transfer-files       transfer documents without a shared mount (requires --remote and --ssh-address)
   -t, --timeout  duration    worker timeout per task (default 1m30s)
   -v, --version              print build version, build time and commit hash, then exit
   -h, --help                 help for lo-convert
@@ -112,7 +119,7 @@ Commands:
   serve    [--listen IP:port]           serve conversion, health and metrics over HTTP
            [--workers N]                local LibreOffice processes (standalone only, default 1)
   preview  SOURCE PREVIEW.pdf           export the first page as PDF
-  extract  SOURCE                      extract document sections as JSON
+  extract  SOURCE                       extract document sections as JSON
   version                               print version and runtime info
   help     [command]                    display help for a command
 
@@ -163,24 +170,40 @@ Exit Codes: 0 success, 1 usage error, 2 conversion failure, 3 partial batch fail
 `)
 }
 
-// cliConfig builds the CLI's SDK config. By default the CLI discovers and
-// manages its own local LibreOffice (standalone mode); --remote switches to a
-// separately deployed instance on the configured endpoint. Remote mode requires
-// an explicit transport; TCPTransport is the operator's explicit trust decision
-// for that endpoint (loopback by default), never a silent plaintext fallback.
-func cliConfig(endpoint string, timeout time.Duration, remote bool) loconvert.Config {
+// config defaults to a local process. In remote mode, an SSH gateway and
+// an explicitly trusted direct connection are mutually exclusive.
+func (f *globalFlags) config() (loconvert.Config, error) {
 	cfg := loconvert.Config{
 		Mode:    loconvert.ModeStandalone,
-		Timeout: loconvert.TimeoutConfig{TaskTimeout: timeout},
+		Timeout: loconvert.TimeoutConfig{TaskTimeout: f.timeout},
 	}
-	if remote {
-		cfg.Mode = loconvert.ModeRemote
-		cfg.Remote = loconvert.RemoteConfig{
-			Endpoints: []loconvert.Endpoint{{ID: "cli", Address: endpoint}},
-			Transport: transport.NewTCP(),
+	if f.ssh.Address == "" && (f.transfer || f.ssh.User != "" || f.ssh.PrivateKeyPath != "" || f.ssh.KnownHostsPath != "") {
+		return cfg, errors.New("SSH options and file transfer require --ssh-address")
+	}
+
+	if !f.remote {
+		if f.ssh.Address != "" {
+			return cfg, errors.New("--ssh-address requires --remote")
 		}
+		return cfg, nil
 	}
-	return cfg
+
+	cfg.Mode = loconvert.ModeRemote
+
+	cfg.Remote.Endpoints = []loconvert.Endpoint{{ID: "cli", Address: f.endpoint}}
+	if f.ssh.Address != "" {
+		// A pipe always targets the local machine. Do not silently ignore
+		// an operator's request to connect through an SSH gateway.
+		if strings.HasPrefix(strings.TrimSpace(f.endpoint), "pipe://") {
+			return cfg, errors.New("--ssh-address requires a host:port endpoint, not a local pipe")
+		}
+
+		cfg.Remote.SSH = f.ssh
+		cfg.Remote.TransferFiles = f.transfer
+	} else {
+		cfg.Remote.Transport = transport.NewTCP()
+	}
+	return cfg, nil
 }
 
 func defaultEndpoint() string {
@@ -314,21 +337,11 @@ func run(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	settings := cliConfig(flags.endpoint, flags.timeout, flags.remote)
-	if flags.ssh.Address != "" {
-		if !flags.remote {
-			fmt.Fprintln(os.Stderr, "lo-convert: --ssh-address requires --remote")
-			return exitUsage
-		}
-
-		settings.Remote.SSH = flags.ssh
-		settings.Remote.Transport = nil
-	} else if flags.transfer || flags.ssh.User != "" || flags.ssh.PrivateKeyPath != "" || flags.ssh.KnownHostsPath != "" {
-		fmt.Fprintln(os.Stderr, "lo-convert: SSH options and file transfer require --ssh-address")
-		return exitUsage
+	settings, err := flags.config()
+	if err != nil {
+		return failUsage("%v", err)
 	}
 
-	settings.Remote.TransferFiles = flags.transfer
 	cfg := func() []loconvert.Option {
 		return []loconvert.Option{loconvert.WithConfig(settings)}
 	}

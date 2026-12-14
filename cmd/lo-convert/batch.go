@@ -6,7 +6,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -87,16 +86,8 @@ func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option)
 		fs    = newBatchFlagSet(&flags)
 	)
 
-	reordered, argErr := reorderArgs(fs, args)
-	if argErr != nil {
-		return failUsage("%v", argErr)
-	}
-
-	if err := fs.Parse(reordered); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return exitOK
-		}
-		return exitUsage
+	if status, ok := parseFileArgs(fs, args); !ok {
+		return status
 	}
 
 	files := fs.Args()

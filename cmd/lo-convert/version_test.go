@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +92,23 @@ func TestCmdVersionInvalidFlags(t *testing.T) {
 	if code := cmdVersion(t.Context(), []string{"--invalid-flag"}, invalidConfig, 0); code != exitUsage {
 		t.Errorf("cmdVersion(--invalid-flag) = %d, want %d", code, exitUsage)
 	}
+}
+
+// Build information is available even if the optional probe cannot start
+// or the runtime fails after startup. Neither case needs a live endpoint.
+func TestVersionRuntimeProbeFailureIsOptional(t *testing.T) {
+	t.Run("startup", func(t *testing.T) {
+		if code := cmdVersion(t.Context(), nil, invalidConfig, 0); code != exitOK {
+			t.Fatalf("version exit = %d", code)
+		}
+	})
+	t.Run("runtime", func(t *testing.T) {
+		withMockConverter(t, &fakeConverterClient{runtimeErr: errors.New("unavailable")})
+
+		if code := cmdVersion(t.Context(), nil, invalidConfig, 0); code != exitOK {
+			t.Fatalf("version exit = %d", code)
+		}
+	})
 }
 
 func TestCmdVersionSuccess(t *testing.T) {
