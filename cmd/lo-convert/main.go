@@ -11,6 +11,7 @@
 //	lo-convert [--remote] [-e host:port] [-t d] [-v] [-h] batch -f F [-o D] FILE...
 //	lo-convert [--remote] [-e host:port] [-t d] [-h] filters
 //	lo-convert [--remote] [-e host:port] [-t d] [-h] health
+//	lo-convert [--remote] [-e host:port] [-t d] [-h] serve [--listen IP:port] [--workers N]
 //	lo-convert [--remote] [-e host:port] [-t d] [-h] version
 //	lo-convert help [command]
 //
@@ -63,6 +64,8 @@ type globalFlags struct {
 	timeout     time.Duration
 	remote      bool
 	showVersion bool
+	ssh         transport.SSHConfig
+	transfer    bool
 }
 
 func newGlobalFlagSet(flags *globalFlags) *flag.FlagSet {
@@ -76,6 +79,11 @@ func newGlobalFlagSet(flags *globalFlags) *flag.FlagSet {
 	fs.DurationVar(&flags.timeout, "t", 90*time.Second, "worker timeout per task (shorthand)")
 
 	fs.BoolVar(&flags.remote, "remote", false, "connect to an already-running LibreOffice endpoint instead of starting a local one")
+	fs.StringVar(&flags.ssh.Address, "ssh-address", "", "SSH gateway host:port (remote mode)")
+	fs.StringVar(&flags.ssh.User, "ssh-user", "", "SSH user")
+	fs.StringVar(&flags.ssh.PrivateKeyPath, "ssh-key", "", "SSH private key file")
+	fs.StringVar(&flags.ssh.KnownHostsPath, "ssh-known-hosts", "", "OpenSSH known_hosts file")
+	fs.BoolVar(&flags.transfer, "transfer-files", false, "carry local document paths over the SSH-backed UNO session")
 
 	fs.BoolVar(&flags.showVersion, "version", false, "print build version, build time and commit hash, then exit")
 	fs.BoolVar(&flags.showVersion, "v", false, "print build version, build time and commit hash, then exit (shorthand)")
@@ -89,6 +97,8 @@ func usage() {
 
 Global Flags:
       --remote               connect to an already-running LibreOffice instead of starting a local one
+      --ssh-address host:port  SSH gateway in remote mode, with --ssh-user, --ssh-key and --ssh-known-hosts
+      --transfer-files       carry the document and export over SSH without a shared mount
   -e, --endpoint host:port   LibreOffice URP endpoint (remote mode only; default "127.0.0.1:2002", env LO_ENDPOINT)
   -t, --timeout  duration    worker timeout per task (default 1m30s)
   -v, --version              print build version, build time and commit hash, then exit
@@ -99,6 +109,10 @@ Commands:
   batch    --format F [flags] FILE...   batch convert multiple documents
   filters                               list available import/export filters
   health                                check LibreOffice endpoint health
+  serve    [--listen IP:port]           serve conversion, health and metrics over HTTP
+           [--workers N]                local LibreOffice processes (standalone only, default 1)
+  preview  SOURCE PREVIEW.pdf           export the first page as PDF
+  extract  SOURCE                      extract document sections as JSON
   version                               print version and runtime info
   help     [command]                    display help for a command
 
@@ -250,6 +264,12 @@ func cmdHelp(args []string) int {
 	case "health":
 		healthUsage()
 		return exitOK
+	case "serve":
+		serveUsage()
+		return exitOK
+	case "preview", "extract":
+		contentUsage(args[0])
+		return exitOK
 	case "version":
 		versionUsage()
 		return exitOK
@@ -294,8 +314,23 @@ func run(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	settings := cliConfig(flags.endpoint, flags.timeout, flags.remote)
+	if flags.ssh.Address != "" {
+		if !flags.remote {
+			fmt.Fprintln(os.Stderr, "lo-convert: --ssh-address requires --remote")
+			return exitUsage
+		}
+
+		settings.Remote.SSH = flags.ssh
+		settings.Remote.Transport = nil
+	} else if flags.transfer || flags.ssh.User != "" || flags.ssh.PrivateKeyPath != "" || flags.ssh.KnownHostsPath != "" {
+		fmt.Fprintln(os.Stderr, "lo-convert: SSH options and file transfer require --ssh-address")
+		return exitUsage
+	}
+
+	settings.Remote.TransferFiles = flags.transfer
 	cfg := func() []loconvert.Option {
-		return []loconvert.Option{loconvert.WithConfig(cliConfig(flags.endpoint, flags.timeout, flags.remote))}
+		return []loconvert.Option{loconvert.WithConfig(settings)}
 	}
 
 	switch rest[0] {
@@ -307,6 +342,10 @@ func run(args []string) int {
 		return cmdFilters(ctx, rest[1:], cfg)
 	case "health":
 		return cmdHealth(ctx, rest[1:], cfg)
+	case "serve":
+		return cmdServe(ctx, rest[1:], &settings)
+	case "preview", "extract":
+		return cmdContent(ctx, rest[0], rest[1:], cfg)
 	case "version":
 		return cmdVersion(ctx, rest[1:], cfg, flags.timeout)
 	case "help":
