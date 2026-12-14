@@ -58,6 +58,7 @@ type Method struct { Name; FunctionID; In; Out; Return; OneWay; Exceptions }
 - `MemberTypes()` 递归展开基类成员，保证异常/结构体解码顺序正确。
 - Registry 链：`unotype.NewRegistry()`（内置+核心类型）→ `urp.NewRegistry()`（+协议类型，握手自足）→ `uno.NewRegistry()`（+业务类型）；`NewConn` / `Dial` / `DialConn` 接受 `*unotype.Registry`。`unotype.Registry.Lookup` 错误消息带 `"unotype: "` 前缀（presentation detail；协议边界错误由 `urp.MarkProtocol` 标记，调用方统一用 `errors.Is(err, urp.ErrProtocol)` 分类，不匹配文本前缀）。
 - **FunctionID 编号规则**（`cppu/source/typelib/typelib.cxx:297-359`）。按 `ppAllMembers` 顺序编号，基接口方法在前，自身方法按 IDL 声明顺序，读写属性各占额外槽位。`XInterface` 贡献 `queryInterface=0`、`acquire=1`（保留）、`release=2`。方法编号按官方 IDL 与 typelib 映射推导，注册表测试见 `internal/uno/interfaces_test.go`，已经实测的调用及回调见第 7 节。
+- `go generate ./internal/uno` 从 `references/libreoffice/core` 的 `udkapi/com/sun/star/io` 生成 `stream_idl.go`。生成器校验 core `34554daa75201720d66f503661ab6a6ea558eb73` 的 `XInputStream.idl`、`XOutputStream.idl` 和 `XSeekable.idl` 原始字节 SHA-256。任一文件变化即报错。`go test ./internal/uno/idlgen` 检查参数方向、方法顺序、生成文件一致性和输入变更拒绝路径。
 
 ## 4. 接口与方法表（`internal/uno/interfaces.go`、`internal/uno/interaction.go`）
 

@@ -1423,3 +1423,7 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 **CI 验证收口（2026-12-11）**：run `48779221869`（commit `ff59e09`）七个作业全绿——quality ×2、cross、`lo-matrix` 26.8/26.2、`windows-smoke`、`ssh-e2e`；26.2 小值冒烟与两个破坏性用例均 PASS。随后清理 Node.js 20 弃用告警（`actions/cache@v4` → `v6`、`actions/github-script@v7` → `v9`），run `48780516774`（commit `a7350a6`）再次全绿且无 annotations；再修复 `TestCallContextCancel` 在 `-race` 下的偶发断言竞态（仅测试侧），**最终 run `48782088339`（commit `0e02f01`）七作业全绿、无 annotations**。详见 `docs/compatibility.md` §1.2/§2.4/§4/§6。
 
 **待维护者动作**：按 `docs/release.md` 执行 `git tag -s v1.0.0`、push 与 Release 创建。
+
+### 6.30 首次发布范围（2026-12-12）
+
+维护者将已登记的延期与后续候选纳入首发，包括 FR-13、FR-18、D16、PRD-002 后续交互和已知实现缺口。本决定更新 §6.29 的发布动作前置条件。仓库保持私有，第一个 tag 须等 27.2 正式版与 26.8 双硬门禁及其余验收全部通过后创建。旧 CI、本机长稳和基准仍作为对应提交和版本的历史证据。[验收清单](spec/spec-006-v1.0-release-readiness.md#12-首次发布验收清单2026-12-12)

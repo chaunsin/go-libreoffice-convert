@@ -1,12 +1,12 @@
 # 兼容性与稳定性记录（M4 / AC-019、AC-020、AC-030）
 
-> 生成日期：2026-11-15　|　最后更新：2026-12-11（v1.0 发布就绪 W5 26.2.7.2 本地长稳/基准/破坏性补齐 + W6 最终 HEAD 复测）　|　依据：`docs/spec/spec-003-m4-stability-matrix-bench.md`、`docs/spec/spec-006-v1.0-release-readiness.md`、PRD A3/A17、FR-16/FR-17。
+> 生成日期 2026-11-15，最后更新 2026-12-13。依据为 `docs/spec/spec-003-m4-stability-matrix-bench.md`、`docs/spec/spec-006-v1.0-release-readiness.md`、PRD A3/A17、FR-16/FR-17。
 > 测试环境：本机 macOS arm64（Go 1.27.5，LibreOffice 26.8.3.1；另用官方 dmg `7bbacb5a6b9960e99a9632445c33cff03fe30f3128d5ce26193c12d3982772cc` 安装的 LibreOffice 26.2.7.2，位于 `/tmp/lo-262/app`，未覆盖 `/Applications`；每次运行使用全新一次性 headless profile 与端口）与 GitHub Actions Ubuntu 26.04 x86_64（Go 1.27.5，LibreOffice 26.8.3.1 与 26.2.7.2）。
 > 复现入口：`internal/engine/matrix_test.go`、`internal/engine/stability_test.go`、`internal/engine/bench_test.go`、`internal/uno/*_test.go`。
 
 ## 1. 版本矩阵（AC-019 / FR-16 / A3）
 
-矩阵定义（A3）：v1.0 = **26.8.x（主）+ 26.2.x（兼容下限）**；已停止维护的 24.x/25.x 不纳入、不宣称兼容。**未验证版本不得宣称兼容。**
+下表记录当前开发回归矩阵 **26.8.x + 26.2.x**。首次发布 v1.0.0 要求正式版 **27.2.x + 26.8.x** 通过同一候选提交的验收，详见[发布流程](release.md)。
 
 | 版本 | 状态 | 依据 |
 | --- | --- | --- |
@@ -108,11 +108,11 @@
 
 **26.2.7.2 本机破坏性用例（2026-12-11，W5，非 CI）**：运行标识同 §2.1 的 26.2.7.2 长稳（macOS arm64 / Go 1.27.5 / LibreOffice 26.2.7.2 / 2026-12-11）。两个用例各用一个全新一次性实例（端口 `2021`，profile `/tmp/lo-262/profile-2021` 与 `/tmp/lo-262/profile-2021b`），env `LO_TEST_ENDPOINT=127.0.0.1:2021`、`LO_TEST_SOFFICE=/tmp/lo-262/app/LibreOffice.app/Contents/MacOS/soffice`，`go test ./internal/engine -run '^TestIntegrationReconnectLifecycle$|^TestStabilityMidFlightDisconnect$' -v -count=1`（分别执行）。结果均 PASS：`TestIntegrationReconnectLifecycle` 2.74 s（kill 原实例后 `spawnLO` 拉起新实例）；`TestStabilityMidFlightDisconnect` 2.65 s（`kill` 后 1/4 任务以 `CONNECTION` / `op=load` 失败，重连恢复，无 hang/panic）。CI 侧 26.2.7.2 专属破坏性 step 也已在 run `48779221869` 通过，本机结果与 CI 结论分别记录。
 
-### 2.3 配置边界（本轮发现）
+### 2.3 暂存配额相互等待（M4 历史基线）
 
-`tempSpace.reserve` 按 chunk 预留配额。当 **TempFileQuota < 并发工作集**（实测配额 8 KB + 2 个并发流式任务各 5 KB）时，两个任务各占住部分配额又都需要更多字节，形成 hold-and-wait：双方停留在可取消的背压等待中，直到各自 ctx 超时（AC-029「可被 ctx 取消」成立，但任务不会自愈完成）。
+M4 按块申请暂存配额。实测总配额 8 KiB、并发两个各 5 KiB 输入时，两个任务各持有部分配额并等待剩余空间，直至各自超时。当时的基准报告 D 行用占位者 20 ms 后释放的方式测量背压。
 
-**部署建议**：`TempFileQuota ≥ MaxWorkers × 典型输入大小`（并留余量）；不要把配额设得低于并发工作集。基准报告 D 行改用「占位者 20 ms 后释放」的白盒方式测量背压等待，避免依赖该死锁构型。该约束写入本文，供 M5 文档与 CI 配置沿用。
+2026-12-13 改为分阶段预留和可取消等待。现行规则见[流式处理 §4](streaming.md#4-临时文件与配额ac-029)，实测见本文 §8。
 
 ### 2.4 v1.0 发布就绪复测的发现与处置（2026-12-11）
 
@@ -196,10 +196,72 @@ make check
 > 3. `lsof` 是必需依赖（`exec.LookPath("lsof")`，缺失即 `t.Fatalf`，不 Skip）。
 > 4. Linux 上 `soffice` 启动器与 URP 监听者（`soffice.bin`）不是同一进程：清理一次性实例时必须按端口定位并 kill 真实监听者，只 kill 启动器会留下 orphan 占用端点（2026-12-11 CI 首跑实测，见 §2.4 第 5 条）。
 
-## 6. 平台与传输边界（v1.0）
+## 6. 平台与传输边界（2026-12-11 历史基线，后续验证见 §7 和 §8）
 
 **Windows（CI 已验证，run `48779221869`）**：`windows-smoke` 阻断作业与 `TestReplaceFileWindows*` / `TestSyncDirWindows` 全部 PASS（`TestWindowsSmoke` 9.11 s、`TestWindowsSmokeSDKOwnedStaging` 1.41 s）。本机无 Windows 真机，未本地实测。已知限制：`GracefulSignal` 在 Windows 上直接 Kill（无 Job Objects），进程树不回收 `soffice.bin`；`syncDir` 仅保证 payload 落盘；`replaceFile` 的 `os.ErrExist` 降级分支未观测到，代码保留但不得宣称已实测。CI 选用 `soffice.com`（控制台子系统，`cmd.Wait()` 可观察真实生命周期），`--version` 实测 `LibreOffice 26.8.3.1 861effc…`；`soffice.exe` 本轮未实测，见 `docs/release.md` §5。
 
 **Remote SSH（CI 已验证，run `48779221869`）**：`ssh-e2e` 阻断作业（真实 sshd + 端口 2004 的真实 LibreOffice，覆盖正常转换、host key 不匹配、认证失败、转发被拒四类路径）。本机非 root 无法完成 sshd 沙箱初始化（`ssh_sandbox_child: sandbox_init: Operation not permitted`），未本地实测；隧道层已有 `transport/ssh_test.go` 的进程内服务端单测覆盖，不构成端到端证据。CI 作业显式设置 `LO_TEST_SSH_ADDR` / `LO_TEST_SSH_USER` / `LO_TEST_SSH_KEY` / `LO_TEST_SSH_KNOWN_HOSTS` / `LO_TEST_REMOTE_ENDPOINT`（缺失即失败，不 Skip）；`TestSSHE2E` 2.24 s，四个子路径全部 PASS。
 
 **M4 数据溯源**：§2.1 的 M4 基线由 2026-12-11 最终 HEAD 数据替换；M4 原始完整表格保留在基线提交 `0661eb4` 的 `docs/compatibility.md`，本文件仅保留一行历史基线摘要并标注日期。
+
+## 7. 首发扩展范围本机验证（2026-12-12）
+
+环境为 macOS arm64、Go 1.27.5，基线提交 `2193742` 加当前工作区的首发扩展。每次使用独立 LibreOffice profile 和端点。
+
+| LibreOffice | 已通过的实测 |
+| --- | --- |
+| 26.8.3.1 (`861effc5`) | DOCX、XLSX、PPTX 的 UNO 流回调转 PDF、文本提取和首页预览。租用前已知断开的连接可换空闲 Worker 重试。连续 1000 次转换全部成功，goroutine 8→8，暂存残留为 0。四类基准各 50 次。重连生命周期、任务执行中断链和超时清理通过 |
+| 26.2.7.2 (`8d7f0614`) | 同样通过三类文档、首次派发前重试、1000 次长稳、四类基准各 50 次，以及重连、执行中断链和超时清理 |
+| 26.8.3.1 补充 | Unix pipe、Standalone RSS 排空重启并重连、HTTP 返回有效 PDF、Prometheus 计数以及 OpenTelemetry Collector 0.167.0 向本地 OTLP/HTTP 接收端转发均通过 |
+
+UNO 流回调消除了 SDK 文件暂存。LibreOffice 的 PDF 过滤器仍使用自身临时文件，见官方 core `34554daa` 的 `filter/source/pdf/pdffilter.cxx`。最终发布矩阵仍须使用 27.2 正式版与 26.8 在同一候选提交验收。
+
+验证分支提交 `8e7aec1` 的 GitHub Actions run `48945540796` 七作业通过。Windows 真机覆盖转换、进程树关闭、RSS 回收、named pipe、锁定目标保留旧内容。Linux 两条版本线的真实测试和 Unix pipe 通过。SSH 作业在独立挂载命名空间中隐藏 SDK 输入路径，仍通过实际 SSH 隧道转换与传输。
+
+## 8. 并发与资源复测（2026-12-13）
+
+在 macOS arm64、Apple M5、Go 1.27.5 上，对比基于 `2193742` 的首发扩展工作区优化前快照和优化后的本地代码。两侧使用同一份 `testdata/sample.docx`（5,062 字节）、LibreOffice 26.8.3.1、两个 Standalone Worker 和默认暂存设置。每轮并发转换 10 对 Reader 输入，PDF 输出写入 `io.Discard`。表中为 `benchstat` 汇总的 10 轮中位数，配额等待为两个任务的累计值。
+
+| 指标 | 优化前 | 最终复测 | 变化 |
+| --- | ---: | ---: | ---: |
+| 每对转换耗时 | 62.84 ms | 50.81 ms | −19.15% |
+| 每对配额等待 | 30.97 ms | 15.84 ms | −48.85% |
+| 每对分配字节 | 405.3 KiB | 331.1 KiB | −18.30% |
+| 单独复制 64 KiB 导出文件耗时 | 16.17 µs | 14.66 µs | −9.35% |
+| 单独复制 64 KiB 导出文件分配字节 | 96.55 KiB | 64.49 KiB | −33.21% |
+
+默认配额允许两个 Reader 同时读取和加载。两个非空输入加两份 512 MiB 导出预算超过 1 GiB，因此导出仍需轮流申请空间。复测命令中的 `LO_TEST_SOFFICE` 指向本机安装的可执行文件。
+
+```sh
+LO_TEST_SOFFICE=/Applications/LibreOffice.app/Contents/MacOS/soffice \
+  go test . -run '^$' -bench '^BenchmarkConcurrentReaderConversions$' -benchtime=10x -count=10 -benchmem
+go test ./internal/engine -run '^$' -bench '^BenchmarkCopyExport$' -benchtime=300ms -count=10 -benchmem
+```
+
+`TestStabilityConversions` 使用单 Worker 和路径输入，独立 profile 每 50 次采集 Go 堆。各轮 SDK 与 LibreOffice 失败均为 0，暂存文件残留为 0，goroutine 均为 7 → 7。
+
+| 版本 | 成功次数 | 转换耗时 | 采样堆峰值 | 首段 / 末段堆均值 |
+| --- | ---: | ---: | ---: | ---: |
+| 26.8.3.1 | 1,000 | 33.84 s | 3,012 KiB | 1,786 / 2,124 KiB |
+| 26.2.7.2 | 1,000 | 83.40 s | 2,945 KiB | 1,557 / 2,561 KiB |
+| 26.2.7.2 趋势复测 | 3,000 | 250.36 s | 3,339 KiB | 2,575 / 2,348 KiB |
+
+26.2.7.2 的 1,000 次测试末段均值较高。追加 3,000 次时，堆占用在第 700 和 2,350 次分别回落到 914 和 934 KiB，符合 §2.1 的 GC 波动特征。
+
+- 两条开发版本线均在 `-race` 下通过真实文档转换、按段落抽取（含文首连续表格、空段和手动换行）、嵌套组合形状、首页预览、RSS 回收、派发前重试和超时清理。Unix pipe 和断链重连另行通过。两个断链用例各使用独立实例，退出后核验监听端口已释放。
+- 26.8.3.1 的 `serve --workers 2` 在慢上传、暂停下载 2,243,109 字节 PDF 时仍能完成另一请求。两个执行槽位和两个队列位置都占用时返回 429，健康检查返回 204，超大输入返回 413，完成后暂存归零。
+- 本地 `make check` 在 Go 1.26.0 和 1.27.5 均通过，语句覆盖率分别为 85.7% 和 85.8%。`make purego`、`make cross` 及 Windows amd64 测试二进制交叉编译通过。外部 Go 1.26.0 模块通过本地 `replace` 导入工作区 SDK 并完成纯 Go 构建。Windows 新增的非自管对端退出测试待真机 CI 执行。发布矩阵仍按 [SPEC-006 §12](spec/spec-006-v1.0-release-readiness.md#12-首次发布验收清单2026-12-12) 验收。
+
+### 8.1 审查修复复测（2026-12-13）
+
+在同一工作区继续复测，使用独立 profile 和本机回环端点。26.8.3.1 与 26.2.7.2 均通过带竞态检测的转换矩阵、密码交互、RSS 重启、并发转换和超时清理。补充验证覆盖以下场景。
+
+| 场景 | 实测结果 |
+| --- | --- |
+| CLI 与 HTTP/1.1 | 传输中关闭服务，在线客户端收到 503。停顿上传触发 1 秒任务期限，两版本均约 1.004 秒收到 504。超时或主动断开后下一份 DOCX 转 PDF 成功。MathML 公式提取返回 `UNSUPPORTED_FORMAT` |
+| SSH 文件输出 | 复用仓库进程内 SSH 测试服务，转发到真实 LibreOffice。预先占满 1 MiB 配额，路径输出等待期间取消，旧文件完整。释放配额后成功输出 PDF，暂存计费归零。跨主机隔离验证见 §7 |
+| 认证与远端引用 | 通过 UNO 加载本机测试端点，GET 返回 401。先选择 Retry、再选 Abort，拒绝后同一会话仍能查询桌面组件。连续 5 次密码回调记录到 5 次密码接口释放、10 次基础 continuation 释放、5 次请求释放 |
+| 文件提交与输入错误 | 在 64 MiB 临时输出写完、发布前取消，连续 3 次保留旧目标。复合 EOF 和校验错误由 `TestStagePreservesReadErrorAlongsideEOF` 验证 |
+| RSS 健康仲裁 | `TestRSSProbeFailureThreshold` 用可控探针验证阈值为 2 时，定时采样和任务归还后均在第二次连续失败时重连。故障摘除后首次探测失败即重连 |
+
+修复后 `make check` 在 Go 1.26.0 和 1.27.5 上的语句覆盖率分别为 86.4% 和 86.5%，lint 和 race 通过。`make purego`、`make cross` 与 Windows amd64 测试二进制交叉编译通过。

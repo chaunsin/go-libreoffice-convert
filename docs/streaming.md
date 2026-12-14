@@ -2,15 +2,15 @@
 
 > 对应 FR-19 / FR-20、AC-027~AC-030；规格见 `docs/spec/spec-002` §7 与 `docs/spec/spec-004`。实测数据见 [AC-030 基准报告](reports/m4-bench-report.md)。
 
-## 1. 目标与诚实边界
+## 1. 流式接口与文件传输
 
-大批量转换不应要求一次性构造完整请求切片或让全部输出驻留内存：SDK 提供逐项产出、背压、可取消的流式接口。但 **D3 决定 LibreOffice 只接受 `file://` URL**，所以：
+`ConvertStream` 和 `ConvertIter` 逐项接收请求、按序返回结果。每个任务可以独立选择数据通道。
 
-- 字节流输入必须先完整写入 SDK 私有临时目录才能交给 LO 加载；
-- 「流式」指**调用方数据与结果逐项流动**（输入 reader 分块读、输出 writer 分块写、结果逐项返回），**不等于 LO 内部零落地**；
-- LO 侧零落地流式（`XInputStream`/`XOutputStream` 反向回调）属 FR-18 后续候选，须独立提案。
+- 默认经 `file://` 传递文档。SDK 分块读取 `SourceReader`，在私有目录写完输入后再让 LibreOffice 加载。文档关闭且输出校验通过后，SDK 分块写入 `DestinationWriter`。
+- 同时提供 `SourceReader` 和 `DestinationWriter` 时，可设 `Request.DirectStream=true`。SDK 通过 `private:stream` 和 `XInputStream`、`XSeekable`、`XOutputStream` 回调传输文档。`Remote.TransferFiles` 对路径和字节流复用这一通道，路径输出仍在客户端目标目录校验并发布。
+- 回调模式在租到 Worker 后缓冲完整输入和输出。单项输入取 `MaxTempFileSize`、`TempFileQuota` 和有效 `MaxInputSize` 的最小值，单项输出取 `TempFileQuota` 与有效 `MaxOutputSize` 的最小值。多个任务各自占用内存。LibreOffice 的 PDF 过滤器仍会使用自身临时目录。
 
-## 2. 三级数据通道（FR-20）
+## 2. 默认文件通道与指标（FR-20）
 
 | 通道 | 触发 | 行为 |
 | --- | --- | --- |
@@ -18,7 +18,7 @@
 | **L2 缓冲** | `SourceReader` 且 staged 总量 < `SpillThreshold` | 分块 staging，按「缓冲」计入 `BufferedBytes` |
 | **L3 spill** | `SourceReader` 且 staged 总量 ≥ `SpillThreshold` | 分块 staging，计入 `Spills` |
 
-**实现诚实说明**（`internal/engine/staging.go`）：L2 与 L3 的**落盘结果一致**（都产生一个 0700 目录下的 staging 文件），差异只在配额计费/指标分类时机；这是 spec-002 §7 已登记的边界，不宣称存在独立的内存缓冲区通道。基准报告的 A/B/C 三行对照的是**调用方数据形态**（磁盘源 / 全量内存 / 分块流），不是三种 LO 内部 IO 方式。
+L2 与 L3 共用磁盘暂存和配额流程，按实际输入字节数归类指标（`internal/engine/staging.go`）。基准报告的 A/B/C 三行对照调用方数据形态（磁盘源、全量内存、分块流）。
 
 三条路径的 Filter 解析、输出校验、错误分类与清理语义完全一致（AC-028）。
 
@@ -40,12 +40,15 @@
 ## 4. 临时文件与配额（AC-029）
 
 - 私有临时目录 `0700`（自建时 `Close` 自动删除；指定 `TempDir` 时强制校验存在、可写、权限 0700），文件名随机后缀；导出临时文件 `0600`：路径模式与最终目标同目录同 FS（原子替换前提），`DestinationWriter` 模式落在 staging 目录、校验后再拷贝给 writer。
-- 配额按 staging 字节分块预留：超出 `TempFileQuota` 时任务在 `reserve()` 中**背压等待**，等待可被 `ctx` 取消；单文件超过 `MaxTempFileSize` 逐块即拒，staged 总量超过 `MaxInputSize` 在拷贝完成后拒绝。拷贝本身 ctx 感知：每块检查 `ctx.Err()`，挂死的 reader 不能把任务拖过期限。
-- **导出看门狗**：`MaxOutputSize`（默认 512MiB，`WithLimits(..., 0, ...)` 显式关闭）在 LO 写入导出期间按观测增长计费到 staging 配额，超限或配额不足即取消导出上下文提前中止 `storeToURL`；校验阶段再次核对最终大小。
+- `SourceReader` 在创建文件前按单项输入上限预留空间，所有读取器共享一份留给导出的空间。读完后按实际字节数计费。加载和 Filter 解析完成后，转换任务才申请单项输出预算。两处等待均可通过 `ctx` 取消。文本提取只使用输入预算。
+- 当总配额小于或等于单项输入、输出上限之和，或显式关闭输出上限时，读取器型转换先独占总配额。读完后将剩余空间按输出上限分给导出，归还多余空间。输入占满配额或导出超出剩余空间时返回 I/O 错误，避免任务互相等待。
+- 默认 1 GiB 配额可容纳两个 256 MiB 输入和一份 512 MiB 的导出预算。两项可以同时读入和加载，输入非空时导出轮流进行。要支持两项在上限内同时导出，可将总配额设为 1.5 GiB，或按实际业务调低输入和输出上限。性能数据见[兼容性记录 §8](compatibility.md#8-并发与资源复测2026-12-13)。
+- 导出看门狗在 LibreOffice 写入期间核查 `MaxOutputSize` 和配额。路径输入按观测到的增长即时计费，读取器型任务使用提前预留的导出空间。超限时取消 `storeToURL`，导出返回后再次检查最终大小。默认输出上限为 512 MiB，`WithLimits(..., 0, ...)` 可关闭这一上限。
+- 使用 `Remote.TransferFiles` 写入 `OutputPath` 时，SDK 在客户端按已校验的输出大小申请暂存配额，再创建目标目录内的临时文件。配额等待支持取消，文件发布或清理后归还配额。直接写入 `DestinationWriter` 仅使用内存缓冲。
+- 路径输出在文件同步后、重命名前检查任务是否已取消。此时已取消的任务会清理临时文件并保留旧目标。若重命名已开始，取消无法撤回已经提交的结果。
+- 导出结束后按实际大小归还未用空间。文档关闭后释放输入文件，输出发布或清理后释放输出配额。SDK 在每次读写前后检查 context。调用方回调阻塞时，取消会让任务关闭自有文件并归还预算。
 - 所有路径（成功、失败、超时、取消、close veto）任务结束即清理 staged 输入与临时输出；M4 的 1000 次稳定性与三通道基准均实测残留为 0。
 - 未注册输出格式校验降级为「存在且非空」并在 `Result.OutputValidated=false` 标注。
-
-⚠️ **配额边界**：`TempFileQuota < MaxWorkers × 典型输入大小` 会让并发任务各占住部分配额又互相等待（hold-and-wait）。等待可 `ctx` 取消，但任务不会自愈完成；部署必须留足余量。详见 [兼容性记录](compatibility.md#23-配置边界本轮发现)。
 
 ## 5. 配置（FR-20）
 
@@ -53,7 +56,7 @@
 
 | Option | 默认 | 作用 |
 | --- | --- | --- |
-| `WithStreamBufferSize(n)` | 64 KiB | staging/复制块大小（同时影响配额预留粒度）；根包校验 ≤ 8 MiB（上限固定，引擎层另有 `WithMaxBufferSize` 可调） |
+| `WithStreamBufferSize(n)` | 64 KiB | 输入暂存的读取块大小、每次调用 `DestinationWriter.Write` 的最大字节数，根包上限 8 MiB |
 | `WithSpillThreshold(n)` | 8 MiB | L2/L3 分类阈值（非零时须 ≥ 生效块大小） |
 | `WithMaxTempFileSize(n)` | 256 MiB | 单 staged 输入上限 |
 | `WithTempFileQuota(n)` | 1 GiB | 全局 staging 字节配额（含导出临时文件计费）、背压触发点 |
@@ -74,9 +77,9 @@ AC-030 新增的累计计数器与时点快照，**根包公共 API**：`loconve
 | `LoadsFailed` | OpLoad 阶段失败累计（LO 侧失败单独归类用） |
 | `StagedBytes` / `BufferedBytes` | 累计 staged 字节 / 其中 L2 部分 |
 | `Spills` | L3 spill 次数 |
-| `BackpressureNs` | 累计 `reserve()` 背压等待纳秒（可转 `time.Duration`） |
+| `BackpressureNs` | 读入与导出申请配额时的累计等待纳秒数，包含被取消的等待 |
 | `IOLeaks` | 超过任务期限仍未返回的 `io.Reader` / `io.Writer` 回调次数（Go 无法强制终止阻塞 IO goroutine，故使其可观测） |
-| `TempFilesLive` / `TempBytesLive` | 当前在册暂存文件数 / 字节 |
+| `TempFilesLive` / `TempBytesLive` | 当前在册暂存文件数 / 已占用和预留的配额字节 |
 | `QueueDepth` / `ActiveTasks` | 时点快照：单次 `Convert` 有界准入队列当前等待数 / 全部入口当前在飞任务数 |
 | `WorkersIdle` / `WorkersBusy` / `WorkersUnhealthy` / `WorkersReconnecting` / `WorkersRemoved` | 时点快照：池内各状态 Worker 数量 |
 | `Reconnects` | 启动以来 Worker 成功重连累计次数 |

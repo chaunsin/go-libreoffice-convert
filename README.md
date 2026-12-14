@@ -17,14 +17,14 @@
 | 项目 | 要求与支持范围 |
 | --- | --- |
 | **Go 版本** | Go 1.26 及以上（CI 覆盖 1.26 与当前稳定版） |
-| **LibreOffice** | 推荐 **26.8.x**（2026-12-11 于最终 HEAD 在本机 macOS arm64 复测：FR-16 六步矩阵、非破坏性集成、1000 次长稳、三通道基准与故障套件全部通过；A17「首尾段均值差 ≤15%」未达标，见兼容性说明）；**26.2.7.2** 作为兼容下限已通过 CI 版本矩阵与非破坏性集成验证，并于 2026-12-11 在本机补跑 1000 次长稳、三通道基准与两个破坏性用例（全部 PASS，上游已于 2026-11-30 EOL）。本轮新增的 26.2.7.2 破坏性用例与稳定性/基准小值冒烟为 CI 阻断 step，已在 run `48779221869` 全绿，详见 [兼容性说明](docs/compatibility.md) |
-| **支持平台** | Linux (amd64 / arm64)、macOS (amd64 / arm64)；Windows 支持静态交叉编译，并通过 `windows-smoke` 真机冒烟 CI 阻断作业（run `48779221869` 全绿）。Windows 已知限制见「使用须知与技术边界」 |
+| **LibreOffice** | 开发回归使用 **26.8.x + 26.2.x**。私有仓库首次发布 v1.0.0 前须完成正式版 **27.2.x + 26.8.x** 的全量验收。详见[兼容性记录](docs/compatibility.md) |
+| **支持平台** | Linux、macOS、Windows，均提供 amd64 / arm64 纯 Go 构建。实际运行验证的系统和版本见[兼容性记录](docs/compatibility.md) |
 | **外部依赖** | 纯 Go（`CGO_ENABLED=0`），无运行时 C 库或外部解释器依赖 |
 | **开源协议** | Apache-2.0 |
 
 ## 运行模式与前置条件
 
-LibreOffice 本身通过文件系统路径（`file://`）加载和保存文档，因此 **LibreOffice 进程需要与运行转换代码的机器共享文件系统访问**。
+默认文件通道要求 LibreOffice 能访问源文件、暂存目录和输出目录。共享存储的挂载点不同时可用 `Remote.SharedPaths` 映射目录。独立文件系统可启用 `Remote.TransferFiles`，通过 SSH 隧道传输文档。
 
 - **Standalone 模式（默认）**：SDK 会自动探测本机安装的 `soffice` 可执行文件（亦可通过环境变量 `LO_EXECUTABLE` 或配置项指定），并在回环地址（`127.0.0.1`）上以独立的隔离 Profile 启动无头（Headless）进程。SDK `Close` 时会自动清理自身创建的进程，无需手动干预。
 - **Remote 模式**：连接预先部署的 LibreOffice 实例。可通过自定义 Transport 或 SSH 隧道建立连接。手动启动受管实例的示例命令（使用独立 Profile 避免干扰桌面配置）：
@@ -134,13 +134,19 @@ lo-convert --remote --endpoint 127.0.0.1:2002 filters
 # 检查服务实例连通性与健康状态
 lo-convert --remote --endpoint 127.0.0.1:2002 health
 
+# 导出第一页 PDF、提取文本和启动本机 HTTP 服务
+lo-convert preview input.docx preview.pdf
+lo-convert extract input.xlsx
+lo-convert serve --listen 127.0.0.1:8080 --workers 2
+
 # 打印 CLI 构建版本信息
 lo-convert --version
 ```
 
 ### 参数与行为说明
 
-- **全局选项**：`--remote` 连接已运行的 LibreOffice（默认自行发现并启动本地实例）；`--endpoint host:port`（默认 `127.0.0.1:2002`，也可用环境变量 `LO_ENDPOINT` 覆盖）仅在 `--remote` 下生效；`--timeout`（默认 90s）。以上选项需置于子命令之前。
+- `--remote` 连接已运行的 LibreOffice，`--endpoint` 接受 `host:port` 或 `pipe://NAME`，默认 `127.0.0.1:2002`，可由 `LO_ENDPOINT` 覆盖。`--timeout` 默认 90s。全局选项放在子命令之前。
+- `serve --workers N` 设置本地 LibreOffice 进程数，默认 1。Remote 模式按端点数量确定并发度。服务仅监听回环 IP，输入和输出各限 64 MiB。详见[部署契约](docs/deployment.md)。
 - **密码安全**：当密码包含特殊字符或不希望出现在命令行历史中时，可使用 `-P`/`--password-file` 从文件读取密码：`convert` 仅读取文件首行（支持环境变量 `LO_PASSWORD` 兜底），`batch` 按 `FILE` 顺序逐行读取（每行对应一个文件，空行表示无密码）。文件权限须为 `0600`（group/other 位非零即报错退出，`-` 读 stdin 不适用）；密码仅作为属性直接传给同机 LibreOffice，SDK 不在本地解密、不落盘、不打印日志。
 - **退出状态码**：
   - `0`：成功
@@ -151,10 +157,10 @@ lo-convert --version
 
 ## 使用须知与技术边界
 
-- **输入输出与磁盘缓冲**：虽然 SDK 向上提供了基于 `io.Reader` / `io.Writer` 的流式接口，但在与 LibreOffice 交互层，LibreOffice 引擎本身依赖文件系统路径（`file://`）。SDK 会在受控的临时目录中自动处理落盘缓冲与事后原子清理，无需业务层手动维护中间文件。
+- **数据通道**：默认文件通道带暂存配额。显式 `Request.DirectStream` 使用 UNO 流回调。Remote 支持共享目录映射，也可经 SSH 传输输入和输出，LibreOffice 过滤器的内部临时空间由部署管理。
 - **加密与损坏文档识别**：解密完全在 LibreOffice 进程内执行，若密码错误或文件损坏，SDK 会快速返回加载错误，不会弹出 GUI 交互窗口挂起进程。M6 起支持注入 `InteractionHandler` 策略，由 LO 通过 UNO 反向回调程序化应答密码请求，并可精确区分 `WRONG_PASSWORD`；损坏的旧版 `.doc` 不再因 OLE2 magic 被误判为加密。未注入策略时行为与 v1.0 一致（有界容器兜底探测）。
-- **超时与连接管理**：若转换任务超时，SDK 将主动中断并剔除对应的 Worker 连接，防止异常进程挂起。业务层可根据错误码按需实现上层重试逻辑；但 `Result.Status` 为 `TaskUnknown`（导出派发点之后效果无法确认）的任务**不应盲目重试**，应先检查目标路径。
-- **Windows 平台边界（已知限制，非缺陷）**：Standalone 模式在 Windows 上以 `Kill` 结束进程（无优雅关闭语义），且不回收进程树——`soffice.exe` 派生的 `soffice.bin` 可能在 `Close()` 后残留，需由部署侧清理；`syncDir` 在 Windows 上降级为仅 payload 落盘（无目录项 fsync）。真机冒烟由 `windows-smoke` CI 阻断作业覆盖，已在 run `48779221869` 通过，详见 [兼容性说明](docs/compatibility.md)。
+- `Config.Retry.MaxAttempts` 默认为 0。开启后，路径型任务在首次派发前确认连接中断时，可换另一个空闲 Worker 重试。所有尝试共享原截止时间。遇到 `TaskUnknown` 时先核查目标文件，再决定后续操作。
+- **Windows 生命周期**：Standalone 将子进程纳入 Job Object。关闭时请求 UNO 退出，超时后回收自管进程树。导出刷新文件数据后执行同卷替换。Windows 的目录项持久性由文件系统决定。
 - **Remote SSH 端到端**：仓库新增 `ssh-e2e` CI 阻断作业（真实 sshd + 真实 LibreOffice，覆盖正常转换、host key 不匹配、认证失败与转发被拒四类路径）。本机未实测（本地非 root 无法完成 sshd 沙箱初始化），但已在 `ssh-e2e` CI 阻断作业 run `48779221869` 通过四个子路径；隧道层本身另有 `transport/ssh_test.go` 的进程内服务端单测覆盖。
 
 ## 文档索引

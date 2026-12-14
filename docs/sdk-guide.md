@@ -38,7 +38,7 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 }))
 ```
 
-`Mode` 只有 `ModeStandalone` / `ModeRemote`。Remote 的 SSH 与自定义 `Transport` 互斥；没有安全 Transport 时 `New` 拒绝降级为明文 TCP。`Endpoint` 只有 `ID`/`Address` 两个字段，连接恒为 TCP（无 `Network` 字段）；`Endpoint.Address` 是 **SSH 服务器可达**的地址，不是 Go 客户端的公网地址。连接超时由 worker 池的 dial 超时统一约束（默认 15s，URP 层 TCP 拨号默认 10s），`RemoteConfig` 不再有 `ConnectTimeout` 字段。
+`ModeRemote` 的每个 `Endpoint` 包含 `ID`、`Address`、`Transport` 和 `Metadata`。SDK 优先采用端点的 `Transport`，其次按 `pipe://NAME` 连接本机 UNO 管道，其余端点使用 Remote 级 SSH 或自定义 `Transport`。这两种默认传输互斥。使用 SSH 时，`Address` 应填写 SSH 服务器可达的 `host:port`。Worker 池默认限制单次拨号为 15 秒。
 
 ## 2. 配置（根包 `options.go`）
 
@@ -47,16 +47,20 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | 字段 | 说明 |
 | --- | --- |
 | `Mode` | `ModeStandalone` / `ModeRemote` |
-| `Standalone` | `StandaloneConfig`：`Executable`/`WorkerCount`/`RuntimeDir`/`ProfileDir`/`StartupTimeout`/`ShutdownTimeout`/`RestartLimit`/`RestartBackoff` |
-| `Remote` | `RemoteConfig`：`Endpoints`/`SSH`/`Transport`（SSH 与自定义 Transport 互斥） |
-| `Pool` | `PoolConfig`：`MaxWorkers`/`QueueSize`/`MaxTasksPerWorker`/`MaxWorkerLifetime` |
+| `Standalone` | `StandaloneConfig` 的 `Executable`/`WorkerCount`/`RuntimeDir`/`ProfileDir`/`StartupTimeout`/`ShutdownTimeout`/`RestartLimit`/`RestartBackoff`/`Metadata` |
+| `Remote` | `RemoteConfig` 的 `Endpoints`/`SSH`/`Transport`，跨主机可选 `SharedPaths` 或 `TransferFiles` |
+| `Pool` | `PoolConfig` 的 `MaxWorkers`/`QueueSize`/`MaxTasksPerWorker`/`MaxWorkerLifetime`/`MaxMemoryBytes` |
 | `Timeout` | `TimeoutConfig`：`TaskTimeout`（每任务上限，与调用方 `ctx` 取最严格） |
 | `Limits` | `Limits`（纯值别名）：`MaxInputSize`/`MaxOutputSize`/`AllowedDirs`，安全上限（FR-12 / AC-018） |
 | `Stream` | `StreamConfig`（根包自有）：`BufferSize`/`SpillThreshold`/`MaxTempFileSize`/`TempFileQuota`/`Prefetch`/`TempDir`/`ExportWatchInterval`，staging 与背压（FR-19 / FR-20） |
 | `Health` | `HealthConfig`（根包自有）：`Interval`/`Timeout`/`Failures`，FR-08 健康仲裁节奏 |
 | `Reconnect` | `ReconnectPolicy`（根包自有）：`MaxAttempts`/`InitialInterval`/`BackoffFactor`/`MaxInterval`/`TotalWindow`，FR-09 重连退避 |
+| `Retry` | `RetryPolicy.MaxAttempts` 为每项额外尝试次数，0–3，默认 0。触发条件见 §3.2 |
+| `CapabilityRefreshInterval` | 周期刷新能力快照的时间间隔，默认 0 关闭。失败时保留上次有效快照 |
 
-`StandaloneConfig.RestartLimit`（≤0 默认 3）/`RestartBackoff`（≤0 默认 1s）约束 worker 进程意外退出后的重启；重启复用同一 loopback 端口，引擎重连重建 UNO 会话（design.md §6.1/§18.4）。`PoolConfig.MaxWorkers` 须 ≥ 0 且不得超出有效 worker 数（Standalone 为 `max(1, WorkerCount)`，Remote 为 `len(Endpoints)`，0 取有效 worker 数）；`PoolConfig.QueueSize` 须 ≥ 0（0 使用引擎默认 1024，池从不无界排队）；`MaxTasksPerWorker`/`MaxWorkerLifetime` 为可选回收阈值（design.md §19），0 关闭。`ModeRemote` 要求 `Endpoints` 非空、每项 `Address` 非空，且 `SSH` 与自定义 `Transport` 至少配置其一并互斥。
+`StandaloneConfig.RestartLimit`（默认 3）和 `RestartBackoff`（默认 1s）约束 Worker 意外退出后的重启。`PoolConfig.MaxWorkers` 的上限为本地进程数或远端端点数，0 取该上限。`QueueSize` 为 0 时使用默认队列长度 1024。`MaxTasksPerWorker`、`MaxWorkerLifetime` 和 Standalone 专用的 `MaxMemoryBytes` 为可选回收阈值，0 关闭。
+
+`ModeRemote` 要求至少一个端点，每个端点都须提供非空地址和可用的传输方式。`SharedPaths` 按最长匹配的本地绝对目录映射到远端挂载根。`TransferFiles` 要求所有端点走配置的 SSH 隧道，与 `SharedPaths` 互斥。
 
 `Limits`/`Stream`/`Health`/`Reconnect` 的零值保持引擎默认；对应的 `With*` 选项（与 `WithConfig`/`WithLogger` 并列）：
 
@@ -85,9 +89,10 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 
 | 字段 | 说明 |
 | --- | --- |
-| `InputPath` / `OutputPath` | 路径模式：源/目标本地路径（LO 经 `file://` 读写，路径须对 LO 主机可见） |
-| `SourceReader` | `io.Reader` 字节流输入（FR-20），与 `InputPath` 互斥；字节先 staging 到私有 0700 临时文件再交 LO 加载（LO 只接受 `file://` URL） |
-| `DestinationWriter` | `io.Writer` 字节流输出，与 `OutputPath` 互斥；导出先落 staging 目录、经校验后再拷贝给 writer |
+| `InputPath` / `OutputPath` | 本地路径。默认由 LO 经 `file://` 读写，开启 `Remote.TransferFiles` 时由客户端读写 |
+| `SourceReader` | `io.Reader` 字节流输入。默认先暂存到私有目录，读取完成后交 LO 加载 |
+| `DestinationWriter` | `io.Writer` 字节流输出。SDK 在文档关闭且输出校验通过后写入，每次最多 `Stream.BufferSize` 字节 |
+| `DirectStream` | 转换或预览时同时提供上述两个流，设为 `true` 后经 UNO 回调传输，完整输入和输出在内存缓冲。大小限制见[流式处理](streaming.md) |
 | `InputFormat` | 仅信息性；引擎自动探测输入类型 |
 | `OutputFormat` | 目标格式，`.PDF` / ` PDF ` / `pdf` 等价；只参与能力表匹配 |
 | `Password` | 加密文档密码（`string`），作为 `MediaDescriptor.Password` 传给 LO；**解密在 LO 进程内完成**，SDK 不接触明文/密钥、不落盘/缓存/记录日志 |
@@ -126,7 +131,9 @@ req := &loconvert.Request{
 
 ### 3.2 任务终态 `Result.Status`（design.md §11.3，D19）
 
-`TaskStatus`（uint8）只暴露**终态**四个值：`TaskUnknown`（**零值**）/ `TaskSucceeded` / `TaskFailed` / `TaskCanceled`；`String()` 返回 `"unknown"`/`"succeeded"`/`"failed"`/`"canceled"`，非法值一律 `"unknown"`。`Err == nil` 必为 `TaskSucceeded`。Queued/Running 在同步 Convert/Batch/Stream 语义下不可观测，**不实现**，也没有回调/任务查询 API；v1.0 无任务重试（FR-13 延后 v1.1）。
+`TaskStatus` 的四个终态为 `TaskUnknown`（零值）、`TaskSucceeded`、`TaskFailed`、`TaskCanceled`。`String()` 分别返回 `"unknown"`、`"succeeded"`、`"failed"`、`"canceled"`，非法值返回 `"unknown"`。`Err == nil` 必为 `TaskSucceeded`。
+
+开启 `Config.Retry` 后，只有使用文件路径的任务在租到 Worker 后、首次派发前确认连接已中断，且有另一个空闲 Worker 时才重试。所有尝试共用同一截止时间与执行槽位。`Metrics().TaskRetries` 统计额外尝试总数，`TasksRetried` 统计发生重试的任务数。使用 Reader、Writer 或 SSH 文件传输的任务只尝试一次。
 
 `TaskUnknown` 的判定口径（引擎 `taskStatus`）：**`storeToURL` 即将派发**（标志在调用前置位；连接已断导致请求未发出即失败也计入，方向偏保守），在 `export`/`close`/`finalize` 阶段发生超时/连接/协议/清理失败（引擎 `CodeTimeout`/`CodeConnection`/`CodeProtocol`/`CodeCleanupFailed`）→ Unknown，**优先级高于 Canceled/Failed**（即使 `ctx` 取消，远端导出也可能已生效）；派发前失败 → Failed/Canceled；`context.Canceled` → Canceled；其余（IO、输出校验失败等确定性失败）→ Failed。
 
@@ -137,8 +144,9 @@ req := &loconvert.Request{
 通过 `WithInteractionHandler(h)`（进程级默认）或 `Request.InteractionHandler`（每任务覆盖）注入程序化交互策略后，SDK 会在加载阶段导出 `XInteractionHandler` 接收 LibreOffice 的反向回调（不阻塞弹窗）：
 
 - `InteractionHandler`：`Handle(ctx context.Context, ev InteractionEvent) InteractionResponse`（可用 `InteractionHandlerFunc` 适配函数）；回调耗时计入任务期限，禁止无限阻塞。
-- `InteractionEvent`：脱敏交互事件，含 `Type`（如 `"com.sun.star.task.DocumentPasswordRequest2"`）、`Document`、`Mode`（`"PASSWORD_CREATE"` / `"PASSWORD_ENTER"` / `"PASSWORD_REENTER"` 或空）与 `Continuations`；**绝不携带密码或凭据**。
-- `InteractionResponse`：`{Choice InteractionChoice, Password string}`，零值（`InteractionDefault`）表示未处理、引擎回落默认中止（abort）。`InteractionChoice` 枚举包含 `InteractionDefault`、`InteractionApprove`、`InteractionDisapprove`、`InteractionAbort`、`InteractionRetry`、`InteractionPassword`。
+- `InteractionEvent` 携带 `Type`、`Document`、`Mode`、`Continuations`。认证和证书事件可提供 `Host`，证书校验结果见 `CertificateValidity` 位掩码，重名事件提供 `ClashingName`。
+- `InteractionResponse.Choice` 零值表示交由默认策略中止。`InteractionPassword` 使用 `Password`，`InteractionAuthenticate` 使用 `Username` 和 `Password`。策略可显式选择 `InteractionApprove`、`InteractionDisapprove`、`InteractionAbort` 或 `InteractionRetry`。`Overwrite=false` 时引擎直接拒绝重名覆盖请求。
+- 网络认证时，`InteractionRetry` 选择 LibreOffice 提供的重试操作。对端未提供该操作时回退到中止或拒绝。仅 `InteractionAuthenticate` 会提交网络凭据。
 - 三个内置策略（`interaction.go`）：
   - `AbortAllInteractionHandler`：一律返回 `InteractionAbort`（与未注入时的 v1.0 无头语义一致）。
   - `ObserveInteractionHandler`（`NewObserveInteractionHandler()`，并发安全的 `Events()`）：记录所有脱敏事件并一律 abort，用于诊断（对应 CLI `--interaction-policy=observe`）。
@@ -151,6 +159,9 @@ req := &loconvert.Request{
 | 方法 | 语义 |
 | --- | --- |
 | `Convert(ctx, *Request) (*Result, error)` | 单任务完整生命周期 |
+| `Preview(ctx, *Request) (*Result, error)` | 导出首页 PDF，沿用请求的输入、输出和加载选项 |
+| `ExtractText(ctx, *Request) ([]TextSection, error)` | 只读加载，按文档顺序返回文本，详见 §11 |
+| `WritePrometheus(io.Writer) error` | 写入一次聚合指标快照 |
 | `ConvertBatch(ctx, []*Request) ([]*Result, error)` | 等长同序，单项失败在 `Result.Err`；整体 `error` 仅表整体不可用（全部 `SDK_CLOSED`/`WORKER_UNHEALTHY`）。`ctx` 取消停止派发，未派发项带 `ctx` 错误；已派发任务脱离批次取消，但仍受调用方 Deadline 约束（取调用方 Deadline / `Request.Timeout` / `WorkerTimeout` 最严者） |
 | `ConvertStream(ctx, <-chan *Request) <-chan *Result` | 逐项产出、同序、背压、`ctx` 取消停止生产 goroutine；关闭输入 channel 结束流；**已关闭的 Converter 恰好发一条 `Result{Err: SDK_CLOSED}` 后关闭结果通道**（与 `ConvertBatch` 对齐）；根包校验失败的项保留原始根包错误 |
 | `ConvertIter(ctx, iter.Seq[*Request]) iter.Seq2[*Result, error]` | 迭代器形式，break 即取消生产 |
@@ -158,13 +169,13 @@ req := &loconvert.Request{
 | `Version() VersionInfo` | 连接时捕获的 LibreOffice 版本；RefreshCapabilities 成功后同步刷新（A7） |
 | `Capabilities(ctx) (*Capabilities, error)` | 不可变能力快照视图（含 Filter 表与 `Platform` 字段） |
 | `Runtime(ctx) (*RuntimeInfo, error)` | 已连接 Runtime 身份（FR-14）：`ProductName`/`Version`/`BuildID`/`Platform` |
-| `RefreshCapabilities(ctx) error` | 显式重建所有未移除 Worker 的能力快照（FR-04；重连成功也会刷新）；成功后同步刷新 `Version()` 与 `Result.LibreOfficeVersion`（A7） |
+| `RefreshCapabilities(ctx) error` | 显式重建所有未移除 Worker 的能力快照（FR-04；重连成功也会刷新），成功后同步刷新 `Version()` |
 | `Metrics() Metrics` | 累计计数器 + 时点快照（AC-030），纯值、无 UNO 类型；**`Close` 后仍可读**；`IOLeaks` 统计超过任务期限仍未返回的 `io.Reader`/`io.Writer` 回调（Go 无法强制终止这类 goroutine，故以计数 + 告警日志使其可观测）。新增时点维度：`QueueDepth`（仅单次 `Convert` 的有界准入队列）、`ActiveTasks`（全部入口的在飞任务数）、`WorkersIdle`/`WorkersBusy`/`WorkersUnhealthy`/`WorkersReconnecting`/`WorkersRemoved`/`Reconnects` 与逐 Worker 的 `Workers[]`（endpoint/状态/已服务任务数/连接时间）、`ExportCount`/`ExportTotalNs`/`ExportMaxNs`（导出耗时分布） |
 | `Close() error` | 幂等关闭引擎与 Runtime；首次关闭错误对后续所有调用返回（幂等且错误不丢失，A8） |
 
 `Metrics` 的累计计数器与时点快照不保证同一瞬间的全局一致：各计数器为独立原子读，`Workers[]` 在池锁下拷贝。`Workers[]` 在无池的单元测试中为 nil。导出耗时统计包含成功与失败的导出尝试。
 
-`RuntimeInfo`/`Metrics`/`Limits`/`Capabilities`/`FilterView` 都是根包的**纯值别名**（指向 `internal/engine` 的同名视图类型），不暴露 UNO 引用；`StreamConfig`/`HealthConfig`/`ReconnectPolicy` 是根包自有结构。`BuildID` 与 `Platform` 恒空的原因见 §9。
+`RuntimeInfo`/`Metrics`/`Limits`/`Capabilities`/`FilterView` 都是根包的**纯值别名**（指向 `internal/engine` 的同名视图类型），不暴露 UNO 引用；`StreamConfig`/`HealthConfig`/`ReconnectPolicy` 是根包自有结构。`BuildID` 和 `Platform` 支持可信部署元数据，详见 §9。
 
 批量示例：
 
@@ -215,7 +226,7 @@ CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--pas
 | `QUEUE_FULL` | `ErrQueueFull` | 有界队列已满 |
 | `CONVERSION_TIMEOUT` | `ErrTimeout` | `ctx`/`Request.Timeout`/`TaskTimeout` 任一到期 |
 | `CONVERSION_CANCELED` | `ErrCanceled` | `ctx` 取消 |
-| `UNSUPPORTED_FORMAT` | `ErrUnsupportedFormat` | Format 无匹配 EXPORT Filter / FilterName 不存在 / 歧义 |
+| `UNSUPPORTED_FORMAT` | `ErrUnsupportedFormat` | 导出过滤器缺失或有歧义，或 `ExtractText` 加载的文档缺少支持的文本提取接口 |
 | `DOCUMENT_LOAD_FAILED` | `ErrDocumentLoad` | 加载失败、加密文档缺密码、损坏文档 |
 | `WRONG_PASSWORD` | `ErrWrongPassword` | 交互通道观测到 `PASSWORD_REENTER`（密码被拒绝）；仅注入交互策略时可区分，否则回落 `DOCUMENT_LOAD_FAILED` |
 | `DOCUMENT_EXPORT_FAILED` | `ErrDocumentExport` | 导出/落盘失败 |
@@ -257,15 +268,22 @@ LO_TEST_ENDPOINT=127.0.0.1:2002 LO_TEST_ENDPOINTS=127.0.0.1:2008,127.0.0.1:2009 
 
 ## 9. 已知限制
 
-- LO 侧恒经 `file://`，不实现 LO 内部零落地流式（FR-18 候选）；字节流 IO（`Request.SourceReader`/`DestinationWriter`）已是根包公共 API，但输入仍先 staging 到私有临时文件再交 LO（见 [流式与缓冲策略](streaming.md)）。
+- 字节流 IO 默认使用文件通道。设置 `Request.DirectStream` 并同时提供 `SourceReader` 和 `DestinationWriter`，转换引擎通过 UNO 流回调传输输入和校验后的输出，内存缓冲受配置限制。LibreOffice 过滤器与 profile 有各自的临时目录行为。
 - 加密/损坏文档的判定以**交互通道的三态证据**为主：注入 `InteractionHandler` 后，LO 通过 UNO `XInteractionHandler` 回调发起密码请求，SDK 可程序化应答；`PASSWORD_REENTER` 会精确区分 `WRONG_PASSWORD`。未注入策略时退化到有界的 CFB 目录流名 / ODF manifest 兜底探测，行为与 v1.0 一致。旧版「损坏 `.doc` 因 OLE2 magic 被误判为加密」的限制已在 M6 修复（见 [M6 报告](reports/m6-interaction-report.md)）。
 - 人工交互（弹窗/等待 stdin）仍不支持；交互策略是程序化的 UNO 回调应答。静态密码 `Request.Password` 与策略注入可共存；密码不进入日志、`InteractionEvent` 或错误文本。加密的 legacy `.doc`（Word 自有加密）不携带 `EncryptionInfo` 流，只能靠交互通道识别，CFB 兜底不覆盖它。
-- `VersionInfo.BuildID` 与 `RuntimeInfo.Platform`/`Capabilities.Platform` **恒空**：无稳定远程 UNO 来源（references 裁剪树不含 officecfg/Setup.xcs，Setup 模式无稳定的远端 platform/OS 属性），不用客户端本地安装事实冒充远端真相（镜像 BuildID 的 M2 决策，PRD H8）。
-- 任务级重试 v1.0 不实现（FR-13 延期 v1.1）：引擎 `RetryPolicy` 仅接受零值，非零值在 `New` 即报 "task retry not implemented in v1.0"（fail-fast，不静默忽略）；根包 `Config` 不暴露重试字段。
-- Worker 回收仅实现次数/生命周期两阈值（`PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime`）；design.md §19 的 RSS/`MaxMemoryBytes` 阈值延期，未实现。
-- Windows 已通过 `windows-smoke` 阻断作业完成真实 LibreOffice 转换、Standalone 生命周期、已有目标覆盖和 staging 清理验证。已知限制是关闭时使用 `Kill`、不回收进程树，以及 Windows 不提供目录项 `fsync`。原子替换降级见 FR-06。
+- 配置 `Standalone.Metadata` 或远端 `Endpoint.Metadata` 可提供经核验的 `BuildID` 和 `Platform`。`Result.LibreOfficeVersion` 使用 `WorkerID` 对应的任务快照和端点元数据。设定 `Config.CapabilityRefreshInterval` 启用周期刷新。刷新失败保留上一份快照，关闭时停止后台刷新。
+- `PoolConfig.MaxMemoryBytes` 为 Standalone 自管 LibreOffice 进程树的 RSS 阈值。0 关闭。超过阈值后排空并重启。新进程就绪后开始重连，通过健康探针后再次派发。正常 Worker 在 RSS 采样期间暂停接单，健康探测仍按 `Health.Failures` 的连续失败次数判定。因故障摘除的 Worker 首次探测失败即重连。
+- Windows Standalone 使用 Job Object 回收进程树。确认 UNO 连接的对端属于当前 Job 后才尝试优雅退出，其他情况由 Job Object 强制回收。输出先刷新文件数据，再执行同卷替换。Windows 的目录项持久性由文件系统决定。
 - 26.2.7.2 已在 CI Ubuntu 26.04 x86_64 通过 FR-16 矩阵、加密文档、M6 双向回调、稳定性/基准小值冒烟与破坏性断链重连用例，并在本机 macOS arm64 补跑 1000 次长稳、三通道基准与两个破坏性用例。该分支已于 2026-11-30 上游 EOL，待 27.2.0 正式发布后按 A3 替换，详见 [兼容性记录](compatibility.md)。
 
 ## 10. 兼容性 / 发布
 
 见 [兼容性记录](compatibility.md)、[发布流程](release.md)、[流式与缓冲策略](streaming.md)、[部署契约](deployment.md)。
+
+## 11. 预览、文本提取和采集
+
+`Converter.Preview` 使用现有输入、输出与加载配置导出第一页 PDF，并关闭 Calc 整页工作表和 Impress 附加备注页。其 CLI 对应 `lo-convert preview SOURCE PREVIEW.pdf`。
+
+`Converter.ExtractText` 只需要输入。CLI `lo-convert extract SOURCE` 输出 `TextSection` 的 JSON 数组。Writer 每个正文段落返回一项，`Name` 为 `Body`，保留空段、段内手动换行和表格单元格中的段落。Calc 每张表返回一项，列用制表符、行用换行符分隔。Impress 每张幻灯片返回一项，按形状顺序读取组合中的文本。名称和文本合计最多 16 MiB，设定更小的 `MaxOutputSize` 时按较小值限制。
+
+`lo-convert serve` 默认启动一个本地 Worker，可用 `--workers N` 调整。服务仅监听 loopback，输入和输出各限 64 MiB。`POST /v1/convert?format=pdf` 的请求体为文档字节，`GET /healthz` 检查可用性，`GET /metrics` 返回 Prometheus 格式的聚合指标。排队和慢下载限制见[部署契约](deployment.md)。

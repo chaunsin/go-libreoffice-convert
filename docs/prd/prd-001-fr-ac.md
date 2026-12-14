@@ -8,6 +8,8 @@
 
 ---
 
+> 2026-12-12 维护者更新首次发布范围，FR-13、FR-18 和已登记的实现缺口纳入 v1.0。下文保留需求历史，以 [首发验收清单](../spec/spec-006-v1.0-release-readiness.md#12-首次发布验收清单2026-12-12) 为当前发布门槛。
+
 ## A. 功能需求（FR-01~FR-20）
 
 > 原主文档 §3 的全部 FR 条目原样迁移；FR-18 之后的 FR-19 / FR-20 为 D5 补充后新增的 P0 需求，按补充顺序编号。
@@ -49,7 +51,7 @@
 | `WithMaxWorkers(n)` | Worker 并发上限 | `n >= 1` 且 **不得超过可用 endpoint 数**；默认取 endpoint 数（A2） |
 | `WithWorkerTimeout(d)` | L3 Worker 级超时（三层语义见 FR-12 / A9） | `d > 0`；默认 90s |
 | `WithReconnectPolicy(p)` | 重连次数、初始间隔、退避倍数、间隔上限、总窗口 | 全部非负且合法，见 A7 |
-| `WithRetryPolicy(p)` | 任务重试次数与可重试错误集合 | **v1.0 不实现，仅预留配置位**；口径见 A8 / FR-13 |
+| `Config.Retry.MaxAttempts` | 首次派发前的额外任务尝试次数 | 默认 0，最多 3 次，触发条件见 FR-13 |
 | `WithLogger(*slog.Logger)` | 结构化日志注入 | 默认 `slog.Default()` |
 | `WithLimits(...)` | 输入/输出大小上限、允许目录白名单 | 见 FR-12 |
 
@@ -259,7 +261,7 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 - **重连成功 ≠ Runtime 干净**：`context` 超时无法中断 LO 内部转换，重连到未重启的同一实例时可能有残留任务。必须通过「可接受新加载」探针；探针失败时 Worker 保持摘除，交部署系统 kill-restart，不得放行新任务（§0.2 边界说明）。
 - **等待中任务的三种结局**（重连期间该 Worker 不派发新任务）：① 重连成功且探针通过、任务 `ctx` 未到期 → 继续派发；② `ctx` 或任务超时先到 → 该任务返回 `ErrTimeout` / context 错误，由调用方决定是否重提（不静默丢弃）；③ 重连耗尽 → 等待任务统一返回 `ErrWorkerUnavailable`。三者均不得无限挂起。
 - 重连耗尽后返回 `ErrWorkerUnavailable`，错误链保留末次连接错误；**不无限重试、不静默丢弃任务**。
-- 任务级重试（FR-13）**v1.0 不实现**；重连与任务重试不得叠加成重试风暴（口径见 A8）。
+- 任务级重试（FR-13）默认关闭。开启后只尝试另一个空闲健康 Worker，沿用任务原有的截止时间。
 
 **验收关联**: AC-014、AC-015、AC-026。
 
@@ -332,13 +334,11 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 
 <a id="fr-13"></a>
 
-### FR-13 [P1] 任务级有限重试（**v1.0 不实现，仅登记口径**）
+### FR-13 [P1] 任务级有限重试
 
-**描述**: 在**新的健康 Worker** 上对非确定性失败做有限重试。**D2 只要求连接重连，本项属 v1.1 候选，v1.0 不交付、不作为 v1.0 验收项**；`WithRetryPolicy` 仅预留配置位。
+`Config.Retry.MaxAttempts` 默认为 0，最多允许 3 次额外尝试。使用文件路径的任务租到 Worker 后，若在首次派发前确认连接已断开，可换另一空闲健康 Worker。所有尝试共享原执行槽位和截止时间，重连和任务重试独立计数。
 
-**规则边界（v1.1 口径）**: 仅对连接类错误可开启；不在同一失效连接上重试；默认不重试格式/密码/Filter/超时等确定性错误；重试前清理不完整输出；使用临时文件 + 原子替换保证幂等；与 FR-09 重连共享总次数上限（A8：总尝试上限 = 重连次数 + 任务重试次数）。
-
-**验收关联**: AC-026（v1.0 仅验证「未启用任务重试」这一行为，不验证重试本身）。
+验收包括默认关闭时的 AC-026，以及显式开启后的触发、取消、错误链、计数和单次提交，见 [SPEC-006 §12 第 02 项](../spec/spec-006-v1.0-release-readiness.md#12-首次发布验收清单2026-12-12)。原延期原因见 [PRD-003 v0.5](prd-003-v1.0-release-readiness.md)。
 
 ---
 
@@ -392,11 +392,11 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 
 <a id="fr-18"></a>
 
-### FR-18 [P2] 后续候选（v1.0 不做，仅登记）
+### FR-18 [P2] 纳入 v1.0 的原后续候选
 
 > 编号说明：FR-19 / FR-20 是 D5「流式处理」补充后新增的 **P0** 需求，按补充顺序编号；优先级一律以 `[P0]/[P1]/[P2]` 标签为准，与编号顺序无关。
 
-跨主机文件搬运 / 共享存储适配、UNO IDL 生成器、pipe 传输、指标导出（Prometheus/OpenTelemetry）、HTTP 服务、文档预览与内容抽取、**任务级重试（FR-13，v1.1 候选）**、周期性能力表自动刷新、**LibreOffice 侧零落地流式（UNO `XInputStream`/`XOutputStream` 反向回调，须在里程碑 M0 之后独立评估并单独提案，见 §0.2）**。LibreOfficeKit 路线不在此列——它属于产品定位变更，须独立提案。
+跨主机文件搬运和共享存储、UNO IDL 生成器、pipe 传输、Prometheus/OpenTelemetry 指标、HTTP 服务、文档预览与内容抽取、任务级重试（FR-13）、周期性能力表刷新和 UNO 无暂存流式回调均按 [SPEC-006 §12](../spec/spec-006-v1.0-release-readiness.md#12-首次发布验收清单2026-12-12) 验收。转换通道与 LibreOffice 过滤器内部临时文件的边界见[流式处理](../streaming.md)。LibreOfficeKit 路线须独立提案。
 
 ---
 
@@ -499,7 +499,7 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 | AC-023 | 能力探测失败不静默 | `FilterFactory` / `TypeDetection` 不可用或返回空集 | 建立连接并触发能力构建 | **明确报错**，不进入降级态、不按空能力表继续转换；错误含失败原因与阶段上下文 |
 | AC-024 | 清理失败与 close veto | 主流程成功但 `close(false)` 抛 `CloseVetoException` | 执行有限重试后仍 veto | 返回 `ErrCleanupFailed` 且**不静默返回成功**；Worker 摘除（状态不确定）；「不重复释放」指 `dispose()` 后不再释放，而非禁止 close 有限重试 |
 | AC-025 | 批量整体不可用 / 取消 | SDK 已关闭、无可用 Worker；或流式中途 `ctx` 取消 | `ConvertBatch` | 整体不可用返回整体 `error`（`ErrClosed` / `ErrWorkerUnavailable`）；取消时停止派发、结果集返回已完成任务状态、未派发项标记 context 错误；每项生命周期与 `Convert` 一致 |
-| AC-026 | 不干净 Runtime / 等待任务 / 可观测性 | 超时后重连到**未重启**的同一 LO；重连期间有等待任务 | 观察探针、等待任务结局与日志 | 「可接受新加载」探针失败时 Worker 保持摘除并交部署系统 kill-restart，不放行新任务；等待任务按 FR-09 三结局收敛；日志含 `op/source/filter/worker/duration/error_code`；v1.0 未启用任务级重试 |
+| AC-026 | 不干净 Runtime / 等待任务 / 可观测性 | 超时后重连到**未重启**的同一 LO，重连期间有等待任务 | 观察探针、等待任务结局与日志 | 「可接受新加载」探针失败时 Worker 保持摘除，Remote 由部署系统重启实例，Standalone 回收自有进程。等待任务按 FR-09 三结局收敛，日志含 `op/source/filter/worker/duration/error_code`，默认关闭任务级重试 |
 | AC-027 | 流式接口与背压（D5） | 提交 1000+ 个转换请求 | 使用流式接口并放慢消费速度 | 结果**逐项产出**、不一次性构造全量请求/结果；生产受背压与 `MaxWorkers` 约束；`ctx` 取消可终止生产与消费；单项错误随对应项返回且不中断整个流 |
 | AC-028 | 三级数据通道与配置（D5） | 分别提供流式输入、完整字节（小于/大于阈值） | 执行转换并观察数据通道 | 默认走 L1 流式；无法流式且 < `SpillThreshold` 走 L2 内存缓冲；≥ 阈值走 L3 临时文件 spill；三条路径行为一致（Filter/校验/错误/清理）；`WithStreamBufferSize` / `WithSpillThreshold` / `WithMaxTempFileSize` / `WithTempFileQuota` / `WithStreamPrefetch` 生效，非法值在 `New()` 报错 |
 | AC-029 | 临时文件生命周期与配额（D5） | 并发大批量 + 人为触发超时/取消/失败 + 逼近配额 | 检查在册临时文件 | 所有路径任务结束即清理、无残留；临时目录 `0700`、随机后缀、与目标同目录同 FS；超配额时**背压等待**而非无限增长，可被 `ctx` 取消；不出现 OOM |
@@ -526,12 +526,12 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 | FR-10 | P0 | AC-016、AC-025。 | US-005 | M3 |
 | FR-11 | P0 | AC-011、AC-017。 | US-004 | M3 |
 | FR-12 | P0 | AC-018、AC-021。 | US-001 | M3 |
-| FR-13 | P1 | AC-026（v1.0 仅验证「未启用任务重试」这一行为，不验证重试本身）。 | — | v1.1 |
+| FR-13 | P1 | AC-026 默认关闭、SPEC-006 §12 第 02 项显式重试 | — | v1.0 |
 | FR-14 | P1 | AC-005、AC-023。 | US-003 | M3 |
 | FR-15 | P1 | AC-026。 | US-002 | M3 |
 | FR-16 | P1 | AC-019。 | US-006 | M4 |
 | FR-17 | P1 | AC-020。 | US-006 | M4 |
-| FR-18 | P2 | — | — | 后续 |
+| FR-18 | P2 | SPEC-006 §12 第 02、06–08、10–14 项 | — | v1.0 |
 | FR-19 | P0 | AC-027、AC-028、AC-030。 | US-007 | M3 |
 | FR-20 | P0 | AC-028、AC-029、AC-030。 | US-007 | M3 / M4 |
 
