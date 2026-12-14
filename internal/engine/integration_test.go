@@ -340,9 +340,8 @@ func TestIntegrationUnwritableOutputDir(t *testing.T) {
 		t.Fatalf("conversion into a read-only directory must fail; result %+v, err %v", res, err)
 	}
 
-	var cerr *Error
-
-	if !errors.As(res.Err, &cerr) {
+	cerr, ok := errors.AsType[*Error](res.Err)
+	if !ok {
 		t.Fatalf("err = %v, want a *Error", res.Err)
 	}
 

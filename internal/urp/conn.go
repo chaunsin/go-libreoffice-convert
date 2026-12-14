@@ -139,44 +139,6 @@ func DialConn(ctx context.Context, nc net.Conn, reg *unotype.Registry) (*Conn, e
 	return c, nil
 }
 
-func dial(ctx context.Context, addr string, reg *unotype.Registry, timeout time.Duration) (*Conn, error) {
-	d := net.Dialer{Timeout: timeout}
-
-	nc, err := d.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return nil, fmt.Errorf("urp: dial %s: %w", addr, err)
-	}
-	return DialConn(ctx, nc, reg)
-}
-
-// newConn is NewConn with an injectable expiry sweep interval for tests. The
-// interval must be positive; production always passes pendingSweepInterval.
-func newConn(nc net.Conn, reg *unotype.Registry, sweepInterval time.Duration) *Conn {
-	c := &Conn{
-		nc:            nc,
-		w:             newWriter(),
-		pending:       make(map[string]*Request),
-		waiters:       make(map[string]chan *incomingReply),
-		expired:       make(map[string]time.Time),
-		rd:            newReader(reg),
-		done:          make(chan struct{}),
-		sweepStop:     make(chan struct{}),
-		sweepInterval: sweepInterval,
-		exported:      make(map[string]ExportedObject),
-		inbound:       make(chan *incomingCallTask, maxInboundQueueLen),
-	}
-
-	c.outCond = sync.NewCond(&c.mu)
-	// Add before launching any loop: readLoop may fail immediately and call
-	// Close, which waits on this WaitGroup.
-	c.sweepWG.Add(1)
-	go c.readLoop()
-	go c.writeLoop()
-	go c.dispatchLoop()
-	go c.sweepLoop()
-	return c
-}
-
 // InboundDropped reports how many callbacks were dropped because the inbound
 // queue was full. It is monotonic and safe to call concurrently.
 func (c *Conn) InboundDropped() uint64 { return c.inboundDropped.Load() }
@@ -778,8 +740,6 @@ func (c *Conn) queueBody() error {
 // connection cannot retain them forever. It exits when Close closes sweepStop;
 // sweepWG signals that exit to Close.
 func (c *Conn) sweepLoop() {
-	defer c.sweepWG.Done()
-
 	interval := c.sweepInterval
 	if interval <= 0 {
 		interval = pendingSweepInterval
@@ -817,6 +777,44 @@ func (c *Conn) sweepExpiredLocked() {
 			delete(c.expired, tid)
 		}
 	}
+}
+
+func dial(ctx context.Context, addr string, reg *unotype.Registry, timeout time.Duration) (*Conn, error) {
+	d := net.Dialer{Timeout: timeout}
+
+	nc, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("urp: dial %s: %w", addr, err)
+	}
+	return DialConn(ctx, nc, reg)
+}
+
+// newConn is NewConn with an injectable expiry sweep interval for tests. The
+// interval must be positive; production always passes pendingSweepInterval.
+func newConn(nc net.Conn, reg *unotype.Registry, sweepInterval time.Duration) *Conn {
+	c := &Conn{
+		nc:            nc,
+		w:             newWriter(),
+		pending:       make(map[string]*Request),
+		waiters:       make(map[string]chan *incomingReply),
+		expired:       make(map[string]time.Time),
+		rd:            newReader(reg),
+		done:          make(chan struct{}),
+		sweepStop:     make(chan struct{}),
+		sweepInterval: sweepInterval,
+		exported:      make(map[string]ExportedObject),
+		inbound:       make(chan *incomingCallTask, maxInboundQueueLen),
+	}
+
+	c.outCond = sync.NewCond(&c.mu)
+	// Start sweepLoop via sweepWG.Go before launching the other loops so the
+	// WaitGroup counter is already incremented if readLoop fails immediately
+	// and triggers Close, which waits on sweepWG.
+	c.sweepWG.Go(c.sweepLoop)
+	go c.readLoop()
+	go c.writeLoop()
+	go c.dispatchLoop()
+	return c
 }
 
 func replyResult(r *incomingReply) (any, []any, error) {

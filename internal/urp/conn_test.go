@@ -389,8 +389,8 @@ func TestCallRemoteException(t *testing.T) {
 
 	err := waitValue(t, ch, "Call")
 
-	var re *RemoteError
-	if !errors.As(err, &re) {
+	re, ok := errors.AsType[*RemoteError](err)
+	if !ok {
 		t.Fatalf("error = %v, want *RemoteError", err)
 	}
 

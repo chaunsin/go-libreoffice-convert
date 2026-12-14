@@ -41,7 +41,6 @@ func TestReplaceFileWindowsExistingTarget(t *testing.T) {
 	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("staged temp %s survived the replace (err=%v)", tmp, err)
 	}
-
 }
 
 func TestReplaceFileWindowsLockedTarget(t *testing.T) {
@@ -49,19 +48,24 @@ func TestReplaceFileWindowsLockedTarget(t *testing.T) {
 	tmp, dst := filepath.Join(dir, "new.tmp"), filepath.Join(dir, "out.pdf")
 	writeFile(t, tmp, "new")
 	writeFile(t, dst, "old")
+
 	path, err := syscall.UTF16PtrFromString(dst)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	handle, err := syscall.CreateFile(path, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil,
 		syscall.OPEN_EXISTING, syscall.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	defer func() { _ = syscall.CloseHandle(handle) }()
-	if err := replaceFile(tmp, dst); err == nil {
+
+	if replaceErr := replaceFile(tmp, dst); replaceErr == nil {
 		t.Fatal("replacement succeeded while the target denied delete sharing")
 	}
+
 	data, err := os.ReadFile(dst)
 	if err != nil || string(data) != "old" {
 		t.Fatalf("failed replacement changed the target: %q, %v", data, err)

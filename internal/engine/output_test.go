@@ -329,14 +329,11 @@ func TestCopyFileHungWriterReleasesOnCancel(t *testing.T) {
 		done <- err
 	}()
 
-	waitFor(t, 3*time.Second, "copy entered writer", func() bool {
-		select {
-		case <-w.started:
-			return true
-		default:
-			return false
-		}
-	})
+	select {
+	case <-w.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("copy did not enter writer")
+	}
 
 	cancel()
 

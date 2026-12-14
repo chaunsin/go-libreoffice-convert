@@ -12,7 +12,7 @@ import (
 
 func TestSeekableStreamCallbacks(t *testing.T) {
 	input := NewInputStream([]byte("abcdef"))
-	if !input.SupportsInterface(XInputStream) || !input.SupportsInterface(XSeekable) || input.SupportsInterface(XOutputStream) {
+	if !input.SupportsInterface(XInputStream) || !input.SupportsInterface(XSeekable) || input.SupportsInterface(XOutputStream) || input.SupportsInterface(nil) {
 		t.Fatal("wrong stream interface set")
 	}
 
@@ -57,7 +57,7 @@ func TestSeekableStreamCallbacks(t *testing.T) {
 
 func TestBoundedOutputStream(t *testing.T) {
 	output := NewOutputStream(3)
-	if !output.SupportsInterface(XOutputStream) || output.SupportsInterface(XSeekable) {
+	if !output.SupportsInterface(XOutputStream) || output.SupportsInterface(XSeekable) || output.SupportsInterface(nil) {
 		t.Fatal("wrong output interface set")
 	}
 

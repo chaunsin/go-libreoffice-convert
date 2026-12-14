@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"reflect"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
@@ -151,7 +152,7 @@ func TestWriteTypeCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	first := append([]byte(nil), e.buf...)
+	first := slices.Clone(e.buf)
 	// marshal.cxx:125-146 assigns the LRU index (0 here), unlike the hand-written
 	// decoder vector in test-unmarshal.cxx which uses the ignore index.
 	want := make([]byte, 0, 4+len("[]boolean"))
@@ -233,7 +234,7 @@ func TestOIDAndTIDCacheReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	withName := append([]byte(nil), e.buf...)
+	withName := slices.Clone(e.buf)
 
 	e.buf = e.buf[:0]
 	if err := e.writeOid("oid-1"); err != nil {
@@ -265,7 +266,7 @@ func TestOIDAndTIDCacheReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tidBytes := append([]byte(nil), e.buf...)
+	tidBytes := slices.Clone(e.buf)
 
 	d = newDecoder(tidBytes, NewRegistry(), state)
 	if tid, err := d.readTid(); err != nil || tid != "tid-1" {

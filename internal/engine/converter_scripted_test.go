@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -93,7 +94,7 @@ func (s *scriptedTransport) Call(_ context.Context, oid string, _ *unotype.Type,
 			if props, ok := args[1].([]any); ok {
 				s.mu.Lock()
 
-				s.storeProps = append([]any(nil), props...)
+				s.storeProps = slices.Clone(props)
 				s.mu.Unlock()
 			}
 		}
@@ -177,7 +178,7 @@ func (s *scriptedTransport) lastStoreProps() []any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return append([]any(nil), s.storeProps...)
+	return slices.Clone(s.storeProps)
 }
 
 func TestConvertPipelineSucceeds(t *testing.T) {
@@ -599,8 +600,8 @@ func TestConvertPipelineServiceCacheStaleEntryFallsBack(t *testing.T) {
 			t.Fatalf("status = %v, want Failed", res.Status)
 		}
 
-		var cerr *Error
-		if !errors.As(err, &cerr) {
+		cerr, ok := errors.AsType[*Error](err)
+		if !ok {
 			t.Fatalf("err = %v, want *engine.Error", err)
 		}
 

@@ -143,8 +143,7 @@ func TestToConverterRequestValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := tc.req.toConverterRequest()
 
-			var e *Error
-			if !errors.As(err, &e) || e.Code != ErrInvalidConfig {
+			if e, ok := errors.AsType[*Error](err); !ok || e.Code != ErrInvalidConfig {
 				t.Fatalf("err = %v, want INVALID_CONFIG", err)
 			}
 		})
@@ -226,7 +225,6 @@ func TestToConverterRequestTypedFields(t *testing.T) {
 	})
 
 	t.Run("typed fields", func(t *testing.T) {
-		overwrite := true
 		req := &Request{
 			InputPath:    "in.docx",
 			OutputPath:   "out.pdf",
@@ -234,7 +232,7 @@ func TestToConverterRequestTypedFields(t *testing.T) {
 			Password:     "typed-secret",
 			FilterName:   "typed_filter",
 			Timeout:      2 * time.Second,
-			Overwrite:    &overwrite,
+			Overwrite:    new(true),
 			ReadOnly:     new(false),
 		}
 

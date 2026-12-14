@@ -87,8 +87,7 @@ func TestTCPDialTimeout(t *testing.T) {
 	}
 
 	if !errors.Is(err, context.DeadlineExceeded) {
-		var netErr net.Error
-		if !errors.As(err, &netErr) || !netErr.Timeout() {
+		if netErr, ok := errors.AsType[net.Error](err); !ok || !netErr.Timeout() {
 			t.Fatalf("expected deadline exceeded or net timeout, got %v", err)
 		}
 	}
@@ -197,8 +196,7 @@ func TestTCPConnDeadlines(t *testing.T) {
 		t.Fatal("expected read deadline error")
 	}
 
-	var netErr net.Error
-	if !errors.As(err, &netErr) || !netErr.Timeout() {
+	if netErr, ok := errors.AsType[net.Error](err); !ok || !netErr.Timeout() {
 		t.Fatalf("expected timeout net.Error, got %v", err)
 	}
 }

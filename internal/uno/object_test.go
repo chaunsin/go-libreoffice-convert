@@ -256,8 +256,7 @@ func TestObjectCallErrorClassification(t *testing.T) {
 			t.Fatalf("RemoteError must NOT be marked with ErrProtocol, got %v", err)
 		}
 
-		var gotRemote *urp.RemoteError
-		if !errors.As(err, &gotRemote) || gotRemote.Message != "test remote error" {
+		if gotRemote, ok := errors.AsType[*urp.RemoteError](err); !ok || gotRemote.Message != "test remote error" {
 			t.Fatalf("expected *urp.RemoteError, got %v", err)
 		}
 	})

@@ -31,8 +31,12 @@ func parseVersion(raw, buildID string) VersionInfo {
 		s = s[:i]
 	}
 
-	targets := []*int{&v.Major, &v.Minor, &v.Patch}
-	for i, part := range strings.Split(s, ".") {
+	var (
+		targets = []*int{&v.Major, &v.Minor, &v.Patch}
+		i       int
+	)
+
+	for part := range strings.SplitSeq(s, ".") {
 		if i >= len(targets) {
 			break
 		}
@@ -43,6 +47,7 @@ func parseVersion(raw, buildID string) VersionInfo {
 		}
 
 		*targets[i] = n
+		i++
 	}
 	return v
 }

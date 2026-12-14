@@ -36,8 +36,8 @@ func TestNewRemoteDialFailure(t *testing.T) {
 
 	_, err := New(WithConfig(cfg))
 
-	var e *Error
-	if !errors.As(err, &e) {
+	e, ok := errors.AsType[*Error](err)
+	if !ok {
 		t.Fatalf("New err = %v, want *Error", err)
 	}
 
@@ -300,8 +300,7 @@ func (w *heldOutputWriter) Write(p []byte) (int, error) {
 func TestNewInvalidMode(t *testing.T) {
 	_, err := New(WithConfig(Config{Mode: Mode(99)}))
 
-	var e *Error
-	if !errors.As(err, &e) || e.Code != ErrInvalidConfig {
+	if e, ok := errors.AsType[*Error](err); !ok || e.Code != ErrInvalidConfig {
 		t.Fatalf("New err = %v, want INVALID_CONFIG", err)
 	}
 }

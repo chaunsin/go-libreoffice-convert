@@ -376,8 +376,7 @@ func TestQueueFull(t *testing.T) {
 
 		res := c.runTask(context.Background(), req)
 
-		var cerr *Error
-		if !errors.As(res.Err, &cerr) || cerr.Code != CodeQueueFull {
+		if cerr, ok := errors.AsType[*Error](res.Err); !ok || cerr.Code != CodeQueueFull {
 			t.Fatalf("err = %v, want CodeQueueFull", res.Err)
 		}
 

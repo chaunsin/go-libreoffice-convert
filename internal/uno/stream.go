@@ -28,7 +28,7 @@ type InputStream struct {
 func NewInputStream(data []byte) *InputStream { return &InputStream{data: data} }
 
 func (*InputStream) SupportsInterface(t *unotype.Type) bool {
-	return t.Name == XInputStream.Name || t.Name == XSeekable.Name || t.Name == unotype.TypeXInterface.Name
+	return t != nil && (t.Name == XInputStream.Name || t.Name == XSeekable.Name || t.Name == unotype.TypeXInterface.Name)
 }
 
 // Handle runs on the bridge's single callback dispatcher.
@@ -97,7 +97,7 @@ type OutputStream struct {
 func NewOutputStream(limit int64) *OutputStream { return &OutputStream{limit: limit} }
 
 func (*OutputStream) SupportsInterface(t *unotype.Type) bool {
-	return t.Name == XOutputStream.Name || t.Name == unotype.TypeXInterface.Name
+	return t != nil && (t.Name == XOutputStream.Name || t.Name == unotype.TypeXInterface.Name)
 }
 
 func (s *OutputStream) Handle(call *urp.IncomingCall) (*urp.Reply, error) {

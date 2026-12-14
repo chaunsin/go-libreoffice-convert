@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -327,34 +328,80 @@ func TestHTTPErrorCodeDoesNotExposeCause(t *testing.T) {
 	}
 }
 
+// pipeListener serves one in-memory net.Pipe connection to http.Server so
+// HTTP/1.1 cancellation and upload-interruption tests need no real socket.
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newPipeListener(conn net.Conn) *pipeListener {
+	ch := make(chan net.Conn, 1)
+	ch <- conn
+	return &pipeListener{conns: ch, closed: make(chan struct{})}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (*pipeListener) Addr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}
+}
+
 // openHTTPConversion sends just one byte so the caller can leave the upload
 // incomplete while reading the HTTP/1.1 response on the same connection.
 func openHTTPConversion(ctx context.Context, t *testing.T, client *httpTestConverter, size int) net.Conn {
 	t.Helper()
 
-	server := httptest.NewUnstartedServer(conversionHandler(client, 1))
-	server.Config.BaseContext = func(net.Listener) context.Context { return ctx }
-	server.Config.ReadTimeout = 2 * time.Minute
-	server.Start()
-	t.Cleanup(server.Close)
+	clientConn, serverConn := net.Pipe()
+	listener := newPipeListener(serverConn)
+	server := &http.Server{
+		Handler:           conversionHandler(client, 1),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       2 * time.Minute,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
+	serveDone := make(chan struct{})
 
-	var dialer net.Dialer
+	go func() {
+		defer close(serveDone)
 
-	conn, err := dialer.DialContext(t.Context(), "tcp", server.Listener.Addr().String())
-	if err != nil {
+		_ = server.Serve(listener)
+	}()
+
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			_ = server.Close()
+		}
+
+		<-serveDone
+	})
+
+	if err := clientConn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 
-	t.Cleanup(func() { _ = conn.Close() })
-
-	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+	if _, err := fmt.Fprintf(clientConn, "POST /v1/convert HTTP/1.1\r\nHost: localhost\r\nContent-Length: %d\r\n\r\nx", size); err != nil {
 		t.Fatal(err)
 	}
-
-	if _, err := fmt.Fprintf(conn, "POST /v1/convert HTTP/1.1\r\nHost: localhost\r\nContent-Length: %d\r\n\r\nx", size); err != nil {
-		t.Fatal(err)
-	}
-	return conn
+	return clientConn
 }
 
 func checkConversionResponse(t *testing.T, conn net.Conn, status int, code loconvert.ErrorCode) {

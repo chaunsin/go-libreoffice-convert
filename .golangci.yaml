@@ -1147,10 +1147,7 @@ linters:
     modernize:
       # 要禁用的分析器列表。
       # 默认情况下，所有分析器均已启用。
-      # newexpr 会把泛型指针助手 Ptr[T](v)（return &v）误判为 new() 包装并建议
-      # 把 Ptr("x") 改成 new(x)——二者语义不同（new 取零值地址），故关闭该分析器。
-      disable:
-        - newexpr
+      disable: []
 
     # 检查结构体是否有tag标签值。
     musttag:

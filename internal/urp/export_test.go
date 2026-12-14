@@ -59,7 +59,7 @@ func (o *recordingObject) snapshot() []*IncomingCall {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	return append([]*IncomingCall(nil), o.calls...)
+	return slices.Clone(o.calls)
 }
 
 // TestExportCallRoundTrip proves a registered incoming method is decoded from
@@ -380,7 +380,7 @@ func (o *latencyObject) snapshot() []time.Duration {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	return append([]time.Duration(nil), o.samples...)
+	return slices.Clone(o.samples)
 }
 
 // TestCallbackDispatchLatencyPercentiles checks the "readLoop → dispatcher"

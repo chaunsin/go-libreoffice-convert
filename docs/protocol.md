@@ -29,7 +29,7 @@
 
 | 加固点 | 边界 | 位置 |
 | --- | --- | --- |
-| 类型注册表派生 | wire 名 Lookup：序列深度 ≤ **8**（`maxSequenceDepth`）、名长 ≤ **4096**（`maxTypeNameLen`）、注册表条目 ≤ **4096**（`maxRegistryEntries`）；`Register` 只接受可信本地类型、不设上限 | `unotype/registry.go` |
+| 类型注册表派生 | wire 名 Lookup：序列深度 ≤ **8**（`maxSequenceDepth`）、名长 ≤ **4096**（`maxTypeNameLen`）、注册表条目 ≤ **4096**（`maxRegistryEntries`）；`Register` 只接受可信本地类型、不设上限 | `internal/unotype/registry.go` |
 | sequence 预分配 | 声称长度 n 不直接 `cap=n` 预分配，按 `min(n, 1024)` 起步、随已校验元素增长 | `decode.go` |
 | 写侧缓存事务化 | 一条消息编码失败时缓存不留副作用（对端按位置解析缓存索引，半更新会错位） | `writer.go` |
 | pending 表 TTL | 超时调用保留 pending 表项供迟到回复解码，**30s TTL**（`pendingReplyTTL`）清扫；空闲连接也由后台 ticker 以 `pendingReplyTTL/2`（15s）周期回收过期项，表不会无限增长（B9） | `conn.go` |

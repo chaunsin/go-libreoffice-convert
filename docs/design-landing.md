@@ -16,9 +16,9 @@
 
 | 层 | 设计意图 | 实现位置 |
 | --- | --- | --- |
-| 公共 SDK | 根包 `Converter`/`Config`/`Request`/`Result` | `loconvert.go`、`config.go`、`request.go`、`version.go`、`errors.go` |
+| 公共 SDK | 根包 `Converter`/`Config`/`Request`/`Result` | `convert.go`、`options.go`、`request.go`、`version.go`、`errors.go` |
 | Runtime | Standalone / Remote 分离 | `internal/runtime/standalone/`、`internal/runtime/remote/`、接口 `internal/runtime/runtime.go` |
-| Transport | TCP / SSH / 自定义，输出 `net.Conn` | `transport/transport.go`、`transport/tcp.go`、`transport/ssh.go` |
+| Transport | TCP / Pipe / SSH / 自定义，输出 `net.Conn` | `transport/transport.go`、`transport/pipe.go`、`transport/ssh.go` |
 | 转换引擎 | 任务生命周期 + 错误分类 + 批量/流式 | `internal/engine/`（原 `converter/`） |
 | Worker Pool | 有界队列 + 回收 + 状态机 | `internal/worker/`（原 `pool/`） |
 | UNO Bridge | 只依赖 `net.Conn` | `internal/uno/`（原 `uno/`） |

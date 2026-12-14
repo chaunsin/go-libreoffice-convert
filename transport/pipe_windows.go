@@ -20,6 +20,7 @@ func (p pipeAddr) String() string { return string(p) }
 
 type pipeConn struct {
 	*os.File
+
 	addr pipeAddr
 }
 
@@ -34,39 +35,48 @@ func dialPipe(ctx context.Context, name string) (net.Conn, error) {
 		return nil, fmt.Errorf("transport: open Windows user token: %w", err)
 	}
 	defer func() { _ = token.Close() }()
+
 	user, err := token.GetTokenUser()
 	if err != nil {
 		return nil, fmt.Errorf("transport: resolve Windows pipe owner: %w", err)
 	}
+
 	sid, err := user.User.Sid.String()
 	if err != nil {
 		return nil, fmt.Errorf("transport: format Windows pipe owner: %w", err)
 	}
+
 	p := "\\\\.\\pipe\\OSL_PIPE_" + sid + "_" + name
+
 	path, err := syscall.UTF16PtrFromString(p)
 	if err != nil {
 		return nil, err
 	}
+
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+
 		file, err := syscall.CreateFile(path, syscall.GENERIC_READ|syscall.GENERIC_WRITE, 0, nil,
 			syscall.OPEN_EXISTING, syscall.FILE_FLAG_OVERLAPPED, 0)
 		if err == nil {
 			conn := &pipeConn{File: os.NewFile(uintptr(file), p), addr: pipeAddr(name)}
-			if err := conn.SetDeadline(time.Time{}); err != nil {
+			if deadlineErr := conn.SetDeadline(time.Time{}); deadlineErr != nil {
 				_ = conn.Close()
-				return nil, fmt.Errorf("transport: configure pipe deadlines: %w", err)
+				return nil, fmt.Errorf("transport: configure pipe deadlines: %w", deadlineErr)
 			}
 			return conn, nil
 		}
+
 		const errorPipeBusy syscall.Errno = 231
 		if !errors.Is(err, errorPipeBusy) {
 			return nil, fmt.Errorf("transport: open UNO pipe: %w", err)
 		}
+
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()

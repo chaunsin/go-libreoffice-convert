@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"slices"
 	"testing"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
@@ -441,5 +442,5 @@ func writeRequestBytes(t *testing.T, w *writer, r *Request) []byte {
 		t.Fatalf("writeRequest: %v", err)
 	}
 
-	return append([]byte(nil), w.enc.buf...)
+	return slices.Clone(w.enc.buf)
 }

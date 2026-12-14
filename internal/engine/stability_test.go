@@ -218,9 +218,8 @@ func TestStabilityMidFlightDisconnect(t *testing.T) {
 
 		failures++
 
-		var cerr *Error
-
-		if !errors.As(o.res.Err, &cerr) {
+		cerr, ok := errors.AsType[*Error](o.res.Err)
+		if !ok {
 			t.Fatalf("task %d error is %T, want *Error: %v", o.idx, o.res.Err, o.res.Err)
 		}
 
@@ -305,9 +304,7 @@ func TestStabilityTimeoutResidue(t *testing.T) {
 		t.Fatal("timeout must fail the task")
 	}
 
-	var cerr *Error
-
-	if !errors.As(res.Err, &cerr) || cerr.Code != CodeTimeout {
+	if cerr, ok := errors.AsType[*Error](res.Err); !ok || cerr.Code != CodeTimeout {
 		t.Fatalf("timeout classified %v, want TIMEOUT", res.Err)
 	}
 

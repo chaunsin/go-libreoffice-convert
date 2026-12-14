@@ -209,8 +209,8 @@ func assertSSHNewFails(t *testing.T, cfg transport.SSHConfig, endpoint string, w
 		t.Fatalf("New succeeded, want %s", want)
 	}
 
-	var e *Error
-	if !errors.As(err, &e) {
+	e, ok := errors.AsType[*Error](err)
+	if !ok {
 		t.Fatalf("New err = %v (%T), want *loconvert.Error", err, err)
 	}
 

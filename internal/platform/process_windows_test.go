@@ -15,6 +15,7 @@ func TestSetProcessGroupWindows(t *testing.T) {
 	cmd := &exec.Cmd{}
 	// On Windows, SetProcessGroup is a documented no-op.
 	SetProcessGroup(cmd)
+
 	if cmd.SysProcAttr != nil {
 		t.Error("expected nil SysProcAttr on Windows")
 	}
@@ -29,6 +30,7 @@ func TestGracefulSignalAndKillGroupWindows(t *testing.T) {
 	if err := GracefulSignal(cmd.Process); err != nil {
 		t.Fatalf("GracefulSignal: %v", err)
 	}
+
 	_ = cmd.Wait()
 
 	// Calling GracefulSignal or KillGroup on an already terminated process.
@@ -39,6 +41,7 @@ func TestGracefulSignalAndKillGroupWindows(t *testing.T) {
 	if err := GracefulSignal(nil); err != nil {
 		t.Errorf("GracefulSignal(nil) = %v, want nil", err)
 	}
+
 	if err := KillGroup(nil); err != nil {
 		t.Errorf("KillGroup(nil) = %v, want nil", err)
 	}

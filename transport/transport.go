@@ -24,6 +24,7 @@ type Transport interface {
 var (
 	_ Transport = (*TCPTransport)(nil)
 	_ Transport = (*SSHTransport)(nil)
+	_ Transport = (*PipeTransport)(nil)
 )
 
 // TCPTransport dials plain TCP connections with the standard library. It is

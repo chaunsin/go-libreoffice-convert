@@ -10,7 +10,7 @@ cmd/lo-convert/ ──→ loconvert（根包，公共 SDK）
         ┌────────────────┼──────────────────┐
         ▼                ▼                  ▼
  internal/runtime   internal/engine     transport/（公共）
-   ├── standalone          │              TCP / SSH / 自定义
+   ├── standalone          │              TCP / Pipe / SSH / 自定义
    └── remote              ▼
                       internal/worker
                             │

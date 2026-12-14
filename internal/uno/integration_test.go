@@ -280,7 +280,7 @@ func (h *spikeHandler) snapshot() []unotype.Interface {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	return append([]unotype.Interface(nil), h.requests...)
+	return slices.Clone(h.requests)
 }
 
 func spikePort(t *testing.T, endpoint string) string {

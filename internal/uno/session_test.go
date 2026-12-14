@@ -74,7 +74,7 @@ func (f *fakeTransport) recorded() []fakeCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return append([]fakeCall(nil), f.calls...)
+	return slices.Clone(f.calls)
 }
 
 func TestSessionBootstrap(t *testing.T) {
@@ -369,8 +369,7 @@ func TestDesktopPropagatesRemoteException(t *testing.T) {
 
 	_, err := s.Desktop(context.Background())
 
-	var got *urp.RemoteError
-	if !errors.As(err, &got) || got.Message != "no such service" {
+	if got, ok := errors.AsType[*urp.RemoteError](err); !ok || got.Message != "no such service" {
 		t.Fatalf("error = %v, want the remote exception", err)
 	}
 

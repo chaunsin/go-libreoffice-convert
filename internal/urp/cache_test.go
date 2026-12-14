@@ -6,6 +6,7 @@ package urp
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
@@ -389,5 +390,5 @@ func writeReplyBytes(t *testing.T, w *writer, r *Reply) []byte {
 		t.Fatalf("writeReply: %v", err)
 	}
 
-	return append([]byte(nil), w.enc.buf...)
+	return slices.Clone(w.enc.buf)
 }

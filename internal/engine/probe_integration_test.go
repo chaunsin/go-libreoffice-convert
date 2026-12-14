@@ -106,8 +106,8 @@ func TestIntegrationCorruptLegacyDocIsIO(t *testing.T) {
 		classified = res.Err
 	}
 
-	var cerr *Error
-	if !errors.As(classified, &cerr) {
+	cerr, ok := errors.AsType[*Error](classified)
+	if !ok {
 		t.Fatalf("err = %v, want *Error", classified)
 	}
 
