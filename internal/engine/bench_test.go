@@ -159,15 +159,19 @@ func benchChannel(t *testing.T, c *Converter, name, mode string, n int, outDir s
 // benchQuotaPressure measures backpressure without a hold-and-wait deadlock:
 // a holder occupies most of the staging quota and releases it 20ms later, so
 // each stream conversion blocks in reserve() for a bounded, measurable time.
-// (A quota smaller than the whole concurrent working set makes two tasks
-// stall each other until their ctx deadlines; see docs/compatibility.md.)
+// Leave room for both input and validated export when the holder releases.
 func benchQuotaPressure(t *testing.T, n int) benchRow {
 	t.Helper()
+
+	const (
+		quota = 64 << 10
+		held  = quota - 2<<10
+	)
 
 	c := newConverterForTest(t,
 		WithStreamBufferSize(1024),
 		WithSpillThreshold(1024),
-		WithTempFileQuota(8<<10),
+		WithTempFileQuota(quota),
 		WithHealthCheck(30*time.Second, 2*time.Second, 3),
 	)
 
@@ -184,7 +188,7 @@ func benchQuotaPressure(t *testing.T, n int) benchRow {
 	for i := range n {
 		holdCtx, holdCancel := context.WithTimeout(context.Background(), 5*time.Second)
 
-		if holdErr := c.temp.reserve(holdCtx, 6<<10); holdErr != nil {
+		if holdErr := c.temp.reserve(holdCtx, held); holdErr != nil {
 			holdCancel()
 			t.Fatalf("hold quota: %v", holdErr)
 		}
@@ -198,7 +202,7 @@ func benchQuotaPressure(t *testing.T, n int) benchRow {
 			// backpressure path with a live conversion pipeline, not a fake
 			// clock. testing/synctest cannot be used outside a synctest bubble.
 			time.Sleep(20 * time.Millisecond)
-			c.temp.release(6 << 10)
+			c.temp.release(held)
 			close(released)
 		}()
 

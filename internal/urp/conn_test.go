@@ -517,6 +517,46 @@ func TestReleaseIsOneWay(t *testing.T) {
 	}
 }
 
+func TestReleaseSkipsReturnedLocalReferences(t *testing.T) {
+	c, p := negotiatedPair(t)
+
+	oid, err := c.Export(&recordingObject{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.Release(oid, unotype.TypeXInterface); err != nil {
+		t.Fatal(err)
+	}
+
+	c.Unexport(oid)
+
+	if err := c.Release(oid, unotype.TypeXInterface); err != nil {
+		t.Fatal(err)
+	}
+
+	// Outbound frames are FIFO. The next release must be for the peer's object.
+	if err := c.Release("remote", unotype.TypeXInterface); err != nil {
+		t.Fatal(err)
+	}
+
+	if req := p.nextRequest(t); req.FunctionID != unotype.FuncRelease || req.OID != "remote" {
+		t.Fatalf("unexpected release on the wire: %+v", req)
+	}
+
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.Release(oid, unotype.TypeXInterface); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Release after Close = %v, want ErrClosed", err)
+	}
+
+	if err := new(Conn).Release(oid, unotype.TypeXInterface); err == nil {
+		t.Fatal("Release before handshake succeeded")
+	}
+}
+
 func TestPeerCloseFailsPendingCall(t *testing.T) {
 	c, p := negotiatedPair(t)
 	ch := make(chan error, 1)

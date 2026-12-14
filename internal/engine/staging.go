@@ -30,25 +30,36 @@ type tempSpace struct {
 }
 
 func newTempSpace(dir string, quota int64) *tempSpace {
-	return &tempSpace{dir: dir, quota: quota, freed: make(chan struct{})}
+	return &tempSpace{dir: dir, quota: quota}
 }
 
-// reserve waits until n more bytes fit under the quota, then adds them. It is
-// called repeatedly during staging with the running file size, which slows
-// the staging loop down instead of letting temp usage grow past the cap. A
-// single file larger than the quota fails fast.
+// reserve waits for one complete allocation, without holding partial chunks.
 func (t *tempSpace) reserve(ctx context.Context, n int64) error {
-	if n > t.quota {
+	return t.reserveWithHeadroom(ctx, n, 0)
+}
+
+// reserveWithHeadroom leaves space for one staged document to export. All
+// readers share that headroom, including readers waiting for a worker.
+func (t *tempSpace) reserveWithHeadroom(ctx context.Context, n, headroom int64) error {
+	if n > t.quota-headroom {
 		return fmt.Errorf("converter: staging needs %d bytes, quota is %d", n, t.quota)
 	}
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
 		t.mu.Lock()
 
-		if t.used+n <= t.quota {
+		if n <= t.quota-t.used-headroom {
 			t.used += n
 			t.mu.Unlock()
 			return nil
+		}
+
+		if t.freed == nil {
+			t.freed = make(chan struct{})
 		}
 
 		ch := t.freed
@@ -58,6 +69,7 @@ func (t *tempSpace) reserve(ctx context.Context, n int64) error {
 
 		select {
 		case <-ctx.Done():
+			t.waitNs.Add(int64(time.Since(waitStart)))
 			return ctx.Err()
 		case <-ch:
 		}
@@ -77,7 +89,7 @@ func (t *tempSpace) reserveNow(n int64) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	if t.used+n > t.quota {
+	if n > t.quota-t.used {
 		return false
 	}
 
@@ -110,9 +122,12 @@ func (t *tempSpace) release(n int64) {
 	}
 
 	t.mu.Lock()
+
 	t.used -= n
-	close(t.freed)
-	t.freed = make(chan struct{})
+	if t.freed != nil {
+		close(t.freed)
+		t.freed = nil
+	}
 	t.mu.Unlock()
 }
 
@@ -121,14 +136,13 @@ func (t *tempSpace) release(n int64) {
 func (t *tempSpace) register()   { t.mu.Lock(); t.files++; t.mu.Unlock() }
 func (t *tempSpace) deregister() { t.mu.Lock(); t.files--; t.mu.Unlock() }
 
-// stagedFile is an input byte stream staged into the private temp directory.
-// LibreOffice only accepts file:// URLs (D3), so every byte-stream input must
-// be fully staged before load; the L2/L3 distinction (FR-20) changes only the
-// quota accounting timing, not the on-disk outcome (spec §7 honesty note).
+// stagedFile holds the input staging file and its quota. The caller takes
+// ownership of outputReserved when it starts managing the export.
 type stagedFile struct {
-	path  string
-	held  int64
-	files *tempSpace
+	path           string
+	held           int64
+	outputReserved int64
+	files          *tempSpace
 }
 
 // cleanup removes the staged file and releases the quota.
@@ -142,34 +156,26 @@ func (s *stagedFile) cleanup() error {
 		return fmt.Errorf("converter: remove staged file %s: %w", s.path, err)
 	}
 
-	s.files.release(s.held)
+	s.files.release(s.held + s.outputReserved)
 	s.files.deregister()
 	return nil
 }
 
 // runIO runs fn in a goroutine and returns its result, or ctx.Err() as soon as
 // ctx is done. A hung reader/writer therefore cannot hold the task (and its
-// worker slot) past the deadline. Because ch is unbuffered, the deadline path
-// either collects a simultaneously completed result or closes abandoned so a
-// late-finishing fn cleans up its result via onAbandon.
-func runIO[T any](ctx context.Context, fn func() (T, error), onAbandon func(T), onLeak ...func()) (T, error) {
+// worker slot) past the deadline. The caller owns the files and quota. The
+// single buffered result lets a late callback finish after the caller exits.
+func runIO[T any](ctx context.Context, fn func() (T, error), onLeak ...func()) (T, error) {
 	type result struct {
 		val T
 		err error
 	}
 
-	ch := make(chan result)
-	abandoned := make(chan struct{})
+	ch := make(chan result, 1)
 
 	go func() {
 		val, err := fn()
-		select {
-		case ch <- result{val: val, err: err}:
-		case <-abandoned:
-			if onAbandon != nil && err == nil {
-				onAbandon(val)
-			}
-		}
+		ch <- result{val: val, err: err}
 	}()
 
 	select {
@@ -182,8 +188,6 @@ func runIO[T any](ctx context.Context, fn func() (T, error), onAbandon func(T), 
 			return r.val, r.err
 		default:
 		}
-
-		close(abandoned)
 
 		// A non-cooperative fn can still block forever in Read/Write; Go
 		// cannot kill that goroutine. Report the contract violation so the
@@ -211,112 +215,132 @@ func (c *Converter) streamBufferSize() int {
 	return DefaultStreamBufferSize
 }
 
-// stage reads r into a fresh file under the private temp directory. Staging
-// enforces MaxTempFileSize, Limits.MaxInputSize and the global quota chunk by
-// chunk: an over-quota task waits between chunks (backpressure) and gives up
-// on ctx cancellation. A hung reader cannot hold the task past its deadline
-// (runIO).
-func (c *Converter) stage(ctx context.Context, r io.Reader) (*stagedFile, error) {
-	sf, err := runIO(
-		ctx,
-		func() (*stagedFile, error) { return c.stageCopy(ctx, r) },
-		func(sf *stagedFile) { _ = sf.cleanup() },
-		c.reportIOLeak,
-	)
-	if err != nil {
-		return nil, err
+// outputLimit is the maximum space one export can consume on its own.
+func (c *Converter) outputLimit() int64 {
+	if limit := c.opts.Limits.MaxOutputSize; limit > 0 {
+		return min(limit, c.temp.quota)
 	}
-
-	c.m.staged(sf.held, c.opts.SpillThreshold)
-	return sf, nil
+	return c.temp.quota
 }
 
-func (c *Converter) stageCopy(ctx context.Context, r io.Reader) (*stagedFile, error) {
-	if err := ctx.Err(); err != nil {
+// stage reserves the input up front, leaving room for at least one export.
+// If one input and one output can fill the quota, admit the whole task alone:
+// it can use all space left after reading, even with no output cap (AC-029).
+func (c *Converter) stage(ctx context.Context, r io.Reader, needsExport bool) (*stagedFile, error) {
+	reservation := min(c.opts.MaxTempFileSize, c.temp.quota)
+	if limit := c.opts.Limits.MaxInputSize; limit > 0 {
+		reservation = min(reservation, limit)
+	}
+
+	headroom := c.outputLimit()
+	if reservation >= c.temp.quota-headroom {
+		headroom = 0
+
+		if needsExport {
+			reservation = c.temp.quota
+		}
+	}
+
+	if err := c.temp.reserveWithHeadroom(ctx, reservation, headroom); err != nil {
 		return nil, err
 	}
 
 	f, err := os.CreateTemp(c.temp.dir, "stage-*")
 	if err != nil {
+		c.temp.release(reservation)
 		return nil, fmt.Errorf("converter: create staging file: %w", err)
 	}
 
-	var (
-		registered = false
-		path       = f.Name()
-		reserved   int64
-		fail       = func(err error) (*stagedFile, error) {
-			_ = f.Close()
-
-			if registered {
-				c.temp.deregister()
-			}
-			// Bytes already reserved by earlier chunks must return to the quota,
-			// otherwise a mid-stream failure leaks staging space permanently (M2).
-			c.temp.release(reserved)
-
-			_ = os.Remove(path)
-			return nil, err
-		}
-	)
-
 	c.temp.register()
+	sf := &stagedFile{path: f.Name(), held: reservation, files: c.temp}
 
-	registered = true
+	total, err := runIO(ctx, func() (int64, error) {
+		return c.stageCopy(ctx, r, f)
+	}, c.reportIOLeak)
+	// The task owns the file and can close it and release its reservation even
+	// when the caller's Reader is still blocked. stageCopy checks ctx before
+	// writing a late read. os.File coordinates Close with any in-flight Write.
+	if closeErr := f.Close(); closeErr != nil {
+		err = errors.Join(err, fmt.Errorf("converter: close staging file: %w", closeErr))
+	}
 
+	if err != nil {
+		return nil, errors.Join(err, sf.cleanup())
+	}
+
+	sf.held = total
+	if needsExport && headroom == 0 {
+		sf.outputReserved = min(c.outputLimit(), c.temp.quota-total)
+	}
+
+	c.temp.release(reservation - total - sf.outputReserved)
+	c.m.staged(total, c.opts.SpillThreshold)
+	return sf, nil
+}
+
+// reserveExport runs after load and filter resolution. The caller owns the
+// returned bytes until the output file is removed or published. A path input
+// has no staged file and its output is charged incrementally by the watchdog.
+func (c *Converter) reserveExport(ctx context.Context, staged *stagedFile) (int64, error) {
+	if staged == nil {
+		return 0, nil
+	}
+
+	if staged.held == c.temp.quota {
+		return 0, fmt.Errorf("%w: staged input leaves no space for an export", ErrIO)
+	}
+
+	if staged.outputReserved > 0 {
+		reserved := staged.outputReserved
+		staged.outputReserved = 0
+		return reserved, nil
+	}
+
+	limit := c.outputLimit()
+	if err := c.temp.reserve(ctx, limit); err != nil {
+		return 0, err
+	}
+	return limit, nil
+}
+
+func (c *Converter) stageCopy(ctx context.Context, r io.Reader, f *os.File) (int64, error) {
 	var (
 		buf   = make([]byte, c.streamBufferSize())
+		src   = ctxReader{ctx: ctx, r: r}
 		total int64
 	)
 
 	for {
-		if err := ctx.Err(); err != nil {
-			return fail(err)
-		}
-
-		n, readErr := r.Read(buf)
+		n, readErr := src.Read(buf)
 		if n > 0 {
-			nextTotal := total + int64(n)
-			if nextTotal > c.opts.MaxTempFileSize {
-				return fail(fmt.Errorf("%w: staged input exceeds %d bytes", ErrIO, c.opts.MaxTempFileSize))
+			size := int64(n)
+			if size > c.opts.MaxTempFileSize-total {
+				return 0, fmt.Errorf("%w: staged input exceeds %d bytes", ErrIO, c.opts.MaxTempFileSize)
 			}
 
-			if c.opts.Limits.MaxInputSize > 0 && nextTotal > c.opts.Limits.MaxInputSize {
-				return fail(fmt.Errorf("%w: input exceeds %d bytes", ErrInvalidRequest, c.opts.Limits.MaxInputSize))
+			if limit := c.opts.Limits.MaxInputSize; limit > 0 && size > limit-total {
+				return 0, fmt.Errorf("%w: input exceeds %d bytes", ErrInvalidRequest, limit)
 			}
 
-			if err := c.temp.reserve(ctx, int64(n)); err != nil {
-				return fail(err)
+			if size > c.temp.quota-total {
+				return 0, fmt.Errorf("%w: staged input exceeds %d-byte quota", ErrIO, c.temp.quota)
 			}
-
-			reserved += int64(n)
-			total = nextTotal
 
 			if _, err := f.Write(buf[:n]); err != nil {
-				return fail(fmt.Errorf("converter: write staging file: %w", err))
+				return 0, fmt.Errorf("converter: write staging file: %w", err)
 			}
+
+			total += size
 		}
 
-		if readErr == io.EOF {
-			break
+		if readErr == io.EOF { //nolint:errorlint // io.Reader signals a clean end with io.EOF itself, as checked by io.Copy.
+			return total, ctx.Err()
 		}
 
 		if readErr != nil {
-			return fail(fmt.Errorf("converter: read input stream: %w", readErr))
+			return 0, chainedError{sentinel: ErrIO, cause: fmt.Errorf("converter: read input stream: %w", readErr)}
 		}
 	}
-
-	if err := f.Close(); err != nil {
-		return fail(fmt.Errorf("converter: close staging file: %w", err))
-	}
-
-	// An abandoned copy (runIO returned on ctx) must not succeed after the
-	// deadline; fail so the file and quota are released.
-	if err := ctx.Err(); err != nil {
-		return fail(err)
-	}
-
-	return &stagedFile{path: path, held: total, files: c.temp}, nil
 }
 
 // sourceRef pins the identity of a path-mode source at validation time. path is

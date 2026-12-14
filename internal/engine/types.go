@@ -26,12 +26,10 @@ type Request struct {
 	// and one of Destination/DestinationWriter must be set.
 	Source      string
 	Destination string
-	// SourceReader feeds the input as a byte stream (FR-19). The bytes are
-	// staged into a private 0700 temp file before LibreOffice loads them
-	// (FR-20 / spec §7: LO only accepts file:// URLs).
+	// SourceReader uses a private staging directory by default. DirectStream
+	// and TransferFiles deliver a bounded in-memory input via UNO callbacks.
 	SourceReader io.Reader
-	// DestinationWriter receives the validated export as a byte stream. The
-	// export lands in TempDir first and is copied through after validation.
+	// DestinationWriter receives the validated file or in-memory export.
 	DestinationWriter io.Writer
 
 	// Format is the user-facing target format (".PDF", " PDF ", "pdf" are
@@ -65,6 +63,8 @@ type Request struct {
 	Timeout time.Duration
 	// AutoDetectFilter enables Format-based Filter resolution (FR-04).
 	AutoDetectFilter bool
+	DirectStream     bool
+	ExtractText      bool
 
 	// FilterData carries per-filter export options as name→value pairs, encoded
 	// into storeToURL's FilterData (sequence<PropertyValue>). Keys and value
@@ -138,9 +138,13 @@ type Result struct {
 
 	// Size is the exported byte count.
 	Size int64
+	Text []TextSection
 	// Worker is the endpoint of the Worker that ran the task. It is empty when
 	// the task failed before a Worker was acquired.
 	Worker string
+	// Version and BuildID come from this attempt's worker capability snapshot.
+	Version string
+	BuildID string
 	// OutputValidated reports whether the static signature table checked the
 	// output. Unregistered formats degrade to exists+non-empty and are
 	// reported as false (A10).
@@ -152,19 +156,22 @@ type Result struct {
 	// StatusUnknown marks a failure at or after the storeToURL dispatch point
 	// whose effect cannot be confirmed (design.md §11.3).
 	Status Status
+	// retryBeforeDispatch is set only for a confirmed dead leased connection
+	// before any task request, never inferred from the public outcome.
+	retryBeforeDispatch bool
 }
+
+// TextSection is a value view of a document section.
+type TextSection = uno.TextSection
 
 // RuntimeInfo describes the connected LibreOffice Runtime (FR-14).
 type RuntimeInfo struct {
 	ProductName string
 	Version     string
-	// BuildID is empty until a stable remote source exists (M2 decision:
-	// the client-local version.ini must not be presented as remote fact).
-	BuildID string
-	// Platform mirrors the BuildID M2 decision: the officecfg Setup schema
-	// exposes no stable remote platform/OS property, so it stays empty rather
-	// than guessing from the client's own OS (PRD H8).
+	// BuildID and Platform are present only when their source is known.
+	BuildID  string
 	Platform string
+	Endpoint string
 }
 
 // FilterView is one capability-table record (FR-14): the flags Import /

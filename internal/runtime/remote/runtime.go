@@ -11,6 +11,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"strings"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/runtime"
 	"github.com/chaunsin/go-libreoffice-convert/transport"
@@ -22,8 +24,9 @@ var _ runtime.Runtime = (*Runtime)(nil)
 // (design.md §7.2). Address is what the SSH server can reach, not a public
 // address of the Go client.
 type Endpoint struct {
-	ID      string
-	Address string
+	Transport transport.Transport
+	ID        string
+	Address   string
 }
 
 // Config mirrors the public loconvert.RemoteConfig (design.md §8.5).
@@ -73,8 +76,27 @@ func New(cfg Config) (*Runtime, error) { //nolint:gocritic // hugeParam: Config 
 		}
 
 		tr = t
-	default:
-		return nil, errors.New("remote: a secure transport is required (set SSH or an explicit Transport)")
+	}
+
+	routes := make(map[string]transport.Transport)
+
+	for _, ep := range cfg.Endpoints {
+		addr := strings.TrimSpace(ep.Address)
+
+		dial := ep.Transport
+		if dial == nil && strings.HasPrefix(addr, "pipe://") {
+			dial = &transport.PipeTransport{}
+		}
+
+		if dial != nil {
+			routes[addr] = dial
+		} else if tr == nil {
+			return nil, errors.New("remote: a secure transport is required (set SSH or an explicit Transport)")
+		}
+	}
+
+	if len(routes) > 0 {
+		tr = endpointTransport{fallback: tr, routes: routes}
 	}
 
 	return &Runtime{cfg: cfg, tr: tr}, nil
@@ -100,3 +122,22 @@ func (r *Runtime) Transport() transport.Transport { return r.tr }
 // Close releases nothing: remote LibreOffice processes are not owned by the
 // SDK (design.md §7.1, §18.5).
 func (r *Runtime) Close() error { return nil }
+
+type endpointTransport struct {
+	fallback transport.Transport
+	routes   map[string]transport.Transport
+}
+
+func (t endpointTransport) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if dial := t.routes[address]; dial != nil {
+		if name, pipe := strings.CutPrefix(address, "pipe://"); pipe {
+			return dial.DialContext(ctx, "pipe", name)
+		}
+		return dial.DialContext(ctx, network, address)
+	}
+
+	if t.fallback == nil {
+		return nil, fmt.Errorf("%w: no transport for endpoint %q", transport.ErrConfig, address)
+	}
+	return t.fallback.DialContext(ctx, network, address)
+}

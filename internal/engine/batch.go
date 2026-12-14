@@ -329,17 +329,18 @@ func overallUnavailable(results []Result) error {
 
 	var first error
 
-	for _, res := range results {
-		if res.Err == nil {
+	for i := range results {
+		err := results[i].Err
+		if err == nil {
 			return nil
 		}
 
-		if !errors.Is(res.Err, ErrClosed) && !errors.Is(res.Err, ErrWorkerUnavailable) {
+		if !errors.Is(err, ErrClosed) && !errors.Is(err, ErrWorkerUnavailable) {
 			return nil
 		}
 
 		if first == nil {
-			first = res.Err
+			first = err
 		}
 	}
 	return first

@@ -65,11 +65,12 @@ type workerDirs struct {
 }
 
 type worker struct {
-	id       string
-	port     int
-	dirs     workerDirs
-	proc     *process // guarded by Runtime.mu
-	restarts int      // guarded by Runtime.mu
+	id        string
+	port      int
+	dirs      workerDirs
+	proc      *process   // guarded by Runtime.mu
+	restarts  int        // guarded by Runtime.mu
+	recycling chan error // reports completion of an RSS-driven restart
 }
 
 // New validates the configuration and discovers the executable. It does not
@@ -223,6 +224,81 @@ func (r *Runtime) Endpoints() []string {
 
 // Transport returns the loopback TCP transport (design.md §3.3).
 func (r *Runtime) Transport() transport.Transport { return r.tr }
+
+// RecycleAboveRSS samples RSS while the endpoint is drained. On a breach it
+// returns the action that stops the current process and waits for the supervisor
+// to publish its replacement. The sampling deadline only applies to RSS.
+//
+//nolint:nilnil // A nil action reports that the endpoint requires no restart.
+func (r *Runtime) RecycleAboveRSS(ctx context.Context, addr string, limit int64) (func(context.Context) error, error) {
+	r.mu.Lock()
+
+	var w *worker
+
+	for _, candidate := range r.workers {
+		if endpoint(candidate.port) == addr {
+			w = candidate
+			break
+		}
+	}
+
+	if w == nil || w.proc == nil || r.closing {
+		r.mu.Unlock()
+		return nil, nil
+	}
+
+	current := w.proc
+	r.mu.Unlock()
+
+	rss, err := current.tree.ResidentBytes(ctx)
+	if err != nil || rss <= limit {
+		return nil, err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.closing || w.proc != current || w.recycling != nil {
+		return nil, nil
+	}
+
+	select {
+	case <-current.done:
+		return nil, nil
+	default:
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	ready := make(chan error, 1)
+	w.recycling = ready
+
+	return func(restartCtx context.Context) error {
+		if err := restartCtx.Err(); err != nil {
+			return err
+		}
+
+		if err := current.stop(r.cfg.ShutdownTimeout); err != nil {
+			r.mu.Lock()
+			if w.recycling == ready {
+				w.recycling = nil
+			}
+			r.mu.Unlock()
+			return err
+		}
+
+		select {
+		case <-restartCtx.Done():
+			return restartCtx.Err()
+		case <-r.stopCh:
+			return context.Canceled
+		case err := <-ready:
+			return err
+		}
+	}, nil
+}
 
 // Close terminates only the processes this runtime started and removes the
 // session directory (design.md §6.7). It first stops supervision so no worker

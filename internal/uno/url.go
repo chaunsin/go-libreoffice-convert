@@ -89,6 +89,16 @@ func FileURL(path string) (string, error) {
 	return fileURLFromSlashAbs(filepath.ToSlash(abs)), nil
 }
 
+// AbsoluteFileURL encodes an already absolute slash-separated path on the
+// LibreOffice host, whose path syntax may differ from the Go client's OS.
+func AbsoluteFileURL(path string) (string, error) {
+	drive := len(path) >= 3 && path[1:3] == ":/" && strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", rune(path[0]))
+	if !strings.HasPrefix(path, "/") && !drive {
+		return "", errors.New("uno: expected an absolute slash-separated file path")
+	}
+	return fileURLFromSlashAbs(path), nil
+}
+
 // SocketAddr returns host:port for a socket connection URL. An absent host
 // defaults to localhost, as the official connector does
 // (io/source/connector/connector.cxx:100-103).

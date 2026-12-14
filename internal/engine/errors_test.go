@@ -77,6 +77,7 @@ func TestClassifyFullTable(t *testing.T) {
 		// Converter-local sentinels attached by stage code decide the
 		// category even when a typed os error sits underneath.
 		{"local invalid request", fmt.Errorf("converter: source %q: %w", "x", ErrInvalidRequest), CodeInvalidRequest},
+		{"unsupported extraction interface", errors.Join(ErrUnsupportedFormat, urp.MarkProtocol(uno.ErrUnsupportedInterface)), CodeUnsupportedFormat},
 		{"local output invalid", fmt.Errorf("converter: export: %w", ErrOutputInvalid), CodeOutputInvalid},
 		{"local io", fmt.Errorf("converter: staged input: %w", ErrIO), CodeIO},
 		{"urp decode", urp.MarkProtocol(errors.New("urp: exception reply carries int, want any")), CodeProtocol},

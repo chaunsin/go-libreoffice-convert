@@ -315,6 +315,8 @@ func (c *classifyCaller) SendReplyAsync(_ string, _ *unotype.Method, _ any, _ bo
 	return nil
 }
 
+func (*classifyCaller) Release(string, *unotype.Type) error { return nil }
+
 func TestValidateRequestComprehensive(t *testing.T) {
 	dir := t.TempDir()
 
@@ -569,8 +571,8 @@ func TestIsExplicitLoadFaultDisposedAndProtocol(t *testing.T) {
 
 func TestTaskNilLoggerSafety(t *testing.T) {
 	c := &Converter{opts: defaultOptions(), temp: newTempSpace(t.TempDir(), 1<<20)}
-	c.logResult(Result{Source: "a.docx", Status: StatusSucceeded})
-	c.logResult(Result{Source: "a.docx", Err: errors.New("boom"), Status: StatusFailed})
+	c.logResult(&Result{Source: "a.docx", Status: StatusSucceeded})
+	c.logResult(&Result{Source: "a.docx", Err: errors.New("boom"), Status: StatusFailed})
 	cleanupTemp([]string{filepath.Join(t.TempDir(), "nonexistent")}, nil)
 }
 

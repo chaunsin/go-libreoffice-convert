@@ -302,6 +302,10 @@ var (
 		Exceptions: []*unotype.Type{Exception},
 	}
 
+	// Terminate is XDesktop.terminate, the first member after XInterface in
+	// offapi/com/sun/star/frame/XDesktop.idl (core 34554daa).
+	Terminate = &unotype.Method{Name: "terminate", FunctionID: 3, Return: unotype.TypeBoolean}
+
 	// GetComponents is com.sun.star.frame.XDesktop.getComponents, after
 	// terminate=3, addTerminateListener=4 and removeTerminateListener=5
 	// (offapi/com/sun/star/frame/XDesktop.idl:95). It returns an
@@ -386,6 +390,8 @@ func NewRegistry() *unotype.Registry {
 	}
 
 	registerInteractionTypes(r)
+	registerStreamTypes(r)
+	registerTextTypes(r)
 	return r
 }
 

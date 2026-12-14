@@ -201,6 +201,10 @@ func codeOf(op string, err error) (Code, error) {
 	// request-level encrypted/password failure (which would wrongly reuse it).
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return CodeTimeout, ErrTimeout
+	// A truncated caller-provided input occurs before any document call.
+	// Its EOF or network error says nothing about the worker connection.
+	case op == OpStage && errors.Is(err, ErrIO):
+		return CodeIO, ErrIO
 	case errors.Is(err, worker.ErrClosed):
 		return CodeClosed, ErrClosed
 	case errors.Is(err, worker.ErrExhausted):
@@ -243,6 +247,9 @@ func codeOf(op string, err error) (Code, error) {
 	switch {
 	case errors.Is(err, ErrInvalidRequest):
 		return CodeInvalidRequest, ErrInvalidRequest
+	case errors.Is(err, ErrUnsupportedFormat):
+		// extractText already joined the sentinel with the original UNO cause.
+		return CodeUnsupportedFormat, nil
 	case errors.Is(err, ErrQueueFull):
 		return CodeQueueFull, ErrQueueFull
 	case errors.Is(err, ErrOutputInvalid):

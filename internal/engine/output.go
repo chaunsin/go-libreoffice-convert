@@ -128,13 +128,12 @@ type exportWatchResult struct {
 // long exports does not hammer a remote filesystem at the short interval.
 // The returned channel receives exactly one result once ctx is done or a
 // violation fired.
-func (c *Converter) watchExport(ctx context.Context, cancel context.CancelFunc, path string) <-chan exportWatchResult {
+func (c *Converter) watchExport(ctx context.Context, cancel context.CancelFunc, path string, reserved int64) <-chan exportWatchResult {
 	done := make(chan exportWatchResult, 1)
 
 	go func() {
 		var held int64
 
-		limit := c.opts.Limits.MaxOutputSize
 		base := c.exportWatchBase()
 		interval := base
 		timer := time.NewTimer(interval)
@@ -157,32 +156,17 @@ func (c *Converter) watchExport(ctx context.Context, cancel context.CancelFunc, 
 			}
 
 			size := info.Size()
-			if limit > 0 && size > limit {
+
+			accounted, err := c.accountExport(size, held, reserved)
+			if err != nil {
 				cancel()
 
-				done <- exportWatchResult{
-					err:  fmt.Errorf("%w: output exceeds %d bytes", ErrOutputInvalid, limit),
-					held: held,
-				}
-
+				done <- exportWatchResult{err: err, held: held}
 				return
 			}
 
-			// Overwrite=true lets LibreOffice truncate and rewrite the file;
-			// held only grows so a shrink never undercharges the quota.
-			if size > held {
-				if !c.temp.reserveNow(size - held) {
-					cancel()
-
-					done <- exportWatchResult{
-						err:  fmt.Errorf("%w: export temp needs %d bytes, staging quota is %d", ErrIO, size, c.temp.quota),
-						held: held,
-					}
-
-					return
-				}
-
-				held = size
+			if accounted > held {
+				held = accounted
 				// Active growth: return to the short interval so a breach is
 				// caught before the export grows far past the cap. A file that
 				// later goes stable backs off again.
@@ -198,6 +182,28 @@ func (c *Converter) watchExport(ctx context.Context, cancel context.CancelFunc, 
 	}()
 
 	return done
+}
+
+// accountExport checks an export's growth against its reserved allowance, or
+// charges the quota immediately if the task has no reservation. A truncation
+// does not return space while LibreOffice can still rewrite the file.
+func (c *Converter) accountExport(size, held, reserved int64) (int64, error) {
+	if limit := c.opts.Limits.MaxOutputSize; limit > 0 && size > limit {
+		return held, fmt.Errorf("%w: output exceeds %d bytes", ErrOutputInvalid, limit)
+	}
+
+	if size <= held {
+		return held, nil
+	}
+
+	if reserved > 0 {
+		if size > reserved {
+			return held, fmt.Errorf("%w: export temp needs %d bytes, reserved staging space is %d", ErrIO, size, reserved)
+		}
+	} else if !c.temp.reserveNow(size - held) {
+		return held, fmt.Errorf("%w: export temp needs %d bytes, staging quota is %d", ErrIO, size, c.temp.quota)
+	}
+	return size, nil
 }
 
 // refuseExistingDest rejects a path-mode destination that already exists when
@@ -235,6 +241,10 @@ func (c *Converter) finalizeOutput(ctx context.Context, tmp, destination string,
 		return err
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	dest, err := c.resolveWhitelisted(destination)
 	if err != nil {
 		return err
@@ -265,32 +275,27 @@ func (c *Converter) finalizeOutput(ctx context.Context, tmp, destination string,
 		return err
 	}
 
+	if err := syncFile(tmp); err != nil {
+		return fmt.Errorf("converter: sync export %q: %w", tmp, err)
+	}
+
+	// Sync may have outlasted the deadline. Check once more before rename,
+	// after which the destination has already been published.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	if err := replaceFile(tmp, dest); err != nil {
 		return fmt.Errorf("converter: replace %q: %w", dest, err)
 	}
 	return nil
 }
 
-// replaceFile renames tmp onto destination. POSIX rename replaces the target
-// atomically; Windows cannot overwrite an existing target with os.Rename, so
-// it degrades to remove-then-rename (FR-06 / A4: compile-verified only). The
-// payload is synced before the rename and the parent directory after it, so a
-// crash cannot leave the destination pointing at unsynced data.
+// replaceFile publishes an already synced file and syncs the directory where
+// supported. POSIX rename replaces the target in place. Windows uses Go's
+// same-volume MoveFileEx replacement. A failed move preserves the old target.
 func replaceFile(tmp, dst string) error {
-	if err := syncFile(tmp); err != nil {
-		return fmt.Errorf("converter: sync export %q: %w", tmp, err)
-	}
-
-	err := os.Rename(tmp, dst)
-	if err != nil && runtime.GOOS == "windows" && errors.Is(err, os.ErrExist) {
-		if rmErr := os.Remove(dst); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			return rmErr
-		}
-
-		err = os.Rename(tmp, dst)
-	}
-
-	if err != nil {
+	if err := os.Rename(tmp, dst); err != nil {
 		return err
 	}
 
@@ -346,19 +351,23 @@ func copyFile(ctx context.Context, w io.Writer, path string, bufSize int, onLeak
 		bufSize = DefaultStreamBufferSize
 	}
 
-	return runIO(ctx, func() (int64, error) {
-		f, err := os.Open(path) //nolint:gosec // path is the converter-owned export temp file.
-		if err != nil {
-			return 0, fmt.Errorf("converter: open %q: %w", path, err)
-		}
-		defer func() { _ = f.Close() }()
+	f, err := os.Open(path) //nolint:gosec // path is the converter-owned export temp file.
+	if err != nil {
+		return 0, fmt.Errorf("converter: open %q: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
 
-		n, err := io.CopyBuffer(ctxWriter{ctx: ctx, w: w}, f, make([]byte, bufSize))
-		if err != nil {
-			return n, chainedError{sentinel: ErrIO, cause: fmt.Errorf("converter: copy export to writer: %w", err)}
+	return runIO(ctx, func() (int64, error) {
+		// Hide File.WriteTo to honor the configured chunk size. The task can
+		// release the descriptor even when the caller is stuck in Write.
+		src := ctxReader{ctx: ctx, r: f}
+
+		n, copyErr := io.CopyBuffer(ctxWriter{ctx: ctx, w: w}, src, make([]byte, bufSize))
+		if copyErr != nil {
+			return n, chainedError{sentinel: ErrIO, cause: fmt.Errorf("converter: copy export to writer: %w", copyErr)}
 		}
 		return n, nil
-	}, nil, onLeak...)
+	}, onLeak...)
 }
 
 // ctxWriter rejects writes once ctx is done, so an abandoned copy stops at the
@@ -372,5 +381,10 @@ func (cw ctxWriter) Write(p []byte) (int, error) {
 	if err := cw.ctx.Err(); err != nil {
 		return 0, err
 	}
-	return cw.w.Write(p)
+
+	n, err := cw.w.Write(p)
+	if err == nil {
+		err = cw.ctx.Err()
+	}
+	return n, err
 }

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -379,7 +380,7 @@ func TestRunIOReportsLeakedCallback(t *testing.T) {
 			close(started)
 			<-release // deliberately ignores ctx: a hung Read/Write stand-in.
 			return 1, nil
-		}, nil, func() { leaks.Add(1) })
+		}, func() { leaks.Add(1) })
 		done <- err
 	}()
 
@@ -400,7 +401,7 @@ func TestRunIOReportsLeakedCallback(t *testing.T) {
 func TestRunIODoesNotReportCompletedCallback(t *testing.T) {
 	var leaks atomic.Int64
 
-	got, err := runIO(context.Background(), func() (int, error) { return 42, nil }, nil, func() { leaks.Add(1) })
+	got, err := runIO(context.Background(), func() (int, error) { return 42, nil }, func() { leaks.Add(1) })
 	if err != nil || got != 42 {
 		t.Fatalf("runIO = %d, %v", got, err)
 	}
@@ -434,46 +435,29 @@ func TestCleanupTempHelper(t *testing.T) {
 	}
 }
 
-func TestRunIOAbandonCleanup(t *testing.T) {
+func TestRunIOLateCallbackReturnsAfterCancel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		release := make(chan struct{})
-		abandoned := make(chan int, 1)
-
-		var resultErr error
-
-		done := make(chan struct{})
+		done := make(chan error, 1)
 
 		go func() {
-			_, resultErr = runIO(ctx, func() (int, error) {
+			_, err := runIO(ctx, func() (int, error) {
 				<-release
 				return 99, nil
-			}, func(v int) {
-				abandoned <- v
 			})
-
-			close(done)
+			done <- err
 		}()
 
 		synctest.Wait()
 		cancel()
-		<-done
 
-		if !errors.Is(resultErr, context.Canceled) {
-			t.Fatalf("runIO err = %v, want context.Canceled", resultErr)
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("runIO: %v, want cancellation", err)
 		}
-
+		// The result has no receiver. A blocked send would leak a goroutine
+		// and prevent the synctest bubble from completing.
 		close(release)
-		synctest.Wait()
-
-		select {
-		case got := <-abandoned:
-			if got != 99 {
-				t.Fatalf("abandoned value = %d, want 99", got)
-			}
-		default:
-			t.Fatal("onAbandon was not called for late-completing callback")
-		}
 	})
 }
 
@@ -507,12 +491,12 @@ func TestStageAbandonReleasesFileAndQuota(t *testing.T) {
 
 		// Reader cancels ctx right as it returns payload + io.EOF, exercising
 		// the stage() deadline/abandonment cleanup path.
-		sf, err := c.stage(ctx, &cancelAtEOFReader{data: []byte("payload"), cancel: cancel})
+		sf, err := c.stage(ctx, &cancelAtEOFReader{data: []byte("payload"), cancel: cancel}, true)
 		if !errors.Is(err, context.Canceled) || sf != nil {
 			t.Fatalf("stage = (%v, %v), want (nil, context.Canceled)", sf, err)
 		}
 
-		// Wait for the background stageCopy goroutine to finish its cleanup/onAbandon.
+		// Wait for the abandoned copy to return.
 		synctest.Wait()
 
 		if c.temp.liveFiles() != 0 || c.temp.liveBytes() != 0 {
@@ -535,24 +519,189 @@ func TestStageAbandonReleasesFileAndQuota(t *testing.T) {
 	})
 }
 
-func TestStageCopyMaxInputSizeFailFastBeforeReserve(t *testing.T) {
+func TestStagePrioritizesInputLimitAtQuota(t *testing.T) {
 	dir := t.TempDir()
 	c := &Converter{
 		opts: defaultOptions(),
-		// Quota equals MaxInputSize so reserving an over-limit chunk would
-		// fail with a quota error instead of ErrInvalidRequest if not checked first.
+		// The same chunk exceeds both limits. Preserve the input-size error.
 		temp: newTempSpace(dir, 4),
 	}
 	c.opts.Limits.MaxInputSize = 4
 
-	_, err := c.stage(context.Background(), strings.NewReader("12345678"))
+	_, err := c.stage(context.Background(), strings.NewReader("12345678"), false)
 	if !errors.Is(err, ErrInvalidRequest) {
-		t.Fatalf("stage err = %v, want ErrInvalidRequest before reserve", err)
+		t.Fatalf("stage err = %v, want ErrInvalidRequest", err)
 	}
 
 	if c.temp.liveFiles() != 0 || c.temp.liveBytes() != 0 {
 		t.Fatalf("leaked temp accounting: files=%d bytes=%d", c.temp.liveFiles(), c.temp.liveBytes())
 	}
+}
+
+func TestStagePreservesReadErrorAlongsideEOF(t *testing.T) {
+	c := &Converter{opts: defaultOptions(), temp: newTempSpace(t.TempDir(), 1024)}
+	checksumErr := errors.New("checksum mismatch")
+	input := &stageFailReader{remaining: []byte("payload"), err: errors.Join(io.EOF, checksumErr)}
+
+	staged, err := c.stage(t.Context(), input, false)
+	if staged != nil || !errors.Is(err, checksumErr) || !errors.Is(err, ErrIO) {
+		t.Fatalf("stage = (%v, %v), want checksum failure", staged, err)
+	}
+
+	if c.temp.liveFiles() != 0 || c.temp.liveBytes() != 0 {
+		t.Fatalf("staging leaked files=%d bytes=%d", c.temp.liveFiles(), c.temp.liveBytes())
+	}
+}
+
+func TestStageWaitsWithNoPartialReservation(t *testing.T) {
+	c := &Converter{opts: defaultOptions(), temp: newTempSpace(t.TempDir(), 16)}
+	c.opts.MaxTempFileSize = 8
+	c.opts.Limits.MaxOutputSize = 8
+
+	first, err := c.stage(t.Context(), strings.NewReader("12345678"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.cleanup() }()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+
+	if _, waitErr := c.stage(ctx, strings.NewReader("second"), true); !errors.Is(waitErr, context.DeadlineExceeded) {
+		t.Fatalf("stage with no available quota = %v, want deadline exceeded", waitErr)
+	}
+
+	if files, held := c.temp.liveFiles(), c.temp.liveBytes(); files != 1 || held != 16 {
+		t.Fatalf("waiting or canceled stage changed the quota: files=%d bytes=%d", files, held)
+	}
+
+	if cleanupErr := first.cleanup(); cleanupErr != nil {
+		t.Fatal(cleanupErr)
+	}
+
+	first = nil
+
+	next, err := c.stage(t.Context(), strings.NewReader("second"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := next.cleanup(); err != nil {
+		t.Fatal(err)
+	}
+
+	if files, held := c.temp.liveFiles(), c.temp.liveBytes(); files != 0 || held != 0 {
+		t.Fatalf("staging residue: files=%d bytes=%d", files, held)
+	}
+}
+
+// FR-20 / AC-029: two readers must be able to stage together while leaving
+// an export enough room to finish. Neither reader advertises its size.
+func TestConcurrentStageDefaultBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := defaultOptions()
+		c := &Converter{opts: opts, temp: newTempSpace(t.TempDir(), opts.TempFileQuota)}
+		started := make(chan struct{}, 2)
+		release := make(chan struct{})
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+
+		var wg sync.WaitGroup
+		for _, size := range []int{1, opts.StreamBufferSize + 5} {
+			wg.Go(func() {
+				r := strings.NewReader(strings.Repeat("x", size))
+
+				var once sync.Once
+
+				input := directInputReaderFunc(func(p []byte) (int, error) {
+					once.Do(func() {
+						started <- struct{}{}
+
+						<-release
+					})
+					return r.Read(p)
+				})
+
+				file, err := c.stage(ctx, input, true)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+
+				if file.held != int64(size) {
+					t.Errorf("staged input size = %d, want %d", file.held, size)
+				}
+
+				if err := file.cleanup(); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+
+		synctest.Wait()
+
+		if len(started) != 2 {
+			t.Errorf("only %d readers started with %d bytes reserved", len(started), c.temp.liveBytes())
+		}
+
+		close(release)
+		wg.Wait()
+
+		if c.temp.liveBytes() != 0 || c.temp.liveFiles() != 0 {
+			t.Fatal("staging resources were not released")
+		}
+	})
+}
+
+func TestStageLeavesRoomForExport(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &Converter{opts: defaultOptions(), temp: newTempSpace(t.TempDir(), 17)}
+		c.opts.MaxTempFileSize = 8
+		c.opts.Limits.MaxOutputSize = 8
+		stage := func() *stagedFile {
+			file, err := c.stage(t.Context(), strings.NewReader("a"), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return file
+		}
+		first, second := stage(), stage()
+
+		// A text-only reader must also leave the last export's space free.
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+
+		if _, err := c.stage(ctx, strings.NewReader("12345678"), false); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("text-only reader consumed export capacity: %v", err)
+		}
+
+		reserved, err := c.reserveExport(t.Context(), first)
+		if err != nil || reserved != 8 {
+			t.Fatalf("first export reserved %d bytes: %v", reserved, err)
+		}
+
+		wait, stop := context.WithTimeout(t.Context(), time.Second)
+		defer stop()
+
+		if _, err := c.reserveExport(wait, second); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("second export while first holds quota: %v", err)
+		}
+
+		if got := c.temp.liveBytes(); got != 10 {
+			t.Fatalf("canceled wait changed quota: %d held, want 10", got)
+		}
+
+		c.temp.release(reserved)
+
+		if err := errors.Join(first.cleanup(), second.cleanup()); err != nil {
+			t.Fatal(err)
+		}
+
+		if c.temp.liveFiles() != 0 || c.temp.liveBytes() != 0 {
+			t.Fatal("staging residue after canceled export")
+		}
+	})
 }
 
 func TestStreamBufferSizeFallback(t *testing.T) {
@@ -569,7 +718,7 @@ func TestStreamBufferSizeFallback(t *testing.T) {
 		t.Fatalf("streamBufferSize() = %d, want %d", got, DefaultStreamBufferSize)
 	}
 
-	sf, err := c.stage(context.Background(), strings.NewReader("hand-built"))
+	sf, err := c.stage(context.Background(), strings.NewReader("hand-built"), false)
 	if err != nil {
 		t.Fatalf("stage with zero StreamBufferSize: %v", err)
 	}

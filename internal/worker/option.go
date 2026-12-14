@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/chaunsin/go-libreoffice-convert/transport"
 )
 
 // ReconnectPolicy configures FR-09 reconnection. Defaults come from
@@ -58,6 +60,9 @@ type Config struct {
 	// MaxWorkerLifetime recycles a worker's connection once it reaches this
 	// age; zero disables the lifetime threshold (design.md §19).
 	MaxWorkerLifetime time.Duration
+	// RecycleProcess samples RSS and returns a restart action on a breach.
+	// The action waits for a new process under the pool's lifetime context.
+	RecycleProcess func(context.Context, string) (func(context.Context) error, error)
 }
 
 // Option mutates Config.
@@ -76,6 +81,11 @@ func WithHealthCheck(interval, timeout time.Duration, failures int) Option {
 // WithReconnectPolicy overrides the reconnection policy (A7).
 func WithReconnectPolicy(p ReconnectPolicy) Option {
 	return func(c *Config) { c.ReconnectPolicy = p }
+}
+
+// WithMemoryRecycle delegates an idle worker's RSS handling to its owner.
+func WithMemoryRecycle(recycle func(context.Context, string) (func(context.Context) error, error)) Option {
+	return func(c *Config) { c.RecycleProcess = recycle }
 }
 
 // WithDialTimeout bounds a single dial attempt during (re)connection.
@@ -126,6 +136,22 @@ func ValidateEndpoints(endpoints []string) ([]string, error) {
 		ep = strings.TrimSpace(ep)
 		if ep == "" {
 			return nil, errors.New("pool: endpoint must not be empty")
+		}
+
+		if name, pipe := strings.CutPrefix(ep, "pipe://"); pipe {
+			if !transport.ValidPipeName(name) {
+				return nil, fmt.Errorf("pool: endpoint %q has an invalid pipe name", ep)
+			}
+
+			key := "pipe://" + strings.ToLower(name)
+			if _, dup := seen[key]; dup {
+				return nil, fmt.Errorf("pool: duplicate endpoint %q", ep)
+			}
+
+			seen[key] = struct{}{}
+
+			out = append(out, ep)
+			continue
 		}
 
 		host, port, err := net.SplitHostPort(ep)

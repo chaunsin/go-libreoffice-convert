@@ -4,17 +4,19 @@
 package loconvert
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
@@ -41,6 +43,257 @@ func TestNewRemoteDialFailure(t *testing.T) {
 	if e.Code != ErrUNOConnect {
 		t.Fatalf("New code = %s, want %s", e.Code, ErrUNOConnect)
 	}
+}
+
+func TestIntegrationTextContent(t *testing.T) {
+	endpoint := os.Getenv("LO_TEST_ENDPOINT")
+	if endpoint == "" {
+		t.Skip("set LO_TEST_ENDPOINT to a disposable LibreOffice instance")
+	}
+
+	cfg := Config{Mode: ModeRemote, Remote: RemoteConfig{
+		Endpoints: []Endpoint{{Address: endpoint, Metadata: RuntimeMetadata{BuildID: "tested-build", Platform: "tested-platform"}}},
+		Transport: transport.NewTCP(),
+	}}
+
+	client, err := NewWithContext(t.Context(), WithConfig(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = client.Close() })
+
+	info, err := client.Runtime(t.Context())
+	if err != nil || info.BuildID != "tested-build" || info.Platform != "tested-platform" {
+		t.Fatalf("runtime metadata: %+v, %v", info, err)
+	}
+
+	for _, ext := range []string{"docx", "xlsx", "pptx"} {
+		t.Run(ext, func(t *testing.T) {
+			req := &Request{InputPath: filepath.Join("testdata", "sample."+ext)}
+
+			sections, extractErr := client.ExtractText(t.Context(), req)
+			if extractErr != nil || len(sections) == 0 || strings.TrimSpace(sections[0].Text) == "" {
+				t.Fatalf("text extraction result: %+v, %v", sections, extractErr)
+			}
+
+			req.OutputPath = filepath.Join(t.TempDir(), "preview.pdf")
+
+			res, previewErr := client.Preview(t.Context(), req)
+			if previewErr != nil || !res.OutputValidated {
+				t.Fatalf("preview result: %+v, %v", res, previewErr)
+			}
+		})
+	}
+}
+
+func TestIntegrationPreviewOnePage(t *testing.T) {
+	endpoint := os.Getenv("LO_TEST_ENDPOINT")
+	if endpoint == "" {
+		t.Skip("set LO_TEST_ENDPOINT to a disposable LibreOffice instance")
+	}
+
+	client, err := NewWithContext(t.Context(), WithConfig(Config{Mode: ModeRemote, Remote: RemoteConfig{
+		Endpoints: []Endpoint{{Address: endpoint}}, Transport: transport.NewTCP(),
+	}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = client.Close() })
+
+	page := regexp.MustCompile(`/Type\s*/Page\b`)
+
+	for file, property := range map[string]string{
+		"preview.fods": "SinglePageSheets",
+		"sample.pptx":  "ExportNotesPages",
+	} {
+		t.Run(file, func(t *testing.T) {
+			var pdf bytes.Buffer
+
+			opts := map[string]any{property: true, "PageRange": "1"}
+
+			req := &Request{
+				InputPath: filepath.Join("testdata", file), DestinationWriter: &pdf, OutputFormat: "pdf", FilterData: opts,
+			}
+			if _, err := client.Convert(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+
+			if pages := len(page.FindAll(pdf.Bytes(), -1)); pages != 2 {
+				t.Fatalf("ordinary PDF export has %d pages, want 2", pages)
+			}
+
+			pdf.Reset()
+
+			if _, err := client.Preview(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+
+			if pages := len(page.FindAll(pdf.Bytes(), -1)); pages != 1 {
+				t.Fatalf("preview PDF has %d pages, want 1", pages)
+			}
+
+			if opts[property] != true {
+				t.Fatalf("preview mutated %s in the original request", property)
+			}
+		})
+	}
+}
+
+func TestIntegrationPipe(t *testing.T) {
+	address := os.Getenv("LO_TEST_ENDPOINT")
+	if !strings.HasPrefix(address, "pipe://") {
+		t.Skip("set LO_TEST_ENDPOINT to pipe://NAME for a disposable LibreOffice acceptor")
+	}
+
+	c, err := NewWithContext(t.Context(), WithConfig(Config{Mode: ModeRemote, Remote: RemoteConfig{
+		Endpoints: []Endpoint{{Address: address}},
+	}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = c.Close() })
+
+	res, err := c.Convert(t.Context(), &Request{
+		InputPath: filepath.Join("testdata", "sample.docx"), OutputPath: filepath.Join(t.TempDir(), "pipe.pdf"), OutputFormat: "pdf",
+	})
+	if err != nil || !res.OutputValidated {
+		t.Fatalf("pipe conversion: %+v, %v", res, err)
+	}
+}
+
+func TestIntegrationStandaloneRSS(t *testing.T) {
+	exe := os.Getenv("LO_TEST_SOFFICE")
+	if exe == "" {
+		t.Skip("set LO_TEST_SOFFICE to a LibreOffice executable for Standalone RSS testing")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	c, err := NewWithContext(ctx, WithConfig(Config{
+		Mode:       ModeStandalone,
+		Standalone: StandaloneConfig{Executable: exe, RestartBackoff: 2 * time.Second},
+		Pool:       PoolConfig{MaxMemoryBytes: 1},
+		Health:     HealthConfig{Timeout: 500 * time.Millisecond},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = c.Close() })
+
+	dir := t.TempDir()
+	for _, name := range []string{"before-recycle.pdf", "after-recycle.pdf"} {
+		r, err := c.Convert(ctx, &Request{
+			InputPath:  filepath.Join("testdata", "sample.docx"),
+			OutputPath: filepath.Join(dir, name), OutputFormat: "pdf",
+		})
+		if err != nil || !r.OutputValidated {
+			t.Fatalf("convert across RSS recycle: %+v, %v", r, err)
+		}
+	}
+
+	if c.Metrics().Reconnects == 0 {
+		t.Fatal("expected an RSS-driven worker restart and reconnect")
+	}
+}
+
+func TestIntegrationConcurrentStreamConversion(t *testing.T) {
+	exe := os.Getenv("LO_TEST_SOFFICE")
+	if exe == "" {
+		t.Skip("set LO_TEST_SOFFICE to a LibreOffice executable for Standalone stream testing")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	staging := filepath.Join(t.TempDir(), "staging")
+	if err := os.Mkdir(staging, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := NewWithContext(ctx, WithConfig(Config{
+		Mode:       ModeStandalone,
+		Standalone: StandaloneConfig{Executable: exe, WorkerCount: 2},
+		Stream:     StreamConfig{TempDir: staging},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = c.Close() })
+
+	input, err := os.ReadFile(filepath.Join("testdata", "sample.docx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, direct := range []bool{false, true} {
+		name := "disk"
+		if direct {
+			name = "direct"
+		}
+
+		t.Run(name, func(t *testing.T) {
+			release := make(chan struct{})
+
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+
+			w := &heldOutputWriter{writing: make(chan struct{}), release: release}
+			firstDone := make(chan error, 1)
+
+			go func() {
+				_, err := c.Convert(ctx, &Request{
+					SourceReader: bytes.NewReader(input), DestinationWriter: w, OutputFormat: "pdf", DirectStream: direct,
+				})
+				firstDone <- err
+			}()
+
+			select {
+			case <-w.writing:
+			case err := <-firstDone:
+				t.Fatalf("first conversion returned before writing: %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+
+			var pdf bytes.Buffer
+
+			res, err := c.Convert(ctx, &Request{
+				SourceReader: bytes.NewReader(input), DestinationWriter: &pdf, OutputFormat: "pdf", DirectStream: direct,
+				Timeout: 3 * time.Second,
+			})
+			if err != nil || !res.OutputValidated {
+				t.Fatalf("second conversion while first Writer is blocked: %+v, %v", res, err)
+			}
+
+			unblock()
+
+			if err := <-firstDone; err != nil {
+				t.Fatal(err)
+			}
+
+			if m := c.Metrics(); m.TempFilesLive != 0 || m.TempBytesLive != 0 {
+				t.Fatalf("conversion left staging reservations: %+v", m)
+			}
+		})
+	}
+}
+
+type heldOutputWriter struct {
+	once    sync.Once
+	writing chan struct{}
+	release <-chan struct{}
+}
+
+func (w *heldOutputWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.writing) })
+	<-w.release
+	return len(p), nil
 }
 
 func TestNewInvalidMode(t *testing.T) {
@@ -176,7 +429,7 @@ func TestRefreshCapabilitiesUpdatesVersion(t *testing.T) {
 		t.Fatalf("initial Version = %+v", got)
 	}
 	// The stale snapshot must also reach results before the refresh.
-	if got := c.mapResult(nil, engine.Result{}).LibreOfficeVersion.Major; got != 26 {
+	if got := c.mapResult(nil, &engine.Result{}).LibreOfficeVersion.Major; got != 26 {
 		t.Fatalf("initial result version major = %d, want 26", got)
 	}
 
@@ -189,9 +442,126 @@ func TestRefreshCapabilitiesUpdatesVersion(t *testing.T) {
 		t.Errorf("Version after refresh = %+v, want %+v", got, want)
 	}
 
-	if got := c.mapResult(nil, engine.Result{}).LibreOfficeVersion; got != want {
+	if got := c.mapResult(nil, &engine.Result{}).LibreOfficeVersion; got != want {
 		t.Errorf("result version after refresh = %+v, want %+v", got, want)
 	}
+}
+
+func TestResultReportsLeasedWorkerVersion(t *testing.T) {
+	const (
+		first  = "127.0.0.1:2002"
+		second = "127.0.0.1:2003"
+	)
+
+	caps := map[string]*uno.Capabilities{
+		first:  uno.NewCapabilities(uno.RuntimeInfo{Version: "26.8.3.1"}, nil),
+		second: uno.NewCapabilities(uno.RuntimeInfo{Version: "26.8.3.1", BuildID: "runtime-b"}, nil),
+	}
+
+	eng, err := engine.NewWithContext(t.Context(), engine.WithEndpoints([]string{first, second}),
+		engine.WithPoolDial(func(_ context.Context, endpoint string, _ *slog.Logger) (worker.Session, error) {
+			return &stubSession{caps: caps[endpoint]}, nil
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := &Converter{
+		engine: eng, version: parseVersion("26.8.3.1", "deployment-a"),
+		cfg: Config{Mode: ModeRemote, Remote: RemoteConfig{Endpoints: []Endpoint{
+			{Address: first, Metadata: RuntimeMetadata{BuildID: "deployment-a"}},
+			{Address: second, Metadata: RuntimeMetadata{BuildID: "deployment-b"}},
+		}}},
+	}
+
+	t.Cleanup(func() { _ = c.Close() })
+
+	src := filepath.Join(t.TempDir(), "source.docx")
+	if err := os.WriteFile(src, []byte("mock input"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]VersionInfo{
+		first:  parseVersion("26.8.3.1", "deployment-a"),
+		second: parseVersion("26.8.3.1", "runtime-b"),
+	}
+	for range len(want) {
+		// The stubs stop short of UNO dispatch. A partial result still carries
+		// the identity of the worker the engine leased for the attempt.
+		res, err := c.Convert(t.Context(), &Request{
+			InputPath: src, DestinationWriter: &bytes.Buffer{}, OutputFormat: "pdf",
+		})
+		if err == nil || res == nil {
+			t.Fatalf("expected a partial result from the stub session, got %+v, %v", res, err)
+		}
+
+		v, ok := want[res.WorkerID]
+		if !ok || res.LibreOfficeVersion != v {
+			t.Fatalf("worker %q reported %+v; remaining expected versions: %+v", res.WorkerID, res.LibreOfficeVersion, want)
+		}
+
+		delete(want, res.WorkerID)
+	}
+}
+
+func TestPeriodicCapabilityRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		initial := uno.NewCapabilities(uno.RuntimeInfo{Version: "26.8.3.1"}, nil)
+		next := uno.NewCapabilities(uno.RuntimeInfo{Version: "26.8.4.1"}, nil)
+		session := &stubSession{caps: initial, refreshCaps: next, refreshErr: errors.New("probe unavailable")}
+		logger := slog.New(slog.DiscardHandler)
+		address := "127.0.0.1:2002"
+
+		eng, err := engine.NewWithContext(t.Context(), engine.WithEndpoint(address), engine.WithLogger(logger),
+			engine.WithPoolDial(func(context.Context, string, *slog.Logger) (worker.Session, error) { return session, nil }),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		refreshCtx, cancel := context.WithCancel(t.Context())
+
+		c := &Converter{
+			engine: eng, version: parseVersion("26.8.3.1", ""),
+			cfg: Config{
+				Mode: ModeRemote, logger: logger, CapabilityRefreshInterval: 10 * time.Millisecond,
+				Remote: RemoteConfig{Endpoints: []Endpoint{{Address: address, Metadata: RuntimeMetadata{BuildID: "verified"}}}},
+			},
+			refreshDone: make(chan struct{}), stopRefresh: cancel,
+		}
+		defer func() { _ = c.Close() }()
+
+		go c.refreshCapabilitiesPeriodically(refreshCtx)
+
+		time.Sleep(11 * time.Millisecond)
+		synctest.Wait()
+
+		if c.Version() != parseVersion("26.8.3.1", "") {
+			t.Fatal("failed refresh discarded the known runtime version")
+		}
+
+		session.mu.Lock()
+		session.refreshErr = nil
+		session.mu.Unlock()
+
+		time.Sleep(10 * time.Millisecond)
+		synctest.Wait()
+
+		if c.Version() != parseVersion("26.8.4.1", "verified") {
+			t.Fatalf("periodic refresh and endpoint metadata: %+v", c.Version())
+		}
+
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		select {
+		case <-c.refreshDone:
+		default:
+			t.Fatal("periodic refresh still active after Close")
+		}
+	})
 }
 
 // TestRuntimeMetricsRefresh exercises the FR-14 / AC-030 delegations against
@@ -527,10 +897,6 @@ func TestConvertStreamCancelReleasesPump(t *testing.T) {
 
 		for range out {
 		}
-
-		synctest.Wait()
-
-		assertNoGoroutines(t, "go-libreoffice-convert.(*Converter).ConvertStream.func1")
 	})
 }
 
@@ -603,13 +969,6 @@ func TestConvertIterBreakCancels(t *testing.T) {
 		if seen != 1 {
 			t.Fatalf("consumed %d results, want 1", seen)
 		}
-
-		synctest.Wait()
-
-		assertNoGoroutines(t,
-			"go-libreoffice-convert.(*Converter).ConvertStream.func1",
-			"go-libreoffice-convert.(*Converter).ConvertIter.func1",
-		)
 	})
 }
 
@@ -830,6 +1189,8 @@ func TestInvalidStoreOptionsBypassEngineMetrics(t *testing.T) {
 	}
 }
 
+// TestConvertStreamCancelDrainsUpstream exercises cancellation under output
+// backpressure (FR-19, AC-027). The bubble also checks for leaked goroutines.
 func TestConvertStreamCancelDrainsUpstream(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newFakeEngineConverter(t)
@@ -837,33 +1198,32 @@ func TestConvertStreamCancelDrainsUpstream(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 
-		// Buffer all queued requests so synchronous sends on the test goroutine
-		// cannot deadlock with ConvertStream's merger when the first engine result
-		// blocks on out before invalidCh is drained.
 		in := make(chan *Request, 3)
-		out := c.ConvertStream(ctx, in)
-
-		// Send several valid and invalid requests, then cancel without reading
-		// all results from out to ensure the merger drains engOut and exits.
 		in <- &Request{InputPath: "in.docx", OutputPath: "out1.pdf", OutputFormat: "pdf"}
 
-		in <- &Request{InputPath: "in.docx", OutputPath: "out2.pdf"}
+		in <- &Request{InputPath: "in.docx", OutputPath: "out2.pdf", OutputFormat: "pdf"}
 
-		in <- &Request{InputPath: "in.docx", OutputPath: "out3.pdf", OutputFormat: "pdf"}
+		in <- &Request{InputPath: "in.docx", OutputPath: "out3.pdf"}
 
-		<-out
-		cancel()
-		close(in)
-
-		for range out {
+		out := c.ConvertStream(ctx, in)
+		if _, ok := <-out; !ok {
+			t.Fatal("ConvertStream closed before yielding the first result")
 		}
 
+		// Let the next result block on delivery, then cancel while leaving in
+		// open and out unread. The merger must drain upstream without a reader.
+		synctest.Wait()
+		cancel()
 		synctest.Wait()
 
-		assertNoGoroutines(t,
-			"go-libreoffice-convert.(*Converter).ConvertStream.func1",
-			"go-libreoffice-convert.(*Converter).ConvertStream.func2",
-		)
+		select {
+		case _, ok := <-out:
+			if ok {
+				t.Fatal("ConvertStream still has a result blocked on delivery after cancel")
+			}
+		default:
+			t.Fatal("ConvertStream did not close the result channel after cancel")
+		}
 	})
 }
 
@@ -942,6 +1302,7 @@ type stubSession struct {
 	mu          sync.RWMutex
 	caps        *uno.Capabilities
 	refreshCaps *uno.Capabilities
+	refreshErr  error
 }
 
 func (s *stubSession) Probe(context.Context) error { return nil }
@@ -956,6 +1317,10 @@ func (s *stubSession) Capabilities() *uno.Capabilities {
 func (s *stubSession) RefreshCapabilities(context.Context) (*uno.Capabilities, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.refreshErr != nil {
+		return nil, s.refreshErr
+	}
 
 	if s.refreshCaps != nil {
 		s.caps = s.refreshCaps
@@ -1026,20 +1391,4 @@ func newFakeEngineConverter(t *testing.T) *Converter {
 	t.Cleanup(func() { _ = eng.Close() })
 
 	return &Converter{engine: eng}
-}
-
-// assertNoGoroutines verifies that none of the named functions appears in the
-// goroutine dump.
-func assertNoGoroutines(t *testing.T, names ...string) {
-	t.Helper()
-
-	buf := make([]byte, 1<<20)
-	n := runtime.Stack(buf, true)
-	dump := string(buf[:n])
-
-	for _, name := range names {
-		if strings.Contains(dump, name) {
-			t.Fatalf("goroutines still running after cancel: %v", names)
-		}
-	}
 }

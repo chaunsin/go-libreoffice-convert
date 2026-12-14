@@ -48,7 +48,10 @@ func (r *Runtime) supervise(w *worker) {
 			return
 		}
 
-		if w.restarts >= r.cfg.RestartLimit {
+		recycled := w.recycling
+
+		w.recycling = nil
+		if recycled == nil && w.restarts >= r.cfg.RestartLimit {
 			restarts := w.restarts
 			r.mu.Unlock()
 
@@ -57,47 +60,62 @@ func (r *Runtime) supervise(w *worker) {
 			return
 		}
 
-		w.restarts++
+		if recycled == nil {
+			w.restarts++
+		}
 		r.mu.Unlock()
 
-		if r.cfg.RestartBackoff > 0 {
-			select {
-			case <-time.After(r.cfg.RestartBackoff):
-			case <-r.stopCh:
-				return
-			}
+		err := r.restartWorker(ctx, w)
+		if recycled != nil {
+			recycled <- err
 		}
 
-		restarted, err := startProcess(r.exe, w.port, w.dirs)
 		if err != nil {
-			r.cfg.Logger.ErrorContext(ctx, "standalone: restart failed, worker stays down",
-				"worker", w.id, "endpoint", endpoint(w.port), "error", err)
 			return
 		}
-
-		if err := waitReady(ctx, restarted, w.port, r.cfg.StartupTimeout); err != nil {
-			if stopErr := restarted.stop(r.cfg.ShutdownTimeout); stopErr != nil {
-				r.cfg.Logger.ErrorContext(ctx, "standalone: restarted worker cleanup failed",
-					"worker", w.id, "endpoint", endpoint(w.port), "error", stopErr)
-			}
-
-			r.cfg.Logger.ErrorContext(ctx, "standalone: restarted worker not ready, worker stays down",
-				"worker", w.id, "endpoint", endpoint(w.port), "error", err)
-			return
-		}
-
-		r.mu.Lock()
-		if r.closing {
-			r.mu.Unlock()
-
-			if stopErr := restarted.stop(r.cfg.ShutdownTimeout); stopErr != nil {
-				r.cfg.Logger.ErrorContext(ctx, "standalone: restarted worker cleanup failed",
-					"worker", w.id, "endpoint", endpoint(w.port), "error", stopErr)
-			}
-			return
-		}
-
-		w.proc = restarted
-		r.mu.Unlock()
 	}
+}
+
+// restartWorker publishes only an acceptor that has passed the readiness check.
+func (r *Runtime) restartWorker(ctx context.Context, w *worker) error {
+	if r.cfg.RestartBackoff > 0 {
+		select {
+		case <-time.After(r.cfg.RestartBackoff):
+		case <-r.stopCh:
+			return context.Canceled
+		}
+	}
+
+	restarted, err := startProcess(r.exe, w.port, w.dirs)
+	if err != nil {
+		r.cfg.Logger.ErrorContext(ctx, "standalone: restart failed, worker stays down",
+			"worker", w.id, "endpoint", endpoint(w.port), "error", err)
+		return err
+	}
+
+	if err := waitReady(ctx, restarted, w.port, r.cfg.StartupTimeout); err != nil {
+		if stopErr := restarted.stop(r.cfg.ShutdownTimeout); stopErr != nil {
+			r.cfg.Logger.ErrorContext(ctx, "standalone: restarted worker cleanup failed",
+				"worker", w.id, "endpoint", endpoint(w.port), "error", stopErr)
+		}
+
+		r.cfg.Logger.ErrorContext(ctx, "standalone: restarted worker not ready, worker stays down",
+			"worker", w.id, "endpoint", endpoint(w.port), "error", err)
+		return err
+	}
+
+	r.mu.Lock()
+	if r.closing {
+		r.mu.Unlock()
+
+		if stopErr := restarted.stop(r.cfg.ShutdownTimeout); stopErr != nil {
+			r.cfg.Logger.ErrorContext(ctx, "standalone: restarted worker cleanup failed",
+				"worker", w.id, "endpoint", endpoint(w.port), "error", stopErr)
+		}
+		return context.Canceled
+	}
+
+	w.proc = restarted
+	r.mu.Unlock()
+	return nil
 }

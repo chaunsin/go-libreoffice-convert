@@ -9,9 +9,9 @@ import (
 )
 
 // VersionInfo is the parsed LibreOffice version (docs/design.md §15.1). Raw
-// keeps the original string; BuildID is empty until a stable remote source is
-// confirmed. Capability detection, not the version number, decides whether a
-// feature exists (§15.2).
+// keeps the original string. BuildID comes from the runtime or trusted
+// deployment metadata and is empty when unknown. Capabilities determine
+// feature availability (§15.2).
 type VersionInfo struct {
 	Major   int
 	Minor   int

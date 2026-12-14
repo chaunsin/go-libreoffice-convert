@@ -29,9 +29,9 @@ func TestMetricsTaskOutcome(t *testing.T) {
 	m := metricsCounters{}
 
 	m.taskStart()
-	m.taskDone(Result{})
+	m.taskDone(&Result{})
 	m.taskStart()
-	m.taskDone(Result{Err: ErrIO})
+	m.taskDone(&Result{Err: ErrIO})
 
 	snap := m.snapshot(newTempSpace(t.TempDir(), 1<<20))
 
@@ -49,10 +49,10 @@ func TestMetricsTaskOutcome(t *testing.T) {
 func TestMetricsTasksUnknownSubsetOfFailed(t *testing.T) {
 	m := metricsCounters{}
 
-	m.taskDone(Result{})
-	m.taskDone(Result{Err: ErrIO, Status: StatusFailed})
-	m.taskDone(Result{Err: ErrTimeout, Status: StatusUnknown})
-	m.taskDone(Result{Err: ErrConnection, Status: StatusUnknown})
+	m.taskDone(&Result{})
+	m.taskDone(&Result{Err: ErrIO, Status: StatusFailed})
+	m.taskDone(&Result{Err: ErrTimeout, Status: StatusUnknown})
+	m.taskDone(&Result{Err: ErrConnection, Status: StatusUnknown})
 
 	snap := m.snapshot(newTempSpace(t.TempDir(), 1<<20))
 
@@ -143,7 +143,7 @@ func TestConverterMetricsSnapshot(t *testing.T) {
 	c := &Converter{temp: newTempSpace(t.TempDir(), 1<<20)}
 
 	c.m.taskStart()
-	c.m.taskDone(Result{})
+	c.m.taskDone(&Result{})
 	c.m.staged(64, 32)
 
 	snap := c.Metrics()
@@ -200,8 +200,8 @@ func TestConverterMetricsWorkerDimensions(t *testing.T) {
 		t.Fatalf("admission = (%d, %d), want (1, 2)", m.QueueDepth, m.ActiveTasks)
 	}
 
-	c.m.taskDone(Result{})
-	c.m.taskDone(Result{})
+	c.m.taskDone(&Result{})
+	c.m.taskDone(&Result{})
 
 	if got := c.Metrics().ActiveTasks; got != 0 {
 		t.Fatalf("ActiveTasks = %d after completion, want 0", got)

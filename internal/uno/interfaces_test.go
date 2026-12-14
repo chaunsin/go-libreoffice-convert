@@ -82,6 +82,22 @@ func TestInteractionRequestTypesRegistered(t *testing.T) {
 			t.Errorf("dependency %s not registered: %v", typ.Name, err)
 		}
 	}
+
+	// LO 26.8.3.1 may send a network error after an HTTP authentication abort.
+	base := ClassifiedInteractionRequest
+
+	for _, name := range []string{"com.sun.star.ucb.InteractiveNetworkException", "com.sun.star.ucb.InteractiveNetworkGeneralException"} {
+		typ, err := reg.Lookup(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if typ.Class != unotype.ClassException || typ.Base != base || len(typ.Fields) != 0 {
+			t.Fatalf("%s: want exception inheriting only %s members, got %+v", name, base.Name, typ)
+		}
+
+		base = typ
+	}
 }
 
 func TestInteractionHandlerTypesRegistered(t *testing.T) {

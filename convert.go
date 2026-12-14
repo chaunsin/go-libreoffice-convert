@@ -18,9 +18,11 @@ import (
 	"iter"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 	"github.com/chaunsin/go-libreoffice-convert/internal/runtime"
@@ -36,8 +38,7 @@ type Capabilities = engine.Capabilities
 type FilterView = engine.FilterView
 
 // RuntimeInfo describes the connected LibreOffice runtime (FR-14). BuildID
-// and Platform stay empty until a stable remote source is confirmed (M2):
-// client-local installation facts must not be presented as remote truth.
+// and Platform are populated from known runtime or deployment metadata.
 type RuntimeInfo = engine.RuntimeInfo
 
 // Metrics is the cumulative counter snapshot (AC-030): task counts, staging
@@ -51,10 +52,11 @@ type Converter struct {
 	rt     runtime.Runtime
 	engine *engine.Converter
 
-	// versionMu guards version: RefreshCapabilities replaces the snapshot
-	// while Version and mapResult may read it concurrently.
-	versionMu sync.RWMutex
-	version   VersionInfo
+	// versionMu guards the snapshot returned by Version.
+	versionMu   sync.RWMutex
+	version     VersionInfo
+	stopRefresh context.CancelFunc
+	refreshDone chan struct{}
 
 	closed    atomic.Bool
 	closeOnce sync.Once
@@ -111,12 +113,24 @@ func NewWithContext(ctx context.Context, opts ...Option) (*Converter, error) {
 		return nil, mapConverterError(err, "capabilities", "")
 	}
 
-	return &Converter{
-		cfg:     cfg,
-		rt:      rt,
-		engine:  eng,
-		version: parseVersion(caps.Version, caps.BuildID),
-	}, nil
+	cfg.Remote.Endpoints = slices.Clone(cfg.Remote.Endpoints)
+	client := &Converter{
+		cfg:    cfg,
+		rt:     rt,
+		engine: eng,
+	}
+	client.applyRuntimeMetadata(caps)
+	client.version = parseVersion(caps.Version, caps.BuildID)
+
+	if cfg.CapabilityRefreshInterval > 0 {
+		var refreshCtx context.Context
+
+		refreshCtx, client.stopRefresh = context.WithCancel(context.Background())
+
+		client.refreshDone = make(chan struct{})
+		go client.refreshCapabilitiesPeriodically(refreshCtx)
+	}
+	return client, nil
 }
 
 // Convert runs one conversion. On failure it returns the partial Result and a
@@ -133,7 +147,7 @@ func (c *Converter) Convert(ctx context.Context, req *Request) (*Result, error) 
 
 	cres, cerr := c.engine.Convert(ctx, creq)
 
-	res := c.mapResult(req, cres)
+	res := c.mapResult(req, &cres)
 	if res.Err != nil {
 		return res, res.Err
 	}
@@ -183,8 +197,8 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []*Request) ([]*R
 	}
 
 	cresults, aggErr := c.engine.ConvertBatch(ctx, creqs)
-	for j, cres := range cresults {
-		results[valid[j]] = c.mapResult(requests[valid[j]], cres)
+	for j := range cresults {
+		results[valid[j]] = c.mapResult(requests[valid[j]], &cresults[j])
 	}
 
 	if aggErr != nil {
@@ -301,7 +315,7 @@ func (c *Converter) ConvertStream(ctx context.Context, in <-chan *Request) <-cha
 
 				slot := slots.pop()
 				if !canceled {
-					buf[slot.seq] = c.mapResult(slot.req, cres)
+					buf[slot.seq] = c.mapResult(slot.req, &cres)
 				}
 			}
 
@@ -393,6 +407,8 @@ func (c *Converter) Capabilities(ctx context.Context) (*Capabilities, error) {
 	if err != nil {
 		return nil, mapConverterError(err, "capabilities", "")
 	}
+
+	c.applyRuntimeMetadata(caps)
 	return caps, nil
 }
 
@@ -406,14 +422,21 @@ func (c *Converter) Runtime(ctx context.Context) (*RuntimeInfo, error) {
 	if err != nil {
 		return nil, mapConverterError(err, "runtime", "")
 	}
+
+	metadata := c.runtimeMetadata(info.Endpoint)
+	if info.BuildID == "" {
+		info.BuildID = metadata.BuildID
+	}
+
+	if info.Platform == "" {
+		info.Platform = metadata.Platform
+	}
 	return info, nil
 }
 
 // RefreshCapabilities rebuilds every non-removed Worker's capability snapshot
 // from the live runtime (FR-04 explicit trigger; reconnection also refreshes).
-// It also refreshes the version snapshot returned by Version and carried in
-// Result.LibreOfficeVersion, so reconnecting to a different LO build does not
-// leave a stale version behind (A7).
+// It also refreshes the converter-wide snapshot returned by Version.
 func (c *Converter) RefreshCapabilities(ctx context.Context) error {
 	if c.closed.Load() {
 		return newError(ErrClosed, "capabilities", "", engine.ErrClosed)
@@ -423,9 +446,9 @@ func (c *Converter) RefreshCapabilities(ctx context.Context) error {
 		return mapConverterError(err, "capabilities", "")
 	}
 
-	caps, err := c.engine.Capabilities(ctx)
+	caps, err := c.Capabilities(ctx)
 	if err != nil {
-		return mapConverterError(err, "capabilities", "")
+		return err
 	}
 
 	c.versionMu.Lock()
@@ -454,9 +477,17 @@ func (c *Converter) Close() error {
 	c.closeOnce.Do(func() {
 		c.closed.Store(true)
 
+		if c.stopRefresh != nil {
+			c.stopRefresh()
+		}
+
 		var engErr, rtErr error
 		if c.engine != nil {
 			engErr = c.engine.Close()
+		}
+
+		if c.refreshDone != nil {
+			<-c.refreshDone
 		}
 
 		if c.rt != nil {
@@ -466,6 +497,58 @@ func (c *Converter) Close() error {
 		c.closeErr = errors.Join(engErr, rtErr)
 	})
 	return c.closeErr
+}
+
+func (c *Converter) refreshCapabilitiesPeriodically(ctx context.Context) {
+	defer close(c.refreshDone)
+
+	ticker := time.NewTicker(c.cfg.CapabilityRefreshInterval)
+	defer ticker.Stop()
+
+	timeout := c.cfg.Health.Timeout
+	if timeout == 0 {
+		timeout = engine.DefaultHealthTimeout
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			refreshCtx, cancel := context.WithTimeout(ctx, timeout)
+			err := c.RefreshCapabilities(refreshCtx)
+
+			cancel()
+
+			if err != nil && ctx.Err() == nil {
+				c.cfg.logger.WarnContext(ctx, "periodic capability refresh failed", "error", err)
+			}
+		}
+	}
+}
+
+func (c *Converter) applyRuntimeMetadata(caps *Capabilities) {
+	metadata := c.runtimeMetadata(caps.Endpoint)
+	if caps.BuildID == "" {
+		caps.BuildID = metadata.BuildID
+	}
+
+	if caps.Platform == "" {
+		caps.Platform = metadata.Platform
+	}
+}
+
+func (c *Converter) runtimeMetadata(endpoint string) RuntimeMetadata {
+	if c.cfg.Mode == ModeStandalone {
+		return c.cfg.Standalone.Metadata
+	}
+
+	for _, configured := range c.cfg.Remote.Endpoints {
+		if strings.TrimSpace(configured.Address) == endpoint {
+			return configured.Metadata
+		}
+	}
+	return RuntimeMetadata{}
 }
 
 // invalidResult builds a failed Result for a request rejected by root-level
@@ -491,10 +574,18 @@ func (c *Converter) invalidResult(req *Request, err error) *Result {
 // ConvertStream/Iter. req may be nil for stream/iter, where the engine result
 // already carries the source and destination paths; when present it supplies
 // the authoritative input paths and InputFormat.
-func (c *Converter) mapResult(req *Request, cres engine.Result) *Result {
-	c.versionMu.RLock()
-	version := c.version
-	c.versionMu.RUnlock()
+func (c *Converter) mapResult(req *Request, cres *engine.Result) *Result {
+	var version VersionInfo
+	if cres.Worker == "" {
+		version = c.Version()
+	} else {
+		buildID := cres.BuildID
+		if buildID == "" {
+			buildID = c.runtimeMetadata(cres.Worker).BuildID
+		}
+
+		version = parseVersion(cres.Version, buildID)
+	}
 
 	res := &Result{
 		InputPath:          cres.Source,
@@ -546,7 +637,7 @@ func buildRuntime(cfg *Config) (runtime.Runtime, error) {
 
 		endpoints := make([]remote.Endpoint, 0, len(r.Endpoints))
 		for _, ep := range r.Endpoints {
-			endpoints = append(endpoints, remote.Endpoint{ID: ep.ID, Address: ep.Address})
+			endpoints = append(endpoints, remote.Endpoint{ID: ep.ID, Address: ep.Address, Transport: ep.Transport})
 		}
 		return remote.New(remote.Config{
 			Endpoints: endpoints,
@@ -567,14 +658,27 @@ func buildEngine(ctx context.Context, cfg *Config, rt runtime.Runtime) (*engine.
 		engine.WithLogger(cfg.logger),
 		engine.WithTransportDial(rt.Transport()),
 		engine.WithRecycling(cfg.Pool.MaxTasksPerWorker, cfg.Pool.MaxWorkerLifetime),
+		engine.WithRetryPolicy(cfg.Retry),
 		engine.WithInteractionHandler(toInternalPolicy(cfg.interactionHandler)),
 	}
 	if cfg.Pool.MaxWorkers > 0 {
 		opts = append(opts, engine.WithMaxWorkers(cfg.Pool.MaxWorkers))
 	}
 
+	if standaloneRuntime, ok := rt.(*standalone.Runtime); ok && cfg.Pool.MaxMemoryBytes > 0 {
+		limit := cfg.Pool.MaxMemoryBytes
+
+		opts = append(opts, engine.WithMemoryRecycle(func(ctx context.Context, endpoint string) (func(context.Context) error, error) {
+			return standaloneRuntime.RecycleAboveRSS(ctx, endpoint, limit)
+		}))
+	}
+
 	if cfg.Pool.QueueSize > 0 {
 		opts = append(opts, engine.WithQueueSize(cfg.Pool.QueueSize))
+	}
+
+	if cfg.Mode == ModeRemote {
+		opts = append(opts, engine.WithRemoteFiles(cfg.Remote.TransferFiles, cfg.Remote.SharedPaths))
 	}
 
 	if cfg.Timeout.TaskTimeout > 0 {

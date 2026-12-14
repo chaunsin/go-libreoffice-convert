@@ -469,7 +469,7 @@ func TestMapResultStatus(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res := c.mapResult(nil, tc.cres)
+			res := c.mapResult(nil, &tc.cres)
 
 			if res.Status != tc.wantStatus {
 				t.Errorf("Status = %s, want %s", res.Status, tc.wantStatus)
@@ -492,7 +492,7 @@ func TestMapResultStatus(t *testing.T) {
 func TestMapResultClassifiesErr(t *testing.T) {
 	c := &Converter{}
 
-	res := c.mapResult(nil, engine.Result{
+	res := c.mapResult(nil, &engine.Result{
 		Source: "in",
 		Err:    &engine.Error{Op: "convert", Code: engine.CodeClosed, Err: engine.ErrClosed},
 	})
@@ -511,7 +511,7 @@ func TestMapResultClassifiesErr(t *testing.T) {
 func TestMapResultProjection(t *testing.T) {
 	c := &Converter{version: VersionInfo{Major: 26, Minor: 2, Patch: 1}}
 
-	res := c.mapResult(&Request{InputFormat: "docx"}, engine.Result{
+	res := c.mapResult(&Request{InputFormat: "docx"}, &engine.Result{
 		Source:          "in.docx",
 		Destination:     "out.pdf",
 		Format:          "pdf",
@@ -523,6 +523,7 @@ func TestMapResultProjection(t *testing.T) {
 		ExportDuration:  2 * time.Second,
 		OutputValidated: true,
 		Worker:          "127.0.0.1:2002",
+		Version:         "26.2.1",
 	})
 
 	if res.FilterName != "writer_pdf_Export" || !res.OutputValidated {

@@ -35,6 +35,7 @@ type scriptedTransport struct {
 
 	loadErr     error
 	storeErr    error
+	closeOnly   bool
 	closeVetoes int
 	closeCalls  int
 	services    any
@@ -61,6 +62,10 @@ func (s *scriptedTransport) Call(_ context.Context, oid string, _ *unotype.Type,
 
 		if oid == "ctx-1" && want == uno.XComponentContext {
 			return anyOf(uno.XComponentContext, "ctx-1"), nil, nil
+		}
+
+		if oid == "doc-1" && s.closeOnly && want != uno.XCloseable {
+			return unotype.Any{Type: unotype.TypeVoid}, nil, nil
 		}
 
 		return anyOf(want, oid), nil, nil
@@ -290,6 +295,50 @@ func TestConvertPipelineLoadFailure(t *testing.T) {
 	}
 }
 
+func TestConvertPipelineStagingQuota(t *testing.T) {
+	storeErr := errors.New("store failed")
+	for _, tc := range []struct {
+		name              string
+		quota, outputCap  int64
+		pdf               string
+		storeErr, wantErr error
+	}{
+		{"exact fit", 16, 8, "%PDF-1.7", nil, nil},
+		{"no output cap", 16, 0, "%PDF-1.7", nil, nil},
+		{"no space left", 8, 8, "%PDF-1.7", nil, ErrIO},
+		{"over quota", 15, 0, "%PDF-1.7", nil, ErrIO},
+		{"over output limit", 17, 8, "%PDF-1.7\n", nil, ErrOutputInvalid},
+		{"store failed", 17, 8, "", storeErr, storeErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := newScriptedTransport()
+			tr.output, tr.storeErr = []byte(tc.pdf), tc.storeErr
+			c := newScriptedConverter(t, tr, scriptedCapabilities())
+			c.temp.quota = tc.quota
+			c.opts.MaxTempFileSize = 8
+			c.opts.Limits.MaxOutputSize = tc.outputCap
+
+			var output bytes.Buffer
+
+			_, err := c.Convert(t.Context(), Request{
+				SourceReader: strings.NewReader("12345678"), DestinationWriter: &output, Format: "pdf", AutoDetectFilter: true,
+			})
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Convert error = %v, want %v", err, tc.wantErr)
+			}
+
+			if err == nil && output.String() != tc.pdf || err != nil && output.Len() != 0 {
+				t.Fatalf("unexpected published output %q", output.String())
+			}
+
+			entries, err := os.ReadDir(c.temp.dir)
+			if err != nil || len(entries) != 0 || c.temp.liveBytes() != 0 || c.temp.liveFiles() != 0 || tr.closeCount() != 1 {
+				t.Fatalf("cleanup: entries=%v err=%v held=%d files=%d closes=%d", entries, err, c.temp.liveBytes(), c.temp.liveFiles(), tr.closeCount())
+			}
+		})
+	}
+}
+
 func TestConvertPipelineFilterFailure(t *testing.T) {
 	var (
 		tr  = newScriptedTransport()
@@ -306,6 +355,31 @@ func TestConvertPipelineFilterFailure(t *testing.T) {
 
 	if !errors.Is(err, ErrUnsupportedFormat) {
 		t.Fatalf("err = %v, want ErrUnsupportedFormat", err)
+	}
+}
+
+// FR-07/08: an unsupported document can still be closed and its worker reused.
+func TestExtractUnsupportedDocumentReleasesWorker(t *testing.T) {
+	tr := newScriptedTransport()
+	tr.closeOnly = true
+	c := newScriptedConverter(t, tr, scriptedCapabilities())
+
+	res, err := c.Convert(t.Context(), Request{Source: scriptedRequest(t).Source, ExtractText: true})
+	if res.Status != StatusFailed || !errors.Is(err, ErrUnsupportedFormat) || !errors.Is(err, uno.ErrUnsupportedInterface) {
+		t.Fatalf("unexpected extraction result: %+v, %v", res, err)
+	}
+
+	if strings.Count(err.Error(), ErrUnsupportedFormat.Error()) != 1 {
+		t.Errorf("expected one unsupported format message, got %v", err)
+	}
+
+	classified, ok := errors.AsType[*Error](err)
+	if !ok || classified.Code != CodeUnsupportedFormat || !classified.IsReusable() {
+		t.Errorf("extraction error = %v, want reusable UNSUPPORTED_FORMAT", err)
+	}
+
+	if stats := c.p.WorkerStats(); tr.closeCount() != 1 || len(stats) != 1 || stats[0].Tasks != 1 {
+		t.Fatalf("close calls = %d, worker stats = %+v, want one close and one release", tr.closeCount(), stats)
 	}
 }
 
@@ -366,6 +440,30 @@ func TestConvertPipelineCloseVetoExhausted(t *testing.T) {
 
 	if res.Status != StatusUnknown || !errors.Is(err, ErrCleanupFailed) {
 		t.Fatalf("result = %+v err=%v", res, err)
+	}
+
+	if got := tr.closeCount(); got != closeRetryAttempts {
+		t.Fatalf("close called %d times, want %d", got, closeRetryAttempts)
+	}
+}
+
+// FR-05/08: a secondary close failure makes the worker unsafe even when
+// the filter error presented to the caller is normally reusable.
+func TestConvertPipelineFilterFailureAndCloseVeto(t *testing.T) {
+	tr := newScriptedTransport()
+	tr.closeVetoes = closeRetryAttempts
+	c := newScriptedConverter(t, tr, scriptedCapabilities())
+	req := scriptedRequest(t)
+	req.Format = "docx"
+
+	res, err := c.Convert(t.Context(), req)
+	if !errors.Is(err, ErrUnsupportedFormat) || res.Status != StatusFailed || tr.closeCount() != closeRetryAttempts {
+		t.Fatalf("result = %+v err=%v close calls=%d", res, err, tr.closeCount())
+	}
+	// Only Release increments the recycling counter. Drain may already
+	// have finished its health probe by the time Convert returns.
+	if stats := c.p.WorkerStats(); len(stats) != 1 || stats[0].Tasks != 0 {
+		t.Fatalf("worker released without a health check after veto: %+v", stats)
 	}
 }
 

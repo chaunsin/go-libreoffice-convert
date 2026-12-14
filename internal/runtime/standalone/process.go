@@ -11,7 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/platform"
@@ -23,8 +26,14 @@ import (
 var ErrProcessExited = errors.New("standalone: process exited")
 
 type process struct {
-	cmd  *exec.Cmd
-	done chan struct{}
+	cmd      *exec.Cmd
+	done     chan struct{}
+	tree     *platform.ProcessTree
+	port     int
+	ready    atomic.Bool
+	stopOnce sync.Once
+	stopErr  error
+	treeErr  error
 }
 
 // startProcess launches one headless LibreOffice worker bound to a loopback
@@ -52,18 +61,18 @@ func startProcess(exe string, port int, dirs workerDirs) (*process, error) {
 	cmd.Env = withTempEnv(os.Environ(), dirs.tmp)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
-	// Own process group so stop can reap the soffice→oosplash→soffice.bin chain.
-	platform.SetProcessGroup(cmd)
 
-	if err := cmd.Start(); err != nil {
+	tree, err := platform.StartProcessTree(cmd)
+	if err != nil {
 		_ = logFile.Close()
 		return nil, fmt.Errorf("standalone: start soffice: %w", err)
 	}
 
-	p := &process{cmd: cmd, done: make(chan struct{})}
+	p := &process{cmd: cmd, tree: tree, port: port, done: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait()
 		_ = logFile.Close()
+		p.treeErr = tree.Close()
 
 		close(p.done)
 	}()
@@ -92,10 +101,18 @@ func waitReady(parent context.Context, p *process, port int, timeout time.Durati
 		default:
 		}
 
-		conn, err := dialer.DialContext(ctx, "tcp", addr)
+		conn, err := dialer.DialContext(ctx, "tcp4", addr)
 		if err == nil {
+			if runtime.GOOS == "windows" && p.tree != nil {
+				err = p.tree.VerifyTCPPeer(conn)
+			}
+
 			_ = conn.Close()
-			return nil
+
+			if err == nil {
+				p.ready.Store(true)
+				return nil
+			}
 		}
 
 		select {
@@ -118,11 +135,16 @@ func waitReady(parent context.Context, p *process, port int, timeout time.Durati
 // (EPERM/already reaped) or the process is uninterruptible, cmd.Wait may never
 // return, so an unbounded receive here would hang the caller forever.
 func (p *process) stop(timeout time.Duration) error {
+	p.stopOnce.Do(func() { p.stopErr = p.stopTree(timeout) })
+	return p.stopErr
+}
+
+func (p *process) stopTree(timeout time.Duration) error {
 	// Skip signaling when the process has already exited and been reaped,
 	// preventing signals from hitting a reused PID.
 	select {
 	case <-p.done:
-		return nil
+		return p.treeErr
 	default:
 	}
 
@@ -132,24 +154,47 @@ func (p *process) stop(timeout time.Duration) error {
 
 	// A process that already exited cannot be signaled; p.done below is the
 	// authoritative outcome, so the graceful-signal error is benign.
-	_ = platform.GracefulSignal(p.cmd.Process)
+	windowsJob := runtime.GOOS == "windows" && p.tree != nil
 
-	select {
-	case <-p.done:
-		return nil
-	case <-time.After(timeout):
+	var gracefulErr error
+
+	if windowsJob {
+		if p.ready.Load() {
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			gracefulErr = p.requestExit(ctx)
+
+			cancel()
+		} else {
+			gracefulErr = ErrProcessExited
+		}
+	} else {
+		_ = platform.GracefulSignal(p.cmd.Process)
+	}
+
+	if gracefulErr == nil {
+		select {
+		case <-p.done:
+			return p.treeErr
+		case <-time.After(timeout):
+		}
 	}
 
 	select {
 	case <-p.done:
-		return nil
+		return p.treeErr
 	default:
 	}
 
-	killErr := platform.KillGroup(p.cmd.Process)
+	var killErr error
+	if windowsJob {
+		killErr = p.tree.Close()
+	} else {
+		killErr = platform.KillGroup(p.cmd.Process)
+	}
+
 	select {
 	case <-p.done:
-		return nil
+		return p.treeErr
 	case <-time.After(timeout):
 	}
 
@@ -157,6 +202,43 @@ func (p *process) stop(timeout time.Duration) error {
 		return fmt.Errorf("standalone: kill process %d: %w; process did not exit within %s", p.cmd.Process.Pid, killErr, timeout)
 	}
 	return fmt.Errorf("standalone: timeout waiting for process %d to exit within %s after kill", p.cmd.Process.Pid, timeout)
+}
+
+func (p *process) requestExit(ctx context.Context) error {
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp4", endpoint(p.port))
+	if err != nil {
+		return err
+	}
+
+	if verifyErr := p.tree.VerifyTCPPeer(conn); verifyErr != nil {
+		_ = conn.Close()
+		return fmt.Errorf("standalone: verify graceful shutdown peer: %w", verifyErr)
+	}
+
+	// Verify the same connection that carries Terminate. A second dial
+	// could reach a replacement listener after the original peer exits.
+	session, err := uno.DialConn(ctx, conn, uno.ComponentContextName, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = session.Close() }()
+
+	desktop, err := session.DesktopAccess(ctx)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = desktop.Release() }()
+
+	result, _, err := desktop.Call(ctx, uno.Terminate)
+	if err != nil {
+		return err
+	}
+
+	if result != true {
+		return errors.New("standalone: LibreOffice declined graceful shutdown")
+	}
+	return nil
 }
 
 func withTempEnv(base []string, tmpDir string) []string {

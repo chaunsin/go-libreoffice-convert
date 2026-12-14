@@ -99,12 +99,15 @@ func TestEvidenceTracker(t *testing.T) {
 // --- Event translation tests ---
 
 func TestApplyRequestAny(t *testing.T) {
+	h := NewInteraction(t.Context(), &scriptedCaller{}, nil, nil)
+	defer h.Close()
+
 	st := &unotype.Struct{
 		Type:   uno.DocumentPasswordRequest2,
 		Values: []any{"msg", unotype.Interface{}, int32(3), int32(1), "file:///doc.odt", false},
 	}
 
-	got := applyRequestAny(Event{}, unotype.Any{Type: uno.DocumentPasswordRequest2, Value: st})
+	got := h.applyRequestAny(Event{}, unotype.Any{Type: uno.DocumentPasswordRequest2, Value: st})
 	if got.Type != "com.sun.star.task.DocumentPasswordRequest2" {
 		t.Fatalf("type = %q", got.Type)
 	}
@@ -115,6 +118,58 @@ func TestApplyRequestAny(t *testing.T) {
 
 	if got.Document != "file:///doc.odt" {
 		t.Fatalf("document = %q", got.Document)
+	}
+}
+
+func TestInteractionReleasesRequestInterfaces(t *testing.T) {
+	contextRef := unotype.Interface{OID: "source", Type: uno.XInterface}
+	certificate := unotype.Interface{OID: "cert", Type: uno.XCertificate}
+	storage := unotype.Interface{OID: "storage", Type: uno.XStorage}
+	image := unotype.Interface{OID: "image", Type: uno.XGraphic}
+	abort := unotype.Interface{OID: "c1", Type: uno.XInteractionAbort}
+	base := unotype.Interface{OID: "c1", Type: uno.XInteractionContinuation}
+	request := unotype.Interface{OID: "req1", Type: uno.XInteractionRequest}
+
+	signature := &unotype.Struct{
+		Type:   uno.DocumentSignatureInformation,
+		Values: []any{certificate, int32(0), int32(0), true, int32(0), false, "", image, image},
+	}
+
+	for _, test := range []struct {
+		request *unotype.Type
+		values  []any
+		want    []unotype.Interface
+	}{
+		{
+			request: uno.CertificateValidationRequest,
+			values:  []any{"", contextRef, int32(3), int32(0), certificate, "documents.example"},
+			want:    []unotype.Interface{contextRef, certificate, abort, base, request},
+		},
+		{
+			request: uno.DocumentMacroConfirmationRequest,
+			values:  []any{"", unotype.Interface{}, int32(3), "", storage, "", []any{signature}},
+			want:    []unotype.Interface{storage, certificate, image, image, base, request},
+		},
+	} {
+		t.Run(test.request.Name, func(t *testing.T) {
+			caller := &scriptedCaller{
+				replies: make(chan replyCall, 1),
+				request: &unotype.Struct{Type: test.request, Values: test.values},
+			}
+
+			h := NewInteraction(t.Context(), caller, nil, nil)
+			defer h.Close()
+
+			if _, err := h.Handle(testHandleCall("request")); err != nil {
+				t.Fatal(err)
+			}
+
+			<-caller.replies
+
+			if !slices.Equal(caller.released, test.want) {
+				t.Fatalf("released = %v, want %v", caller.released, test.want)
+			}
+		})
 	}
 }
 
@@ -134,10 +189,13 @@ func TestContinuationNames(t *testing.T) {
 
 type scriptedCaller struct {
 	replies     chan replyCall
+	request     *unotype.Struct
 	queryResult any // nil means "supported" for backwards-compatible scripts
 	mu          sync.Mutex
 	calls       []*unotype.Method
 	queryArgs   [][]any
+	selected    unotype.Interface
+	released    []unotype.Interface
 }
 
 type replyCall struct {
@@ -145,31 +203,215 @@ type replyCall struct {
 	method *unotype.Method
 }
 
-func (c *scriptedCaller) Call(_ context.Context, _ string, iface *unotype.Type, m *unotype.Method, args []any) (any, []any, error) {
+func TestExplicitInteractionContinuations(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		event    Event
+		response Response
+		selected *unotype.Type
+	}{
+		{
+			"credentials",
+			Event{Type: uno.AuthenticationRequest.Name, Host: "documents.example"},
+			Response{Choice: ChoiceAuthenticate, Username: "account", Password: "fixture"},
+			uno.SupplyAuthentication,
+		},
+		{
+			"missing host",
+			Event{Type: uno.URLAuthenticationRequest.Name},
+			Response{Choice: ChoiceAuthenticate, Password: "fixture"},
+			uno.XInteractionAbort,
+		},
+		{
+			"authentication retry",
+			Event{Type: uno.AuthenticationRequest.Name, Host: "documents.example"},
+			Response{Choice: ChoiceRetry},
+			uno.XInteractionRetry,
+		},
+		{
+			"URL authentication retry ignores credentials",
+			Event{Type: uno.URLAuthenticationRequest.Name},
+			Response{Choice: ChoiceRetry, Username: "account", Password: "fixture"},
+			uno.XInteractionRetry,
+		},
+		{
+			"certificate approved",
+			Event{Type: uno.CertificateValidationRequest.Name, Host: "documents.example"},
+			Response{Choice: ChoiceApprove},
+			uno.XInteractionApprove,
+		},
+		{
+			"certificate default",
+			Event{Type: uno.CertificateValidationRequest.Name, Host: "documents.example"},
+			Response{},
+			uno.XInteractionAbort,
+		},
+		{"replace", Event{Type: uno.NameClashResolveRequest.Name}, Response{Choice: ChoiceApprove}, uno.ReplaceExisting},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			caller := &explicitCaller{offered: map[string]*unotype.Type{
+				"abort":   uno.XInteractionAbort,
+				"retry":   uno.XInteractionRetry,
+				"supply":  uno.SupplyAuthentication,
+				"approve": uno.XInteractionApprove,
+				"replace": uno.ReplaceExisting,
+			}}
+
+			h := NewInteraction(t.Context(), caller, nil, nil)
+			defer h.Close()
+
+			refs := make([]any, 0, len(caller.offered))
+			for _, oid := range []string{"abort", "retry", "supply", "approve", "replace"} {
+				refs = append(refs, unotype.Interface{OID: oid, Type: uno.XInteractionContinuation})
+			}
+
+			if !h.selectExplicitContinuation(t.Context(), test.event, refs, test.response) || caller.selected.Type != test.selected {
+				t.Fatalf("selected %v, want %v", caller.selected, test.selected)
+			}
+
+			if !slices.Equal(caller.released, []unotype.Interface{caller.selected}) || caller.offered[caller.selected.OID] != test.selected {
+				t.Fatalf("released = %v, want only the selected query result", caller.released)
+			}
+
+			if test.selected == uno.SupplyAuthentication && (!caller.userSet || !caller.passwordSet) {
+				t.Fatal("authentication continuation was selected without credentials")
+			}
+
+			if test.selected != uno.SupplyAuthentication && (caller.userSet || caller.passwordSet) {
+				t.Fatal("credentials supplied outside an explicit authentication answer")
+			}
+		})
+	}
+}
+
+func TestAuthenticationRetryUnavailable(t *testing.T) {
+	caller := &explicitCaller{offered: map[string]*unotype.Type{"supply": uno.SupplyAuthentication, "abort": uno.XInteractionAbort}}
+
+	h := NewInteraction(t.Context(), caller, nil, nil)
+	defer h.Close()
+
+	refs := []any{
+		unotype.Interface{OID: "supply", Type: uno.XInteractionContinuation},
+		unotype.Interface{OID: "abort", Type: uno.XInteractionContinuation},
+	}
+	event := Event{Type: uno.URLAuthenticationRequest.Name, Host: "documents.example"}
+	h.selectExplicitContinuation(t.Context(), event, refs, Response{Choice: ChoiceRetry})
+
+	want := unotype.Interface{OID: "abort", Type: uno.XInteractionAbort}
+	if caller.selected != want || !slices.Equal(caller.released, []unotype.Interface{want}) {
+		t.Fatalf("selected = %v, released = %v, want only Abort", caller.selected, caller.released)
+	}
+}
+
+func TestInteractionReleasesFailedContinuationBeforeTryingNext(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		want   *unotype.Type
+		choice Choice
+		fail   *unotype.Method
+	}{
+		{"credentials", uno.SupplyAuthentication, ChoiceAuthenticate, uno.SetAuthPassword},
+		{"password", uno.XInteractionPassword, ChoicePassword, uno.SetPassword},
+		{"select", uno.XInteractionRetry, ChoiceRetry, uno.Select},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			caller := &explicitCaller{offered: map[string]*unotype.Type{"first": test.want, "second": test.want}, fail: test.fail}
+
+			h := NewInteraction(t.Context(), caller, nil, nil)
+			defer h.Close()
+
+			refs := []any{
+				unotype.Interface{OID: "first", Type: uno.XInteractionContinuation},
+				unotype.Interface{OID: "second", Type: uno.XInteractionContinuation},
+			}
+
+			response := Response{Choice: test.choice, Password: "fixture"}
+			if test.choice == ChoiceAuthenticate {
+				event := Event{Type: uno.AuthenticationRequest.Name, Host: "documents.example"}
+				h.selectExplicitContinuation(t.Context(), event, refs, response)
+			} else {
+				h.selectContinuation(t.Context(), refs, response)
+			}
+
+			want := []unotype.Interface{{OID: "first", Type: test.want}, {OID: "second", Type: test.want}}
+			if !slices.Equal(caller.released, want) || caller.selected != want[1] {
+				t.Fatalf("released = %v, selected = %v, want %v and selection of second", caller.released, caller.selected, want)
+			}
+		})
+	}
+}
+
+type explicitCaller struct {
+	offered              map[string]*unotype.Type
+	fail                 *unotype.Method
+	released             []unotype.Interface
+	selected             unotype.Interface
+	userSet, passwordSet bool
+}
+
+func (c *explicitCaller) Call(_ context.Context, oid string, iface *unotype.Type, method *unotype.Method, args []any) (any, []any, error) {
+	if oid == "first" && method == c.fail {
+		return nil, nil, errors.New("continuation failed")
+	}
+
+	switch method {
+	case unotype.MethodQueryInterface:
+		want := c.offered[oid]
+		if args[0] != want {
+			return unotype.Any{Type: unotype.TypeVoid}, nil, nil
+		}
+		return unotype.Any{Type: want, Value: unotype.Interface{OID: oid, Type: want}}, nil, nil
+	case uno.CanSetUser, uno.CanSetAuthPassword:
+		return true, nil, nil
+	case uno.SetAuthUser:
+		c.userSet = args[0] == "account"
+	case uno.SetAuthPassword:
+		c.passwordSet = args[0] == "fixture"
+	case uno.Select:
+		c.selected = unotype.Interface{OID: oid, Type: iface}
+	}
+	return nil, nil, nil
+}
+
+func (c *explicitCaller) Release(oid string, iface *unotype.Type) error {
+	c.released = append(c.released, unotype.Interface{OID: oid, Type: iface})
+	return nil
+}
+
+func (*explicitCaller) SendReplyAsync(string, *unotype.Method, any, bool) error { return nil }
+
+func (c *scriptedCaller) Call(_ context.Context, oid string, iface *unotype.Type, m *unotype.Method, args []any) (any, []any, error) {
 	c.mu.Lock()
 
 	c.calls = append(c.calls, m)
-	if m == unotype.MethodQueryInterface {
+	switch m {
+	case unotype.MethodQueryInterface:
 		c.queryArgs = append(c.queryArgs, args)
+	case uno.Select:
+		c.selected = unotype.Interface{OID: oid, Type: iface}
 	}
 	c.mu.Unlock()
 
 	switch m {
 	case uno.GetRequest:
+		if c.request != nil {
+			return unotype.Any{Type: c.request.Type, Value: c.request}, nil, nil
+		}
+
 		st := &unotype.Struct{
 			Type:   uno.DocumentPasswordRequest2,
 			Values: []any{"msg", unotype.Interface{}, int32(3), int32(1), "file:///x", false},
 		}
 		return unotype.Any{Type: uno.DocumentPasswordRequest2, Value: st}, nil, nil
 	case uno.GetContinuations:
-		return []any{unotype.Interface{OID: "c1", Type: uno.XInteractionAbort}}, nil, nil
-	case uno.Select:
-		return nil, nil, nil
+		return []any{unotype.Interface{OID: "c1", Type: uno.XInteractionContinuation}}, nil, nil
 	case unotype.MethodQueryInterface:
 		if c.queryResult != nil {
 			return c.queryResult, nil, nil
 		}
-		return unotype.Any{Type: uno.XInteractionPassword, Value: unotype.Interface{OID: "c1"}}, nil, nil
+
+		want, _ := args[0].(*unotype.Type)
+		return unotype.Any{Type: want, Value: unotype.Interface{OID: "c1", Type: want}}, nil, nil
 	default:
 		return nil, nil, nil
 	}
@@ -177,6 +419,14 @@ func (c *scriptedCaller) Call(_ context.Context, _ string, iface *unotype.Type, 
 
 func (c *scriptedCaller) SendReplyAsync(tid string, m *unotype.Method, _ any, _ bool) error {
 	c.replies <- replyCall{tid: tid, method: m}
+	return nil
+}
+
+func (c *scriptedCaller) Release(oid string, iface *unotype.Type) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.released = append(c.released, unotype.Interface{OID: oid, Type: iface})
 	return nil
 }
 
@@ -202,11 +452,13 @@ func (c *scriptedCaller) queried(iface *unotype.Type) bool {
 var errDeferredReply = errors.New("deferred reply write failed")
 
 // failingReplyCaller records every deferred reply attempt but always fails it,
-// exercising the logWarn branch in replyVoid with a sentinel error.
+// exercising the warning in reply with a sentinel error.
 type failingReplyCaller struct {
 	mu       sync.Mutex
 	attempts []replyCall
 }
+
+func (*failingReplyCaller) Release(string, *unotype.Type) error { return nil }
 
 func (*failingReplyCaller) Call(context.Context, string, *unotype.Type, *unotype.Method, []any) (any, []any, error) {
 	return nil, nil, nil
@@ -323,6 +575,15 @@ func TestInteractionDeferredReplyAndEvidence(t *testing.T) {
 		if e, _ := h.Evidence(); e != EvidenceEncrypted {
 			t.Fatalf("evidence = %v, want encrypted", e)
 		}
+
+		want := []unotype.Interface{
+			{OID: "c1", Type: uno.XInteractionPassword},
+			{OID: "c1", Type: uno.XInteractionContinuation},
+			{OID: "req1", Type: uno.XInteractionRequest},
+		}
+		if !slices.Equal(sc.released, want) {
+			t.Fatalf("released = %v, want %v", sc.released, want)
+		}
 	})
 }
 
@@ -364,6 +625,11 @@ func TestQueryInterfaceVoidAnySkipsSetPassword(t *testing.T) {
 
 		if !sc.called(uno.Select) {
 			t.Fatal("policy must still select a continuation (abort) when no password one exists")
+		}
+
+		want := []unotype.Interface{{OID: "c1", Type: uno.XInteractionContinuation}, {OID: "req1", Type: uno.XInteractionRequest}}
+		if !slices.Equal(sc.released, want) {
+			t.Fatalf("void query: released = %v, want %v", sc.released, want)
 		}
 	})
 }
@@ -428,6 +694,10 @@ func TestInteractionClosedRepliesVoid(t *testing.T) {
 		default:
 			t.Fatal("closed handler did not reply void")
 		}
+
+		if !slices.Equal(sc.released, []unotype.Interface{{OID: "req1", Type: uno.XInteractionRequest}}) {
+			t.Fatalf("closed handler released = %v, want just the request", sc.released)
+		}
 	})
 }
 
@@ -436,9 +706,10 @@ func TestInteractionClosedRepliesVoid(t *testing.T) {
 // rather than silently aborting via the first continuation.
 func TestInteractionHonorsRetryChoice(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		retry := unotype.Interface{OID: "queried", Type: uno.XInteractionRetry}
 		sc := &scriptedCaller{
 			replies:     make(chan replyCall, 4),
-			queryResult: unotype.Any{Type: uno.XInteractionRetry, Value: unotype.Interface{OID: "c1"}},
+			queryResult: unotype.Any{Type: uno.XInteractionRetry, Value: retry},
 		}
 
 		h := NewInteraction(context.Background(), sc, PolicyFunc(func(context.Context, Event) Response {
@@ -462,8 +733,8 @@ func TestInteractionHonorsRetryChoice(t *testing.T) {
 			t.Fatal("ChoiceRetry did not query XInteractionRetry")
 		}
 
-		if !sc.called(uno.Select) {
-			t.Fatal("ChoiceRetry did not select a continuation")
+		if sc.selected != retry || !slices.Contains(sc.released, retry) {
+			t.Fatalf("selected = %v, released = %v, want queried retry reference", sc.selected, sc.released)
 		}
 	})
 }
@@ -490,6 +761,8 @@ type blockingCaller struct {
 	release chan struct{}
 	replies chan replyCall
 }
+
+func (*blockingCaller) Release(string, *unotype.Type) error { return nil }
 
 func (c *blockingCaller) Call(context.Context, string, *unotype.Type, *unotype.Method, []any) (any, []any, error) {
 	select {

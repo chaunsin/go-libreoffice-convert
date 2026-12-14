@@ -290,7 +290,7 @@ func TestStage(t *testing.T) {
 		dir := t.TempDir()
 		c := newConv(dir, 1<<20, 1<<20, 0)
 
-		sf, err := c.stage(context.Background(), strings.NewReader("hello world"))
+		sf, err := c.stage(context.Background(), strings.NewReader("hello world"), false)
 		if err != nil {
 			t.Fatalf("stage: %v", err)
 		}
@@ -320,7 +320,7 @@ func TestStage(t *testing.T) {
 	t.Run("max temp file size enforced", func(t *testing.T) {
 		c := newConv(t.TempDir(), 1<<20, 5, 0)
 
-		_, err := c.stage(context.Background(), strings.NewReader("too long"))
+		_, err := c.stage(context.Background(), strings.NewReader("too long"), false)
 		if err == nil {
 			t.Fatal("oversized staging accepted")
 		}
@@ -333,7 +333,7 @@ func TestStage(t *testing.T) {
 	t.Run("max input size enforced", func(t *testing.T) {
 		c := newConv(t.TempDir(), 1<<20, 1<<20, 3)
 
-		_, err := c.stage(context.Background(), strings.NewReader("too long"))
+		_, err := c.stage(context.Background(), strings.NewReader("too long"), false)
 		if err == nil {
 			t.Fatal("oversized input accepted")
 		}
@@ -351,7 +351,7 @@ func TestStage(t *testing.T) {
 		done := make(chan error, 1)
 
 		go func() {
-			_, err := c.stage(ctx, strings.NewReader(strings.Repeat("x", 100)))
+			_, err := c.stage(ctx, strings.NewReader(strings.Repeat("x", 100)), false)
 			done <- err
 		}()
 
@@ -383,8 +383,8 @@ func TestStage(t *testing.T) {
 		// reserved bytes and the file count must return to zero (M2).
 		r := &stageFailReader{remaining: []byte("hello"), err: errors.New("boom")}
 
-		if _, err := c.stage(context.Background(), r); err == nil {
-			t.Fatal("staging a failing reader succeeded")
+		if _, err := c.stage(t.Context(), r, false); !errors.Is(err, ErrIO) || !errors.Is(err, r.err) {
+			t.Fatalf("stage error = %v, want ErrIO with original read error", err)
 		}
 
 		if got := c.temp.liveBytes(); got != 0 {
@@ -425,22 +425,25 @@ func (r *stageFailReader) Read(p []byte) (int, error) {
 
 // blockReader blocks Read until release is closed, then reports EOF, to
 // simulate a hung input stream.
-type blockReader struct{ release chan struct{} }
+type blockReader struct {
+	entered chan struct{}
+	release chan struct{}
+}
 
 func (r *blockReader) Read([]byte) (int, error) {
+	close(r.entered)
 	<-r.release
 	return 0, io.EOF
 }
 
 // TestStageHungReaderReleasesOnCancel verifies C-L3: a hung SourceReader cannot
-// hold the task past its deadline. stage returns promptly on cancellation and
-// the abandoned copy still releases the staging file and quota once the reader
-// unblocks.
+// hold the task or its disk reservation past its deadline.
 func TestStageHungReaderReleasesOnCancel(t *testing.T) {
 	dir := t.TempDir()
 	c := &Converter{opts: defaultOptions(), temp: newTempSpace(dir, 1<<20)}
 
-	r := &blockReader{release: make(chan struct{})}
+	r := &blockReader{entered: make(chan struct{}), release: make(chan struct{})}
+	defer close(r.release)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -448,13 +451,15 @@ func TestStageHungReaderReleasesOnCancel(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := c.stage(ctx, r)
+		_, err := c.stage(ctx, r, true)
 		done <- err
 	}()
 
-	waitFor(t, 3*time.Second, "staging started", func() bool {
-		return c.temp.liveFiles() == 1
-	})
+	select {
+	case <-r.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("staging did not start the Reader")
+	}
 
 	cancel()
 
@@ -467,12 +472,9 @@ func TestStageHungReaderReleasesOnCancel(t *testing.T) {
 		t.Fatal("stage did not return promptly on cancel with a hung reader")
 	}
 
-	// Unblock the reader; the abandoned copy must clean up after itself.
-	close(r.release)
-
-	waitFor(t, 3*time.Second, "staging cleanup", func() bool {
-		return c.temp.liveFiles() == 0 && c.temp.liveBytes() == 0
-	})
+	if files, bytes := c.temp.liveFiles(), c.temp.liveBytes(); files != 0 || bytes != 0 {
+		t.Fatalf("blocked reader still holds staging space: files=%d bytes=%d", files, bytes)
+	}
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {

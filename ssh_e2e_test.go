@@ -45,7 +45,7 @@ func TestSSHE2E(t *testing.T) {
 	cfg, endpoint := requireSSHE2E(t)
 
 	t.Run("convert through the tunnel", func(t *testing.T) {
-		c := newSSHConverter(t, cfg, endpoint)
+		c := newSSHConverter(t, cfg, endpoint, false)
 
 		src, err := filepath.Abs(filepath.Join("testdata", "sample.docx"))
 		if err != nil {
@@ -75,6 +75,36 @@ func TestSSHE2E(t *testing.T) {
 		}
 
 		assertPDFOutput(t, out)
+	})
+
+	t.Run("transfer document and export over UNO streams", func(t *testing.T) {
+		target := endpoint
+		src := filepath.Join("testdata", "sample.docx")
+		output := filepath.Join(t.TempDir(), "transferred.pdf")
+
+		if isolated := os.Getenv("LO_TEST_SSH_ISOLATED_ENDPOINT"); isolated != "" {
+			dir := os.Getenv("LO_TEST_SSH_ISOLATED_DIR")
+			if dir == "" {
+				t.Fatal("set LO_TEST_SSH_ISOLATED_DIR for the isolated endpoint")
+			}
+
+			target = isolated
+			src = filepath.Join(dir, "input.docx")
+			output = filepath.Join(dir, "transferred.pdf")
+		}
+
+		c := newSSHConverter(t, cfg, target, true)
+
+		result, err := c.Convert(t.Context(), &Request{InputPath: src, OutputPath: output, OutputFormat: "pdf"})
+		if err != nil || !result.OutputValidated {
+			t.Fatalf("stream transfer: %+v, %v", result, err)
+		}
+
+		assertPDFOutput(t, output)
+
+		if m := c.Metrics(); m.StagedBytes != 0 || m.TempFilesLive != 0 || m.TempBytesLive != 0 {
+			t.Fatalf("stream transfer left staging state: %+v", m)
+		}
 	})
 
 	t.Run("host key mismatch", func(t *testing.T) {
@@ -135,7 +165,7 @@ func requireSSHE2E(t *testing.T) (transport.SSHConfig, string) {
 }
 
 // newSSHConverter builds a Remote converter over the SSH tunnel.
-func newSSHConverter(t *testing.T, cfg transport.SSHConfig, endpoint string) *Converter {
+func newSSHConverter(t *testing.T, cfg transport.SSHConfig, endpoint string, transfer bool) *Converter {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -144,8 +174,9 @@ func newSSHConverter(t *testing.T, cfg transport.SSHConfig, endpoint string) *Co
 	c, err := NewWithContext(ctx, WithConfig(Config{
 		Mode: ModeRemote,
 		Remote: RemoteConfig{
-			Endpoints: []Endpoint{{ID: "lo", Address: endpoint}},
-			SSH:       cfg,
+			Endpoints:     []Endpoint{{ID: "lo", Address: endpoint}},
+			SSH:           cfg,
+			TransferFiles: transfer,
 		},
 	}))
 	if err != nil {
@@ -192,7 +223,7 @@ func assertSSHNewFails(t *testing.T, cfg transport.SSHConfig, endpoint string, w
 func assertPDFOutput(t *testing.T, path string) {
 	t.Helper()
 
-	info, err := os.Stat(path)
+	info, err := os.Stat(path) //nolint:gosec // The path is a test output in a runner-controlled temporary directory.
 	if err != nil {
 		t.Fatalf("stat %s: %v", path, err)
 	}

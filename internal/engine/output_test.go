@@ -185,11 +185,11 @@ func TestCopyFile(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	var out []byte
+	var out sliceWriter
 
-	n, err := copyFile(context.Background(), sliceWriter{&out}, src, 7)
-	if err != nil || n != 100 || len(out) != 100 {
-		t.Fatalf("n=%d len=%d err=%v", n, len(out), err)
+	n, err := copyFile(context.Background(), &out, src, 7)
+	if err != nil || n != 100 || len(out.data) != 100 || out.largest > 7 {
+		t.Fatalf("n=%d len=%d largest write=%d err=%v", n, len(out.data), out.largest, err)
 	}
 }
 
@@ -205,7 +205,7 @@ func TestWatchExportAbortsOversized(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	watch := c.watchExport(ctx, cancel, path)
+	watch := c.watchExport(ctx, cancel, path, 0)
 
 	// Grow the file past the cap as LibreOffice would during storeToURL.
 	if err := os.WriteFile(path, []byte(strings.Repeat("x", 100)), 0o600); err != nil {
@@ -245,7 +245,7 @@ func TestWatchExportAbortsOverQuota(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	watch := c.watchExport(ctx, cancel, path)
+	watch := c.watchExport(ctx, cancel, path, 0)
 
 	select {
 	case res := <-watch:
@@ -281,7 +281,7 @@ func TestWatchExportChargesQuota(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	watch := c.watchExport(ctx, cancel, path)
+	watch := c.watchExport(ctx, cancel, path, 0)
 
 	// The export temp must be charged against the staging quota while it grows.
 	waitFor(t, 3*time.Second, "export quota charge", func() bool {
@@ -401,6 +401,34 @@ func TestFinalizeOutputFile(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "forbidden.pdf")
 	if err := c.finalizeOutput(context.Background(), tmp, outside, nil, true, nil); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("finalizeOutput outside allowed dirs err = %v, want ErrInvalidRequest", err)
+	}
+}
+
+func TestFinalizeOutputCanceledAfterWrite(t *testing.T) {
+	dir := t.TempDir()
+	c := &Converter{opts: defaultOptions()}
+	tmp := filepath.Join(dir, "export.tmp")
+
+	dest := filepath.Join(dir, "out.pdf")
+	if err := os.WriteFile(dest, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	if err := os.WriteFile(tmp, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cancel()
+
+	if err := c.finalizeOutput(ctx, tmp, dest, nil, true, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("finalize canceled export = %v, want context.Canceled", err)
+	}
+
+	if got, err := os.ReadFile(dest); err != nil || string(got) != "old" {
+		t.Errorf("destination after cancellation = %q, %v, want original content", got, err)
 	}
 }
 
@@ -582,10 +610,14 @@ func TestWatchExportUsesConfiguredInterval(t *testing.T) {
 	}
 }
 
-type sliceWriter struct{ b *[]byte }
+type sliceWriter struct {
+	data    []byte
+	largest int
+}
 
-func (w sliceWriter) Write(p []byte) (int, error) {
-	*w.b = append(*w.b, p...)
+func (w *sliceWriter) Write(p []byte) (int, error) {
+	w.largest = max(w.largest, len(p))
+	w.data = append(w.data, p...)
 	return len(p), nil
 }
 

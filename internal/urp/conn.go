@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -341,6 +342,13 @@ func (c *Conn) Release(oid string, iface *unotype.Type) error {
 	if !c.hs.finished {
 		return errors.New("urp: release before handshake completed")
 	}
+
+	// Bridge::registerOutgoingInterface (bridge.cxx:416) sends our own
+	// proxies back without acquiring a remote stub. The OID namespace
+	// still identifies them when a late callback outlives Unexport.
+	if strings.HasPrefix(oid, exportedOIDPrefix) {
+		return nil
+	}
 	return c.sendRequest(&Request{
 		TID:    rand.Text(),
 		OID:    oid,
@@ -387,6 +395,15 @@ func (c *Conn) Close() error {
 	// sweepLoop needs c.mu for each sweep, so wait only after unlocking.
 	c.sweepWG.Wait()
 	return c.nc.Close()
+}
+
+// TerminalError returns a locally confirmed connection failure without sending
+// a request. A nil result does not guarantee that a subsequent call can start.
+func (c *Conn) TerminalError() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.err
 }
 
 // CurrentContextMode reports whether the peer agreed to the CurrentContext

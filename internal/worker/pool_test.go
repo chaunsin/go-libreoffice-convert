@@ -184,6 +184,77 @@ func TestIdleProbeFailureEscalatesAfterThreshold(t *testing.T) {
 	})
 }
 
+func TestRSSProbeFailureThreshold(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		finishTask func(*Pool, *Worker)
+		wantProbes int64
+	}{
+		{"periodic", nil, 2},
+		{"release", (*Pool).Release, 2},
+		{"drain", (*Pool).Drain, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				broken := &fakeSession{probeErr: errors.New("probe failed")}
+				resume := make(chan struct{})
+				samples := 0
+
+				p, err := New(t.Context(), []string{"127.0.0.1:1"},
+					WithDial(dialer(broken, &fakeSession{})),
+					WithHealthCheck(time.Second, time.Second, 2),
+					WithMemoryRecycle(func(ctx context.Context, _ string) (func(context.Context) error, error) {
+						samples++
+
+						select {
+						case <-resume:
+						case <-ctx.Done():
+						}
+						return nil, ctx.Err()
+					}),
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = p.Close() }()
+
+				if tc.finishTask == nil {
+					time.Sleep(time.Second)
+				} else {
+					w, err := p.Acquire(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+
+					tc.finishTask(p, w)
+				}
+
+				synctest.Wait()
+
+				if samples != 1 || p.TryAcquire("") != nil {
+					t.Fatalf("expected exclusive RSS sampling, got samples=%d stats=%+v", samples, p.Stats())
+				}
+
+				close(resume)
+				synctest.Wait()
+
+				if tc.wantProbes > 1 {
+					if stats := p.Stats(); stats.Idle != 1 || stats.Reconnects != 0 || broken.probes.Value() != 1 {
+						t.Fatalf("after first failed probe: %+v, want idle without reconnect", stats)
+					}
+
+					time.Sleep(time.Second)
+					synctest.Wait()
+				}
+
+				if stats := p.Stats(); stats.Idle != 1 || stats.Reconnects != 1 || broken.probes.Value() != tc.wantProbes {
+					t.Fatalf("got probes=%d stats=%+v, want reconnect after %d probes", broken.probes.Value(), stats, tc.wantProbes)
+				}
+			})
+		})
+	}
+}
+
 func TestCloseUnblocksAcquire(t *testing.T) {
 	p, err := New(context.Background(), []string{"127.0.0.1:1"}, WithDial(dialer(&fakeSession{})))
 	if err != nil {
@@ -910,6 +981,72 @@ func TestReconnectFirstDialIsImmediate(t *testing.T) {
 	}
 }
 
+func TestRSSRestartWaitsBeforeDialing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var dials atomic.Int32
+
+		ready := make(chan struct{})
+
+		const probeTimeout = 10 * time.Millisecond
+
+		p, err := New(t.Context(), []string{"127.0.0.1:1"},
+			WithHealthCheck(time.Hour, probeTimeout, 1),
+			WithReconnectPolicy(ReconnectPolicy{
+				MaxAttempts: 1, InitialInterval: probeTimeout,
+				BackoffFactor: 1, MaxInterval: probeTimeout, TotalWindow: probeTimeout,
+			}),
+			WithDial(func(context.Context, string, *slog.Logger) (Session, error) {
+				if dials.Add(1) > 1 {
+					select {
+					case <-ready:
+					default:
+						return nil, errors.New("replacement has not started")
+					}
+				}
+				return &fakeSession{}, nil
+			}),
+			WithMemoryRecycle(func(sampleCtx context.Context, _ string) (func(context.Context) error, error) {
+				return func(ctx context.Context) error {
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-ready:
+						if sampleCtx.Err() == nil {
+							t.Error("RSS sampling context was not discarded before waiting for the restart")
+						}
+						return nil
+					}
+				}, nil
+			}),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = p.Close() }()
+
+		w, err := p.Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		p.Release(w)
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+
+		if stats := p.Stats(); stats.Reconnecting != 1 || dials.Load() != 1 {
+			t.Fatalf("before replacement: dials=%d stats=%+v", dials.Load(), stats)
+		}
+
+		close(ready)
+		synctest.Wait()
+
+		if stats := p.Stats(); stats.Idle != 1 || stats.Reconnects != 1 || dials.Load() != 2 {
+			t.Fatalf("after replacement: dials=%d stats=%+v", dials.Load(), stats)
+		}
+	})
+}
+
 func TestReconnectRetryStopsOnHealthStop(t *testing.T) {
 	var dials atomic.Int32
 
@@ -1189,12 +1326,12 @@ func TestStartReconnectSingleflightAndAfterClose(t *testing.T) {
 	}
 
 	w := p.workers[0]
-	p.startReconnect(w)
+	p.startReconnect(w, nil)
 
 	<-dialStart
 	// Repeated calls while StateReconnecting must not spawn another dial.
-	p.startReconnect(w)
-	p.startReconnect(w)
+	p.startReconnect(w, nil)
+	p.startReconnect(w, nil)
 
 	if got := dials.Load(); got != 2 {
 		t.Fatalf("dials = %d, want 2 (1 initial + 1 singleflight reconnect)", got)
@@ -1208,7 +1345,7 @@ func TestStartReconnectSingleflightAndAfterClose(t *testing.T) {
 	}
 
 	// Calls after Close must keep StateRemoved and never dial again.
-	p.startReconnect(w)
+	p.startReconnect(w, nil)
 
 	if w.State() != StateRemoved {
 		t.Fatalf("state after Close = %v, want removed", w.State())
@@ -1281,7 +1418,7 @@ func TestProbeAndReconnectCancelOnPoolClose(t *testing.T) {
 	reconDone := make(chan struct{})
 
 	go func() {
-		p.reconnect(reconW)
+		p.reconnect(reconW, nil)
 		close(reconDone)
 	}()
 

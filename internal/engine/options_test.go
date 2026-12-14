@@ -10,7 +10,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -111,33 +110,15 @@ func TestOptionsValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("retry policy fail-fast", func(t *testing.T) {
-		o := optsFor(1)
-
-		o.Retry.MaxAttempts = -1
-		if err := o.validate(1); err == nil {
-			t.Fatal("negative retry attempts accepted")
-		}
-
-		// Any non-zero policy is rejected: v1.0 does not implement task retries.
-		for _, p := range []RetryPolicy{
-			{MaxAttempts: 2},
-			{RetryableCodes: []Code{CodeIO}},
-			{MaxAttempts: 1, RetryableCodes: []Code{CodeTimeout}},
-		} {
-			o = optsFor(1)
-			o.Retry = p
+	t.Run("task retry budget", func(t *testing.T) {
+		for _, attempts := range []int{-1, 0, 1, MaxTaskRetries, MaxTaskRetries + 1} {
+			o := optsFor(1)
+			o.Retry.MaxAttempts = attempts
 
 			err := o.validate(1)
-			if err == nil || !strings.Contains(err.Error(), "task retry not implemented in v1.0") {
-				t.Fatalf("non-zero Retry %+v err = %v, want not-implemented", p, err)
+			if invalid := attempts < 0 || attempts > MaxTaskRetries; (err != nil) != invalid {
+				t.Errorf("validate %d task retries: err=%v, want invalid=%v", attempts, err, invalid)
 			}
-		}
-
-		// The zero value stays accepted (a no-op).
-		o = optsFor(1)
-		if err := o.validate(1); err != nil {
-			t.Fatalf("zero Retry rejected: %v", err)
 		}
 	})
 
@@ -277,8 +258,13 @@ func TestSetupTempDir(t *testing.T) {
 			t.Fatalf("chmod: %v", err)
 		}
 
-		if path, owned, err := setupTempDir(dir); err != nil || owned || path != dir {
-			t.Fatalf("0700 dir rejected: %v", err)
+		want, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if path, owned, err := setupTempDir(dir); err != nil || owned || path != want {
+			t.Fatalf("setupTempDir = %q, %v, %v, want %q, false, nil", path, owned, err, want)
 		}
 	})
 

@@ -59,7 +59,7 @@ type Pool struct {
 
 	mu      sync.Mutex
 	workers []*Worker
-	idle    []*Worker
+	idle    []*Worker // FIFO of leaseable workers, excluding those awaiting RSS checks
 	closed  bool
 	// change is closed and replaced on every state transition, waking waiters.
 	change chan struct{}
@@ -168,23 +168,9 @@ func (p *Pool) Acquire(ctx context.Context) (*Worker, error) {
 			return nil, ErrClosed
 		}
 
-		if len(p.idle) > 0 {
-			// FIFO keeps leases fair: the longest-idle worker is handed out
-			// first instead of repeatedly reusing the most recently released
-			// one (which would let the others go cold).
-			w := p.idle[0]
-			p.idle = slices.Delete(p.idle, 0, 1)
-
-			if w.State() == StateIdle {
-				w.state.Store(int32(StateBusy))
-				p.mu.Unlock()
-
-				return w, nil
-			}
-			// Stale entry; retry the scan.
+		if w := p.leaseIdle(""); w != nil {
 			p.mu.Unlock()
-
-			continue
+			return w, nil
 		}
 
 		prospects := slices.ContainsFunc(p.workers, func(w *Worker) bool {
@@ -207,6 +193,18 @@ func (p *Pool) Acquire(ctx context.Context) (*Worker, error) {
 	}
 }
 
+// TryAcquire leases an already idle worker other than the excluded endpoint.
+// Task replay never waits for a worker reconnect or requeues for admission.
+func (p *Pool) TryAcquire(exclude string) *Worker {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.closed {
+		return nil
+	}
+	return p.leaseIdle(exclude)
+}
+
 // Release returns a busy worker to the idle set. It is a no-op for workers
 // that are no longer busy (defensive against double release). A worker that
 // reached a recycling threshold is rebuilt through the reconnect path instead
@@ -221,14 +219,25 @@ func (p *Pool) Release(w *Worker) {
 
 	w.tasks.Add(1)
 
-	if p.shouldRecycle(w) {
-		p.startReconnectLocked(w)
+	if p.cfg.RecycleProcess == nil && p.shouldRecycle(w) {
+		p.startReconnectLocked(w, nil)
 		return
 	}
 
 	w.state.Store(int32(StateIdle))
 	w.failures.Store(0)
-	p.idle = append(p.idle, w)
+
+	if p.cfg.RecycleProcess != nil {
+		// The health loop checks RSS and the other recycling thresholds
+		// before returning this worker to the lease queue.
+		select {
+		case p.drainNotify <- struct{}{}:
+		default:
+		}
+	} else {
+		p.idle = append(p.idle, w)
+	}
+
 	p.signalChange()
 }
 
@@ -397,6 +406,22 @@ func (p *Pool) Close() error {
 	return p.closeErr
 }
 
+// leaseIdle preserves the FIFO order of the remaining workers. Hold p.mu.
+func (p *Pool) leaseIdle(exclude string) *Worker {
+	index := slices.IndexFunc(p.idle, func(w *Worker) bool {
+		return w.State() == StateIdle && w.Endpoint() != exclude
+	})
+	if index < 0 {
+		return nil
+	}
+
+	w := p.idle[index]
+	p.idle = slices.Delete(p.idle, index, index+1)
+
+	w.state.Store(int32(StateBusy))
+	return w
+}
+
 // shouldRecycle reports whether w hit a recycling threshold. It must be called
 // with p.mu held.
 func (p *Pool) shouldRecycle(w *Worker) bool {
@@ -486,57 +511,87 @@ func (p *Pool) arbitrate() {
 
 // probe runs one cleanliness check and routes the worker accordingly.
 func (p *Pool) probe(w *Worker) {
+	if p.cfg.RecycleProcess != nil {
+		sampleCtx, cancelSample := context.WithTimeout(p.stopContext(), p.cfg.HealthCheckTimeout)
+		recycling := p.checkProcessMemory(sampleCtx, w)
+
+		cancelSample()
+
+		if recycling {
+			return
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(p.stopContext(), p.cfg.HealthCheckTimeout)
 	defer cancel()
 
 	err := w.Conn().Probe(ctx)
-	if err == nil {
-		w.failures.Store(0)
-
-		p.mu.Lock()
-		if w.State() == StateUnhealthy {
-			w.state.Store(int32(StateIdle))
-			p.idle = append(p.idle, w)
-			p.signalChange()
-		}
-		p.mu.Unlock()
-
-		return
+	if err != nil {
+		p.recordErr(fmt.Errorf("pool: probe %s: %w", w.endpoint, err))
 	}
 
-	p.recordErr(fmt.Errorf("pool: probe %s: %w", w.endpoint, err))
+	p.mu.Lock()
+	defer p.mu.Unlock()
 
 	state := w.State()
-	if state == StateUnhealthy {
-		// The worker was already drained for cause; a failed probe confirms
-		// the damage, so escalate straight to reconnection (singleflight).
-		p.startReconnect(w)
+	if state != StateIdle && state != StateUnhealthy {
 		return
 	}
 
-	if state != StateIdle || w.failures.Add(1) < int32(p.cfg.HealthCheckFailures) {
+	// A failed probe confirms a fault reported by Drain immediately. Idle
+	// workers require consecutive failures even when reserved for RSS sampling.
+	if err == nil {
+		w.failures.Store(0)
+	} else if state == StateUnhealthy || w.failures.Add(1) >= int32(p.cfg.HealthCheckFailures) {
+		p.startReconnectLocked(w, nil)
 		return
 	}
 
-	// An in-service idle worker only escalates after three consecutive
-	// failures (A9).
+	if p.cfg.RecycleProcess != nil && p.shouldRecycle(w) {
+		p.startReconnectLocked(w, nil)
+		return
+	}
+
+	if state == StateUnhealthy || p.cfg.RecycleProcess != nil {
+		w.state.Store(int32(StateIdle))
+		p.idle = append(p.idle, w)
+		p.signalChange()
+	}
+}
+
+func (p *Pool) checkProcessMemory(ctx context.Context, w *Worker) bool {
 	p.mu.Lock()
-	if s := w.State(); s == StateIdle || s == StateUnhealthy {
-		p.startReconnectLocked(w)
+	if state := w.State(); state != StateIdle && state != StateUnhealthy {
+		p.mu.Unlock()
+		return true
 	}
+	// Reserve the worker through the probe without changing its health state.
+	p.removeIdle(w)
 	p.mu.Unlock()
+
+	restart, err := p.cfg.RecycleProcess(ctx, w.endpoint)
+	if err != nil && ctx.Err() == nil && p.cfg.Logger != nil {
+		p.cfg.Logger.WarnContext(ctx, "worker memory check failed", "endpoint", w.endpoint, "error", err)
+	}
+
+	if restart == nil {
+		return false
+	}
+
+	p.startReconnect(w, restart)
+	return true
 }
 
 // startReconnect launches the reconnect singleflight for w when none is running.
-func (p *Pool) startReconnect(w *Worker) {
+func (p *Pool) startReconnect(w *Worker, restart func(context.Context) error) {
 	p.mu.Lock()
-	p.startReconnectLocked(w)
+	p.startReconnectLocked(w, restart)
 	p.mu.Unlock()
 }
 
 // startReconnectLocked transitions w into StateReconnecting and spawns the
 // singleflight reconnect goroutine. It must be called with p.mu held.
-func (p *Pool) startReconnectLocked(w *Worker) {
+func (p *Pool) startReconnectLocked(w *Worker, restart func(context.Context) error) {
 	s := w.State()
 	if p.closed || s == StateRemoved || s == StateReconnecting {
 		return
@@ -547,12 +602,24 @@ func (p *Pool) startReconnectLocked(w *Worker) {
 	p.removeIdle(w)
 	p.signalChange()
 
-	go p.reconnect(w)
+	go p.reconnect(w, restart)
 }
 
 // reconnect rebuilds a drained worker's connection under the configured
 // policy (A7). It runs at most once per worker at a time (singleflight).
-func (p *Pool) reconnect(w *Worker) {
+func (p *Pool) reconnect(w *Worker, restart func(context.Context) error) {
+	ctx := p.stopContext()
+	if restart != nil {
+		if err := restart(ctx); err != nil {
+			if ctx.Err() == nil {
+				p.failReconnect(w, fmt.Errorf("pool: restart %s: %w", w.endpoint, err))
+			}
+			return
+		}
+	}
+
+	// Planned process shutdown and startup use the runtime's timeouts. Dial
+	// attempts and their time window start only after the replacement is ready.
 	policy := p.cfg.ReconnectPolicy
 
 	var lastErr error
@@ -598,7 +665,7 @@ func (p *Pool) reconnect(w *Worker) {
 			}
 		}
 
-		conn, err := p.dialOnce(p.stopContext(), w.endpoint)
+		conn, err := p.dialOnce(ctx, w.endpoint)
 		if err != nil {
 			lastErr = err
 			p.recordErr(err)
@@ -609,7 +676,7 @@ func (p *Pool) reconnect(w *Worker) {
 
 		// Object chain and capability table are rebuilt inside dialOnce;
 		// only a clean Runtime (no resident components) may re-enter the worker.
-		probeCtx, cancel := context.WithTimeout(p.stopContext(), p.cfg.HealthCheckTimeout)
+		probeCtx, cancel := context.WithTimeout(ctx, p.cfg.HealthCheckTimeout)
 		err = conn.Probe(probeCtx)
 
 		cancel()
@@ -654,7 +721,11 @@ func (p *Pool) reconnect(w *Worker) {
 		return
 	}
 
-	p.recordErr(lastErr)
+	p.failReconnect(w, lastErr)
+}
+
+func (p *Pool) failReconnect(w *Worker, err error) {
+	p.recordErr(err)
 
 	p.mu.Lock()
 	if !p.closed && w.State() == StateReconnecting {
@@ -663,8 +734,8 @@ func (p *Pool) reconnect(w *Worker) {
 	}
 	p.mu.Unlock()
 
-	p.cfg.Logger.ErrorContext(context.Background(), "pool: reconnect exhausted, worker removed",
-		"endpoint", w.endpoint, "error", lastErr)
+	p.cfg.Logger.ErrorContext(context.Background(), "pool: worker removed after recovery failure",
+		"endpoint", w.endpoint, "error", err)
 }
 
 func (p *Pool) stopContext() context.Context {
