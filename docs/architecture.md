@@ -98,7 +98,8 @@ Config 校验（校验 ModeRemote 端点/传输与 MaxWorkers 上限；WithConfi
 
 - `workerLimit` 来自 `Options.MaxWorkers`（默认 endpoint 数）；手工构造的测试 Converter 回退到 `cap(sem)`。
 - `prefetch` 不再校验 `<= MaxWorkers`：它是队列深度而非并发度；零值使用默认 2。
-- 流式通过输入泵 + 执行池 + 保序发射器实现背压；根包预校验失败的请求不进入引擎，由根包按序号保序归并；消费者停止时继续排空，避免执行 goroutine 阻塞在已关闭通道上。
+- `engine.RunStream` 统一调度 SDK 与引擎的流式请求。调度器按输入顺序编号，只有发出下一个结果才释放一个名额。排队、执行中和等待前序结果的请求合计最多 `workerLimit + prefetch` 项。根包校验失败也占一个名额，跳过转换、计数和日志。
+- 取消时调度器停止读取和派发，执行 goroutine 可以放弃投递并退出。调度器等待它们结束后关闭结果通道。
 
 ## 5. Worker 状态机与重连（FR-08/FR-09）
 
@@ -112,22 +113,23 @@ Config 校验（校验 ModeRemote 端点/传输与 MaxWorkers 上限；WithConfi
   │               ▼
   │     reconnecting（singleflight，A7 退避策略）
   │       成功 + 「可接受新加载」探针通过 → idle（重建会话链 + 能力表）
-  │       探针失败（残留文档）→ 保持 unhealthy
+  │       探针失败（残留文档）→ 关闭新会话，按剩余预算重试
   │       次数/窗口耗尽 → removed（WORKER_UNAVAILABLE）
   └────────────────────────────────────────────
 ```
 
 - 默认健康检查 10s / 5s / 3 次；默认重连 `MaxAttempts=3, InitialInterval=200ms, BackoffFactor=2, MaxInterval=5s, TotalWindow=30s`。
 - 「可接受新加载」探针要求 `XDesktop.getComponents()` 枚举计数为 0，识别超时残留/close veto 泄漏的文档。
-- 重连由健康检查统一触发并 singleflight；Acquire 等待结果，不自行重连。v1.0 不启用任务级重试（FR-13）。
+- 每个 Worker 同时只有一次恢复流程。首次拨号立即执行，再次拨号前依次等待初始间隔及其倍增值，最大为 `MaxInterval`。计划内的进程重启就绪后，拨号、健康探测和间隔等待共用 `TotalWindow`。只有通过探针且仍在窗口内的新会话可以回池。
+- `Acquire` 等待恢复。所有 Worker 下线时，返回的错误同时保留 `worker.ErrExhausted` 与最后一次恢复失败的原因。独立的任务重试（FR-13）默认关闭，开启条件见 [SDK 指南](sdk-guide.md)。
 - `Pool.Close` 用 `errors.Join` 汇总所有会话关闭错误，不在持锁状态下关闭会话。
 
 ## 6. 能力快照（FR-04 / FR-14 / AC-022）
 
 - `uno.DiscoverCapabilities` 从 `FilterFactory`（`getElementNames` / `getByName`）读取 Filter 属性，用 `TypeDetection` 关联扩展名，构造**不可变快照**；访问器深拷贝（`NewCapabilities` 也深拷贝输入，供测试脚本注入）。
 - 属性只取官方 IDL 字段，不虚构运行时不存在的属性；探测失败或空集明确报错，不降级为空表（AC-023）。
-- 刷新只发生在显式 `RefreshCapabilities()` 或重连成功后；显式刷新并发遍历所有未移除 Worker 并用 `errors.Join` 汇总失败（一轮往返而非 N 轮）；任务绑定发起时快照。
-- `RuntimeInfo` 读 `/org.openoffice.Setup/Product` 的 `ooName` / `ooSetupVersionAboutBox`；BuildID 与 Platform 恒空（无稳定远端来源，PRD H8）。
+- 支持 `RefreshCapabilities()`、重连刷新及通过 `CapabilityRefreshInterval` 启用的定时刷新。显式刷新并发遍历所有未移除 Worker 并用 `errors.Join` 汇总失败。每项任务绑定发起时的快照。
+- `RuntimeInfo` 读 `/org.openoffice.Setup/Product` 的 `ooName` / `ooSetupVersionAboutBox`；BuildID 与 Platform 缺失时，SDK 使用对应 Worker 的部署元数据，未配置时保留空值。
 - 协议边界错误统一由 `urp.MarkProtocol` / `uno` 标记，`codeOf` 只看类型与哨兵，不依赖 `"urp: "` / `"uno: "` 文本前缀。
 - UNO 会话按内容类缓存文档服务名列表（class hint 来自本地内容嗅探，非扩展名），命中时跳过远程服务名查询；随能力刷新（`DiscoverCapabilities`）/重连（新 Session）/关闭失效（`servicecache` 带 `epoch` 防护消除重置期间的过期写回竞态），上限 16 条。hint 仅作缓存 key，Filter 仍由运行时 `DocumentService` 决定（见 decisions §6.25）。带自定义 MediaDescriptor `LoadOptions` 的请求直接跳过 `container.Classify` 嗅探与服务名缓存：LoadOptions 可改变加载出的文档类型，此时 hint 不可信，直接走权威查询且不写缓存。
 
@@ -135,6 +137,7 @@ Config 校验（校验 ModeRemote 端点/传输与 MaxWorkers 上限；WithConfi
 
 `engine.Error{Op, Code, Source, Err}`：**16 个 Code / 15 个哨兵**（`CodeInternal` 为仅日志兜底，无业务哨兵）。映射顺序：特定哨兵 → 远程异常类型 → 类型化 Go 错误（`context`、`net`、`os`、`urp.RemoteError`、`ErrProtocol`）→ 内部。根包映射为 **22 个公共 `ErrorCode`**（D19 增 `INTERNAL_ERROR`；M6c 增 `WRONG_PASSWORD`），CLI 只输出公共码。
 
+- 启动校验使用 `engine.ErrInvalidConfig` 或 `transport.ErrConfig` 标记配置错误。根包根据错误链映射公共码，错误消息中的路径和端点文字不参与分类。
 - `errors.Is` / `errors.As` 贯穿整条链，保留原始 cause；`Error()` 含 `Op/Source/Code/cause`。
 - `Result.Status`（`TaskStatus`）：Unknown 零值 / Succeeded / Failed / Canceled。`Metrics.TasksUnknown` 是 `TasksFailed` 的子集。
 - 完整映射表见 [SDK 开发指南](sdk-guide.md#错误码)。
@@ -142,7 +145,7 @@ Config 校验（校验 ModeRemote 端点/传输与 MaxWorkers 上限；WithConfi
 ## 8. 设计约束与安全加固
 
 - **H2/H3（D14）**：纯 Go、cgo-free；转换路径从不执行 `soffice --convert-to`；Standalone Runtime 仅管理自有进程（loopback）。`scripts/check-purego.sh` 静态检查。
-- **D3/D5**：LO 只接受 `file://`，字节流输入必须先 staging；「流式」指调用方逐项产出，不等于 LO 内部零落地。
+- **D3/D5 实现补充**（2026-12-13） 默认文件通道沿用 `file://` 和暂存目录。`DirectStream` 和 `Remote.TransferFiles` 使用 UNO 流回调，内存与配额边界见[流式处理](streaming.md)。
 - **A5（D14）**：第三方依赖仅 `golang.org/x/crypto`（SSH transport），测试只用标准库 `testing`。
 - **FR-15**：`log/slog` 由 `WithLogger` 注入；关键字段含 `op/source/destination/filter/duration/error_code/task_status`；协议包不直接打日志。
 - **FR-12**：SDK 提供限制开关，部署侧负责容器/OS 级隔离（见 [部署契约](deployment.md)）。

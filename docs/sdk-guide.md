@@ -71,11 +71,11 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `WithSpillThreshold(n)` | 8 MiB | L2/L3 分类阈值（须 ≥ 生效块大小） |
 | `WithMaxTempFileSize(n)` | 256 MiB | 单个 staging 文件上限 |
 | `WithTempFileQuota(n)` | 1 GiB | 全局 staging 字节配额（含导出临时文件计费）、背压触发点 |
-| `WithStreamPrefetch(n)` | 2 | 流式结果预取深度（≥0；队列深度，与 MaxWorkers 解耦） |
+| `WithStreamPrefetch(n)` | 2 | 在执行并发度之外允许预取的请求数，零值使用默认值。预取数和 Worker 数之和须能用 `int` 表示 |
 | `WithTempDir(path)` | 自动创建 0700 子目录 | 私有 staging 目录（指定时须存在、可写、权限 0700） |
 | `WithExportWatchInterval(d)` | 100ms | 导出看门狗初始轮询间隔（≥1ms；稳定后指数退避至 1s，B7） |
 | `WithHealthCheck(interval, timeout, failures)` | 10s / 5s / 3 次 | 健康仲裁节奏（零值字段各自取默认） |
-| `WithReconnectPolicy(p)` | 3 次 / 200ms / ×2 / 5s / 30s | 重连退避（非零值时 `MaxAttempts≥1`、间隔为正、`BackoffFactor≥1`、`MaxInterval≥InitialInterval`、`TotalWindow>0`） |
+| `WithReconnectPolicy(p)` | 3 次 / 200ms / ×2 / 5s / 30s | 重连退避（非零值时 `MaxAttempts≥1`、间隔为正、`BackoffFactor` 为不小于 1 的有限数、`MaxInterval≥InitialInterval`、`TotalWindow>0`） |
 | `WithTaskTimeout(d)` | 90s | 每任务 L3 期限，与 `ctx`、`Request.Timeout` 取最严格 |
 | `WithInteractionHandler(h)` | nil（不导出处理器） | 进程级默认交互策略（`InteractionHandler`）；请求级 `Request.InteractionHandler` 可覆盖。未注入时保持 v1.0 无头语义（AC-036） |
 
@@ -135,7 +135,7 @@ req := &loconvert.Request{
 
 开启 `Config.Retry` 后，只有使用文件路径的任务在租到 Worker 后、首次派发前确认连接已中断，且有另一个空闲 Worker 时才重试。所有尝试共用同一截止时间与执行槽位。`Metrics().TaskRetries` 统计额外尝试总数，`TasksRetried` 统计发生重试的任务数。使用 Reader、Writer 或 SSH 文件传输的任务只尝试一次。
 
-`TaskUnknown` 的判定口径（引擎 `taskStatus`）：**`storeToURL` 即将派发**（标志在调用前置位；连接已断导致请求未发出即失败也计入，方向偏保守），在 `export`/`close`/`finalize` 阶段发生超时/连接/协议/清理失败（引擎 `CodeTimeout`/`CodeConnection`/`CodeProtocol`/`CodeCleanupFailed`）→ Unknown，**优先级高于 Canceled/Failed**（即使 `ctx` 取消，远端导出也可能已生效）；派发前失败 → Failed/Canceled；`context.Canceled` → Canceled；其余（IO、输出校验失败等确定性失败）→ Failed。
+`TaskUnknown` 的判定口径（引擎 `(*Error).taskStatus`）：**`storeToURL` 即将派发**（标志在调用前置位；连接已断导致请求未发出即失败也计入，方向偏保守），在 `export`/`close`/`finalize` 阶段发生超时/连接/协议/清理失败（引擎 `CodeTimeout`/`CodeConnection`/`CodeProtocol`/`CodeCleanupFailed`）→ Unknown，**优先级高于 Canceled/Failed**（即使 `ctx` 取消，远端导出也可能已生效）；派发前失败 → Failed/Canceled；`context.Canceled` → Canceled；其余（IO、输出校验失败等确定性失败）→ Failed。
 
 **Unknown 处置建议**：Unknown 表示远端效果无法确认——输出文件可能已生成或部分生成。其中 `finalize` 阶段的 Unknown 是**本地目标写入不确定**（远端导出已成功确认，输出文件已生成并通过校验；不确定来源是 `ctx` 取消及 `DestinationWriter` 返回的连接类错误）。**调用方不应盲目重试**，应先检查目标路径（存在性/大小/签名）再决定后续动作。引擎对不确定失败仍按 FR-08 排空/回收 Worker，交健康检查仲裁。`Metrics().TasksUnknown` 统计这类任务，是 `TasksFailed` 的**子集**（不确定结果仍计为失败，既有计数语义不变）。
 
@@ -161,7 +161,7 @@ req := &loconvert.Request{
 | `Convert(ctx, *Request) (*Result, error)` | 单任务完整生命周期 |
 | `Preview(ctx, *Request) (*Result, error)` | 导出首页 PDF，沿用请求的输入、输出和加载选项 |
 | `ExtractText(ctx, *Request) ([]TextSection, error)` | 只读加载，按文档顺序返回文本，详见 §11 |
-| `WritePrometheus(io.Writer) error` | 写入一次聚合指标快照 |
+| `WritePrometheus(io.Writer) error` | 写入一次聚合指标快照。写入不完整且 Writer 未报错时返回 `io.ErrShortWrite` |
 | `ConvertBatch(ctx, []*Request) ([]*Result, error)` | 等长同序，单项失败在 `Result.Err`；整体 `error` 仅表整体不可用（全部 `SDK_CLOSED`/`WORKER_UNHEALTHY`）。`ctx` 取消停止派发，未派发项带 `ctx` 错误；已派发任务脱离批次取消，但仍受调用方 Deadline 约束（取调用方 Deadline / `Request.Timeout` / `WorkerTimeout` 最严者） |
 | `ConvertStream(ctx, <-chan *Request) <-chan *Result` | 逐项产出、同序、背压、`ctx` 取消停止生产 goroutine；关闭输入 channel 结束流；**已关闭的 Converter 恰好发一条 `Result{Err: SDK_CLOSED}` 后关闭结果通道**（与 `ConvertBatch` 对齐）；根包校验失败的项保留原始根包错误 |
 | `ConvertIter(ctx, iter.Seq[*Request]) iter.Seq2[*Result, error]` | 迭代器形式，break 即取消生产 |
@@ -170,12 +170,12 @@ req := &loconvert.Request{
 | `Capabilities(ctx) (*Capabilities, error)` | 不可变能力快照视图（含 Filter 表与 `Platform` 字段） |
 | `Runtime(ctx) (*RuntimeInfo, error)` | 已连接 Runtime 身份（FR-14）：`ProductName`/`Version`/`BuildID`/`Platform` |
 | `RefreshCapabilities(ctx) error` | 显式重建所有未移除 Worker 的能力快照（FR-04；重连成功也会刷新），成功后同步刷新 `Version()` |
-| `Metrics() Metrics` | 累计计数器 + 时点快照（AC-030），纯值、无 UNO 类型；**`Close` 后仍可读**；`IOLeaks` 统计超过任务期限仍未返回的 `io.Reader`/`io.Writer` 回调（Go 无法强制终止这类 goroutine，故以计数 + 告警日志使其可观测）。新增时点维度：`QueueDepth`（仅单次 `Convert` 的有界准入队列）、`ActiveTasks`（全部入口的在飞任务数）、`WorkersIdle`/`WorkersBusy`/`WorkersUnhealthy`/`WorkersReconnecting`/`WorkersRemoved`/`Reconnects` 与逐 Worker 的 `Workers[]`（endpoint/状态/已服务任务数/连接时间）、`ExportCount`/`ExportTotalNs`/`ExportMaxNs`（导出耗时分布） |
+| `Metrics() Metrics` | 累计计数器 + 时点快照（AC-030），纯值、无 UNO 类型；**`Close` 后仍可读**；`IOLeaks` 统计超过任务期限仍未返回的 `io.Reader`/`io.Writer` 回调（Go 无法强制终止这类 goroutine，故以计数 + 告警日志使其可观测）。新增时点维度：`QueueDepth`（仅单次 `Convert` 的有界准入队列）、`ActiveTasks`（全部入口的在飞任务数）、`WorkersIdle`/`WorkersBusy`/`WorkersUnhealthy`/`WorkersReconnecting`/`WorkersRemoved`/`Reconnects` 与逐 Worker 的 `Workers []loconvert.WorkerMetric`（endpoint/状态/已服务任务数/连接时间）、`ExportCount`/`ExportTotalNs`/`ExportMaxNs`（导出耗时分布） |
 | `Close() error` | 幂等关闭引擎与 Runtime；首次关闭错误对后续所有调用返回（幂等且错误不丢失，A8） |
 
 `Metrics` 的累计计数器与时点快照不保证同一瞬间的全局一致：各计数器为独立原子读，`Workers[]` 在池锁下拷贝。`Workers[]` 在无池的单元测试中为 nil。导出耗时统计包含成功与失败的导出尝试。
 
-`RuntimeInfo`/`Metrics`/`Limits`/`Capabilities`/`FilterView` 都是根包的**纯值别名**（指向 `internal/engine` 的同名视图类型），不暴露 UNO 引用；`StreamConfig`/`HealthConfig`/`ReconnectPolicy` 是根包自有结构。`BuildID` 和 `Platform` 支持可信部署元数据，详见 §9。
+`RuntimeInfo`/`Metrics`/`WorkerMetric`/`Limits`/`Capabilities`/`FilterView` 都是根包的**纯值别名**（指向 `internal/engine` 的同名视图类型），不暴露 UNO 引用；`StreamConfig`/`HealthConfig`/`ReconnectPolicy` 是根包自有结构。`BuildID` 和 `Platform` 支持可信部署元数据，详见 §9。
 
 批量示例：
 
@@ -190,7 +190,7 @@ for _, r := range results {
 }
 ```
 
-流式（`ConvertStream`）：生产端通过 channel 逐项提交，消费端放慢即自动背压；`ctx` 取消停止派发。`ConvertIter` 是其 `iter.Seq2` 形式，`break` 取消剩余生产并释放 Worker/临时文件。
+`ConvertStream` 按输入顺序交付结果。已接收但未交付的请求最多为 `MaxWorkers + Prefetch` 项，包括校验失败和等待前序结果的项。关闭输入通道可正常收尾，取消 `ctx` 可能丢弃尚未交付的结果。`ConvertIter` 是其 `iter.Seq2` 形式，`break` 取消剩余生产并释放 Worker/临时文件。
 
 **批次取消与 Deadline 语义**：`ConvertBatch` 的 `ctx` 取消只停止**派发**——尚未派发的项标记为 `ctx` 错误，已派发的任务在派发时即与批次取消**解耦**（`context.WithoutCancel`），不会因批次取消而中止，而是收敛到自身 Deadline。该 Deadline 取**调用方剩余 Deadline**、`Request.Timeout`、`WorkerTimeout` 三者最严者：调用方 Deadline 在批次执行期间**仍然生效**，因此已派发任务不会超出调用方期限。若三者均未设置，已派发任务将运行到完成。需要“取消即中止在途任务”的语义时，请改用 `ConvertStream`/`ConvertIter`（其 `ctx` 直接贯穿执行）。
 
@@ -238,6 +238,8 @@ CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--pas
 
 引擎内部 `internal/engine.Error{Op, Code, Source, Err}` 用 16 个 `Code` / 15 个哨兵细分（`ENCRYPTED_DOCUMENT`/`WRONG_PASSWORD`/`IO`/`CONNECTION` 等，`INTERNAL` 为仅日志兜底、无业务哨兵），根包按固定优先级映射为上表 22 个公共码；`Op` 标识失败阶段（`stage/acquire/load/filter/export/close/validate/finalize/cleanup/reconnect/capabilities`）。`CodeIO` 在 `load` → `DOCUMENT_LOAD_FAILED`、`export`/`finalize` → `DOCUMENT_EXPORT_FAILED`，其余阶段 → `EXECUTION_UNKNOWN`；非引擎错误与未识别引擎码兜底为 `INTERNAL_ERROR`（Op 由调用方给出：convert/batch/capabilities/health/runtime）。映射实现见根包 `errors.go`。**CLI 与外部调用方只应匹配这 22 个公共码**，引擎内部码不是公共契约。
 
+共享目录不存在时，`New` 返回 `INVALID_CONFIG`，同时可用 `errors.Is(err, os.ErrNotExist)` 检查文件系统原因。重连期间，等待中的任务可先因自身截止时间到期而失败。如果所有 Worker 先耗尽恢复预算，则返回 `WORKER_UNHEALTHY`，错误链保留最后的恢复失败。即使该原因含有 `context.DeadlineExceeded` 或 `context.Canceled`，也应按公共错误码判断本次任务的结果。
+
 ## 6. 超时（A9）
 
 有效任务期限 = **调用方 `ctx` 剩余期限、`Request.Timeout`(L2)、`Timeout.TaskTimeout`(L3) 三者中最严格者**。超时任务一律摘除 Worker、不默认重试；摘除后由健康检查仲裁是否回池。密码/格式/IO/输出校验等请求级失败**立即回池保持可复用**（FR-08），不会让批量中的下一个任务等待健康检查周期。
@@ -281,6 +283,8 @@ LO_TEST_ENDPOINT=127.0.0.1:2002 LO_TEST_ENDPOINTS=127.0.0.1:2008,127.0.0.1:2009 
 见 [兼容性记录](compatibility.md)、[发布流程](release.md)、[流式与缓冲策略](streaming.md)、[部署契约](deployment.md)。
 
 ## 11. 预览、文本提取和采集
+
+`preview` 与 `extract` 支持 `~/` 路径。文件名以 `-` 开头时，可将 `--` 放在路径前。预览的输入和输出须指向不同文件。
 
 `Converter.Preview` 使用现有输入、输出与加载配置导出第一页 PDF，并关闭 Calc 整页工作表和 Impress 附加备注页。其 CLI 对应 `lo-convert preview SOURCE PREVIEW.pdf`。
 

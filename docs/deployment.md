@@ -51,7 +51,7 @@ soffice --headless --norestore --nodefault --nofirststartwizard \
 - 对源目录有读权限、对目标目录有写权限，导出临时文件与目标**同目录同 FS**（原子替换要求）；
 - 源/目标路径经目录白名单解析后传入（开启白名单时，`..` 穿越与符号链接目录按解析后的绝对路径判定）。
 
-配置 `Remote.SharedPaths` 可将客户端挂载根转换为 LO 主机的路径。SDK 将暂存目录解析为绝对路径，再按其实际位置匹配共享挂载。配置 `Remote.TransferFiles` 可通过 SSH 隧道传输 UNO 输入输出回调数据，客户端路径由 SDK 打开和发布。CLI 使用 `--remote --ssh-address HOST:22 --ssh-user USER --ssh-key KEY --ssh-known-hosts FILE --transfer-files`。
+配置 `Remote.SharedPaths` 可将客户端挂载根转换为 LO 主机的路径。SDK 将暂存目录解析为绝对路径，再按其实际位置匹配共享挂载。配置 `Remote.TransferFiles` 可通过 SSH 隧道传输 UNO 输入输出回调数据，客户端路径由 SDK 打开和发布。CLI 使用 `--remote --ssh-address HOST:22 --ssh-user USER --ssh-key KEY --ssh-known-hosts FILE --transfer-files`。CLI 使用 SSH 时，`--endpoint` 或 `LO_ENDPOINT` 应指定网关可达的 `host:port`。与本机 `pipe://NAME` 同时使用会在启动前返回退出码 1。
 
 ## 3. 临时目录与配额
 
@@ -66,7 +66,8 @@ soffice --headless --norestore --nodefault --nofirststartwizard \
 
 - 默认 10s 周期探活、5s 超时、连续 3 次失败触发重连；重连全量重建会话对象链与能力表，并通过「可接受新加载」探针（Desktop 组件计数为 0）才回池。
 - 探针发现**未重启的同一 LO 仍有残留文档**时，Worker 保持摘除、不放行新任务：**Remote 模式**需部署系统 kill-restart Runtime（SDK 只关连接、不杀远程进程）；**Standalone 模式**由 SDK 管理自有进程（按 `RestartLimit` 重启、进程组回收），重启次数耗尽后该 worker 保持下线并记录结构化日志。
-- 重连次数或总窗口任一耗尽 → 公共错误码 `WORKER_UNHEALTHY`（引擎内部 `WORKER_UNAVAILABLE`），等待外部编排恢复；不会无限挂起、不会静默丢弃任务。
+- 默认最多重连 3 次。首次立即拨号，前两次失败后依次等待 200 ms 和 400 ms。拨号、探测和等待共用 30 s 的 `TotalWindow`。自定义传输必须响应传入的 `ctx`。计划内 RSS 回收的进程重启时间单独计算。
+- 重连次数或总窗口任一耗尽时，对应 Worker 下线。所有 Worker 都下线后，等待任务返回公共错误码 `WORKER_UNHEALTHY`（引擎内部 `WORKER_UNAVAILABLE`），错误链保留重连次数和最后的失败原因。
 - 超时任务一律摘除。`Config.Retry` 仅重放租用后确认连接中断、尚未调用 LibreOffice 的文件型任务，且要求另一个空闲 Worker。
 
 ## 4.1 加密文档与密码（部署侧注意）

@@ -25,7 +25,7 @@ go run ./examples scenes      # 列出全部场景
 | `stream-io` | `SourceReader` + `DestinationWriter` 字节流输入输出；说明 LO 侧仍需 `file://` staging |
 | `filter-data` | 按文档类型的个性化导出参数：`Request.FilterData`（`PageRange`/`Quality`/`ExportBookmarks`）编码为 `sequence<PropertyValue>`；根包另有类型化助手 `loconvert.PDFExportOptions` |
 | `batch` | `ConvertBatch` 等长同序、单项失败落在 `Result.Err`（其中一个请求故意指向不存在的文件） |
-| `pipeline` | `ConvertStream` 提交 20 个请求 + 慢消费，演示逐项产出与背压；注释说明 `ctx` 取消行为 |
+| `pipeline` | `ConvertStream` 提交 20 个请求，慢消费时最多接收 `MaxWorkers + Prefetch` 个未交付项，生产者监听 `ctx.Done()` |
 | `iter` | `ConvertIter`（`iter.Seq2`），消费 3 个后 `break` 取消剩余生产与在途任务（取消传播中止在途调用，出现 `CONNECTION` 日志属预期） |
 | `capabilities` | `Runtime` / `Capabilities` / Filter 表 / `RefreshCapabilities`，BuildID/Platform 恒空的原因（无稳定远端 UNO 来源，PRD H8） |
 | `options` | 生产级配置（根包 `With*` 选项）：`WithLogger`、`WithTaskTimeout`、`WithHealthCheck`、`WithReconnectPolicy`、`WithLimits` 目录白名单与大小上限、缓冲/spill/配额、`WithTempDir`；非法值在 `New` 即拒绝 |

@@ -265,3 +265,22 @@ go test ./internal/engine -run '^$' -bench '^BenchmarkCopyExport$' -benchtime=30
 | RSS 健康仲裁 | `TestRSSProbeFailureThreshold` 用可控探针验证阈值为 2 时，定时采样和任务归还后均在第二次连续失败时重连。故障摘除后首次探测失败即重连 |
 
 修复后 `make check` 在 Go 1.26.0 和 1.27.5 上的语句覆盖率分别为 86.4% 和 86.5%，lint 和 race 通过。`make purego`、`make cross` 与 Windows amd64 测试二进制交叉编译通过。
+
+<a id="bounded-stream-reconnect-2026-12-13"></a>
+
+### 8.2 流式背压和重连复测（2026-12-13）
+
+在 macOS arm64 上验证基于 `2193742` 的本地工作区。Go 1.27.5 修改前的 `make cover-check` 为 86.4%。修改后 Go 1.26.0 与 1.27.5 的 `make check` 均通过，语句覆盖率均为 86.7%，lint 为 0 项。`make purego`、`make cross` 及 Windows amd64 全包测试二进制交叉编译通过。
+
+| 回归用例 | 修改前 | 修改后 |
+| --- | --- | --- |
+| `TestConvertStreamSlowFirstRequest`，2 个 Worker，预取 1 项 | 首项阻塞时已读完 6 项 | 只接收 3 项，解阻后依次返回全部 6 项 |
+| `TestConvertStreamValidationBackpressure`，1 个 Worker，默认预取 2 项 | 首项阻塞时已读完 8 项 | 只接收 3 项，最终只计入 1 次转换 |
+| `TestReconnectBackoffSequence`，初始等待 1 s，倍数 2 | 3 次重连分别在 0、2、6 s 启动 | 分别在 0、1、3 s 启动，耗尽后保留拨号错误 |
+| `TestReconnectTotalWindowBoundsIO`，总窗口 150 ms | 阻塞拨号等待 15 s，阻塞探测等待 5 s | 两种情况均在 150 ms 结束，探测失败时释放新会话 |
+
+表中时序由 `testing/synctest` 虚拟时钟控制。Go 1.26.0 下对流式窗口、取消、重连、URP 迟到回复、握手和进程监督的定向测试执行 `-race -count=100`，全部通过。§2 记录的 `TestCallContextCancel` 现通过 `synctest.Wait()` 等待读取完成，握手测试直接等待协商完成信号。
+
+使用 Go 1.27.5 和独立的本机无界面实例，LibreOffice 26.8.3.1（252 个 Filter）及 26.2.7.2（251 个 Filter）各通过 31 个 `TestM2`、`TestVersionMatrix` 和非破坏性 `TestIntegration` 顶层测试，另各通过一次独立的 `TestIntegrationPipe`。两个版本均通过 100 项慢消费、不同密码的有序转换、提前结束迭代、RSS 回收及并发转换。CLI 通过本机管道读取 `~/` 下的 DOCX，`preview` 生成带 PDF 签名的文件，`extract` 返回含非空文本的 JSON 数组。
+
+本轮未重跑破坏性断链、跨主机 SSH、Windows 实机或 1000 次长稳测试，也未运行 GitHub Actions。

@@ -44,6 +44,10 @@
 
 ### 修复（Fixed）
 
+- `ConvertStream` 和 `ConvertIter` 对等待交付的请求统一限流。首项阻塞时，后续结果和校验错误合计受 `MaxWorkers + Prefetch` 约束。
+- Worker 首次重连立即拨号，首次失败后等待 `InitialInterval`。总时限覆盖拨号、探测和退避。所有 Worker 下线后，等待任务保留最后的恢复错误。
+- 启动失败按错误类型分类，共享目录解析保留文件系统错误。`Metrics.Workers` 可通过 `loconvert.WorkerMetric` 引用，`WritePrometheus` 检测短写。
+- `preview` 和 `extract` 复用文件参数解析。CLI 拒绝同时指定本机管道和 SSH 网关。
 - 读取器型转换分阶段申请暂存配额，支持并行读取和加载。配额紧张时仍给单项导出留足可用空间。
 - 文件与回调通道均按配置分块写出，保留短写和输入读取错误的原始原因。
 - 文档关闭失败时摘除 Worker 并重新探活。若任务已有错误，调用方仍可识别原始错误。

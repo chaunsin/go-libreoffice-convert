@@ -101,7 +101,7 @@ func main() {
   }.FilterData()
   ```
 - **结构化错误分类**：错误统一封装为 `*loconvert.Error`，保留完整的底层调用因果链。按公开错误码匹配用 `errors.Is(err, &loconvert.Error{Code: loconvert.ErrDocumentLoad})`（`ErrorCode` 是字符串类型，须包装成 `*Error` 才能用于 `errors.Is`）。
-- **批量与流式处理**：提供 `ConvertBatch`（并行批量转换）、`ConvertStream`（`<-chan *Request` → `<-chan *Result` 的流式管道，逐项流控）与 `ConvertIter`（按需迭代）；字节流通过 `Request.SourceReader` / `Request.DestinationWriter` 字段传入。
+- **批量与流式处理**：提供 `ConvertBatch`（并行批量转换）、`ConvertStream`（`<-chan *Request` → `<-chan *Result` 的流式管道，按序交付，最多同时保留 `MaxWorkers + Prefetch` 项）与 `ConvertIter`（按需迭代）；字节流通过 `Request.SourceReader` / `Request.DestinationWriter` 字段传入。
 
 > **完整代码示例**：[examples/](examples/README.md) 提供了 15 个可直接运行的场景（包含流式管道、批量多密码、自定义交互策略、能力探测、监控指标与 Worker 调优等）：
 > ```sh
@@ -146,6 +146,8 @@ lo-convert --version
 ### 参数与行为说明
 
 - `--remote` 连接已运行的 LibreOffice，`--endpoint` 接受 `host:port` 或 `pipe://NAME`，默认 `127.0.0.1:2002`，可由 `LO_ENDPOINT` 覆盖。`--timeout` 默认 90s。全局选项放在子命令之前。
+- 通过 SSH 连接时，同时指定 `--remote --ssh-address HOST:22 --ssh-user USER --ssh-key FILE --ssh-known-hosts FILE`，再按需加 `--transfer-files`。`pipe://NAME` 指向本机，CLI 会拒绝同时指定 SSH 网关。
+- `convert`、`preview` 和 `extract` 都支持 `~/` 和 `--` 后的文件名。`convert` 与 `preview` 会在启动 LibreOffice 前拒绝输入和输出指向同一文件的请求。
 - `serve --workers N` 设置本地 LibreOffice 进程数，默认 1。Remote 模式按端点数量确定并发度。服务仅监听回环 IP，输入和输出各限 64 MiB。详见[部署契约](docs/deployment.md)。
 - **密码安全**：当密码包含特殊字符或不希望出现在命令行历史中时，可使用 `-P`/`--password-file` 从文件读取密码：`convert` 仅读取文件首行（支持环境变量 `LO_PASSWORD` 兜底），`batch` 按 `FILE` 顺序逐行读取（每行对应一个文件，空行表示无密码）。文件权限须为 `0600`（group/other 位非零即报错退出，`-` 读 stdin 不适用）；密码仅作为属性直接传给同机 LibreOffice，SDK 不在本地解密、不落盘、不打印日志。
 - **退出状态码**：

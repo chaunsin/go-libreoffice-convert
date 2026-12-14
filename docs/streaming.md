@@ -30,10 +30,10 @@ L2 与 L3 共用磁盘暂存和配额流程，按实际输入字节数归类指�
 | `ConvertIter(ctx, iter.Seq[*Request]) iter.Seq2[*Result, error]` | 迭代器 | `ConvertStream` 的薄适配；break 出循环即取消生产与在途任务 |
 | `ConvertBatch(ctx, []*Request) ([]*Result, error)` | 切片 | 小批量便利接口；等长同序，单项失败不中断 |
 
-- **背压**：输入读取、任务派发、结果写出都受通道容量约束；消费端放慢速度会反向压住生产端，不会堆积全量结果。
-- **取消**：`ctx` 取消停止生产 goroutine 与派发，并通过取消传播中止在途任务（以 context 错误返回，已排入执行器的结果仍会被排空后再关闭输出通道）；「在途任务脱离批次取消、按各自期限收敛，未派发项标记 context 错误」属于 `ConvertBatch` 语义。
+- **背压**　每条流最多接收 `MaxWorkers + Prefetch` 个尚未交付的请求。排队项、执行中的转换、已经完成但仍在等待前序结果的项都计入上限。例如 2 个 Worker、预取 1 项时，即使第一个转换阻塞，SDK 也只会从输入通道接收 3 项。调用方自行缓冲在输入通道的请求另计。
+- **取消**　取消 `ctx` 会停止继续读取，并通知在途转换退出。尚未交付的结果可能被丢弃。生产者发送时也要监听 `ctx.Done()`。需要收齐所有结果时，关闭输入通道并持续读取输出，或使用 `ConvertBatch`。
 - **关闭语义**：关闭输入 channel 正常结束流；**已 `Close` 的 Converter 恰好发一条 `Result{Err: SDK_CLOSED}` 后关闭结果通道**（与 `ConvertBatch` 的整体不可用口径对齐）。
-- **逐项错误**：单项失败随对应 `Result.Err` 返回，不中断整个流；根包校验失败的项**不送入引擎**（避免污染 `Metrics` 与日志），按输入序号保序归并并保留**原始根包错误**。
+- **逐项错误**：单项失败随对应 `Result.Err` 返回，不中断整个流；根包校验失败的项仍按输入顺序返回原始错误，跳过转换执行，不计入 `TasksStarted`，也不写转换日志。
 - **每请求独立密码**：`Request.Password` 随每个请求进入它自己的加载属性，流式中可混合明文文件与不同密码的加密文件（实测 `ConvertStream` 三文件不同密码全部成功）。
 - CLI `batch` 复用同一流式管道，不另实现批量路径（FR-19）。
 
@@ -61,7 +61,7 @@ L2 与 L3 共用磁盘暂存和配额流程，按实际输入字节数归类指�
 | `WithMaxTempFileSize(n)` | 256 MiB | 单 staged 输入上限 |
 | `WithTempFileQuota(n)` | 1 GiB | 全局 staging 字节配额（含导出临时文件计费）、背压触发点 |
 | `WithTempDir(path)` | 自动创建 0700 子目录 | 私有 staging 目录（指定时须存在、可写、权限 0700） |
-| `WithStreamPrefetch(n)` | `2` | 流式结果预取/缓冲深度（与 `MaxWorkers` 解耦，非并发度）；`≥ 0` 合法，零值使用默认 `2` |
+| `WithStreamPrefetch(n)` | `2` | 额外预取的请求数。非负，零值使用默认 `2`，与实际 Worker 数之和必须能用 `int` 表示 |
 | `WithExportWatchInterval(d)` | `100ms` | 导出看门狗初始轮询间隔（`≥ 1ms`，零值使用默认 `100ms`；稳定后指数退避至 `1s`，B7） |
 
 非法值在 `New()` 阶段报 `INVALID_CONFIG`（AC-013）：根包配置各字段须 `≥ 0`（零值保留引擎默认），`BufferSize ≤ 8 MiB`、`SpillThreshold > 0` 时须 `≥ 生效 StreamBufferSize`、`ExportWatchInterval > 0` 时须 `≥ 1ms`。
@@ -83,7 +83,7 @@ AC-030 新增的累计计数器与时点快照，**根包公共 API**：`loconve
 | `QueueDepth` / `ActiveTasks` | 时点快照：单次 `Convert` 有界准入队列当前等待数 / 全部入口当前在飞任务数 |
 | `WorkersIdle` / `WorkersBusy` / `WorkersUnhealthy` / `WorkersReconnecting` / `WorkersRemoved` | 时点快照：池内各状态 Worker 数量 |
 | `Reconnects` | 启动以来 Worker 成功重连累计次数 |
-| `Workers` | 时点快照：逐 Worker 明细（`[]WorkerMetric`：`Endpoint` / `State` / `Tasks` / `ConnectedAt`；无池的单元测试中为 `nil`） |
+| `Workers` | 时点快照：逐 Worker 明细（`[]loconvert.WorkerMetric`：`Endpoint` / `State` / `Tasks` / `ConnectedAt`；无池的单元测试中为 `nil`） |
 | `ExportCount` / `ExportTotalNs` / `ExportMaxNs` | 导出阶段耗时分布摘要（含成功与失败尝试的次数 / 总纳秒 / 最大纳秒） |
 
 ## 7. 实测资源上界（AC-030，摘要）

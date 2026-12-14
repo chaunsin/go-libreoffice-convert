@@ -1392,7 +1392,7 @@ const (
 
 `String()` 返回 `"unknown"`/`"succeeded"`/`"failed"`/`"canceled"`，非法值一律 `"unknown"`。成功（无错误）必为 `TaskSucceeded`。
 
-**Unknown 判定口径**（引擎 `taskStatus`，`internal/engine/task.go`）：
+**Unknown 判定口径**（引擎 `(*Error).taskStatus`，`internal/engine/task.go`）：
 
 | 条件 | 终态 |
 | --- | --- |
@@ -1400,6 +1400,8 @@ const (
 | `storeToURL` **即将派发**（标志在调用前置位；连接已断导致请求未发出即失败也计入，方向偏保守），op ∈ {export, close, finalize} 且引擎码 ∈ {TIMEOUT, CONNECTION, PROTOCOL, CLEANUP_FAILED} | **Unknown**（优先级高于 Canceled/Failed：即使 `ctx` 取消，远端导出也可能已生效） |
 | 其余情形中错误链含 `context.Canceled` | Canceled |
 | 其余失败（派发前失败、IO/输出校验等确定性失败） | Failed |
+
+> **2026-12-13 实现补充**　Worker 全部下线时，`WORKER_UNHEALTHY` 的错误链可能包含后台重连的取消或超时。这种取消属于恢复流程，等待任务的终态为 `TaskFailed`。调用方主动取消任务仍按上表处理。
 
 Unknown 表示远端效果无法确认——输出文件可能已生成或部分生成，调用方**不应盲目重试**，应先检查目标路径再决定后续动作。Remote 模式下尤其如此：转换请求已经发送，但 SSH 或 UNO 连接中途断开时，Go 端无法确认远程执行结果。其中 `finalize` 阶段的 Unknown 语义是**本地目标写入不确定**：此时远端导出已成功确认（输出文件已生成并通过校验），不确定来源是 `ctx` 取消及 `DestinationWriter` 返回的 EOF/网络等连接类错误，与 `export`/`close` 阶段的「远端效果不确定」相区分。引擎对不确定失败仍按 FR-08 排空/回收 Worker，交健康检查仲裁。
 
