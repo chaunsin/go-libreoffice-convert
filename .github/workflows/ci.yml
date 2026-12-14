@@ -143,15 +143,35 @@ jobs:
       - name: Version matrix + non-destructive integration tests
         env:
           LO_TEST_ENDPOINT: 127.0.0.1:2002
+          LO_TEST_SOFFICE: ${{ steps.soffice.outputs.path }}
           LO_VERSION: ${{ matrix.lo.version }}
         run: |
           set -o pipefail
-          go test ./internal/uno ./internal/engine \
+          go test -p 1 ./internal/uno ./internal/engine . \
             -run 'TestM2|TestVersionMatrix|TestIntegration' \
             -skip 'TestIntegrationReconnectLifecycle|TestStabilityMidFlightDisconnect' \
             -v -count=1 -timeout 20m 2>&1 | tee /tmp/lo-matrix.log
           echo "### LO $LO_VERSION (${{ matrix.lo.mode }})" >> "$GITHUB_STEP_SUMMARY"
           grep -E 'MATRIX RESULT|^ok|^FAIL' /tmp/lo-matrix.log >> "$GITHUB_STEP_SUMMARY" || true
+      - name: UNO pipe integration (isolated local acceptor)
+        env:
+          SOFFICE: ${{ steps.soffice.outputs.path }}
+        run: |
+          set -euo pipefail
+          profile="$(mktemp -d /tmp/lo-ci-pipe.XXXXXXXX)"
+          name="lo-ci-pipe-$GITHUB_RUN_ID-$RANDOM"
+          socket="/tmp/OSL_PIPE_$(id -u)_$name"
+          setsid "$SOFFICE" --headless --norestore --nodefault --nofirststartwizard \
+            "-env:UserInstallation=file://$profile" \
+            "--accept=pipe,name=$name;urp;StarOffice.ComponentContext" &
+          pid=$!
+          trap 'kill -- "-$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
+          for _ in $(seq 1 60); do
+            if [[ -S "$socket" ]]; then break; fi
+            sleep 1
+          done
+          [[ -S "$socket" ]]
+          LO_TEST_ENDPOINT="pipe://$name" go test . -run '^TestIntegrationPipe$' -v -count=1 -timeout 2m
       - name: Stability + benchmark smoke (small N)
         env:
           LO_TEST_ENDPOINT: 127.0.0.1:2002
@@ -311,6 +331,13 @@ jobs:
       - name: Run Windows output branch tests (engine)
         shell: bash
         run: go test ./internal/engine -run 'TestReplaceFileWindows|TestSyncDirWindows' -v -count=1
+      - name: Verify graceful shutdown rejects a foreign Windows peer (standalone)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_name=TestWindowsGracefulShutdownRefusesForeignPeer
+          go test ./internal/runtime/standalone -run "^${test_name}$" -v -count=1 | tee "$RUNNER_TEMP/windows-shutdown.log"
+          grep -q "^--- PASS: ${test_name} " "$RUNNER_TEMP/windows-shutdown.log"
 
   # Remote + SSH end-to-end (FR-05 / AC-120). transport/ssh_test.go proves the
   # tunnel layer against an in-process server; this job proves a real sshd with
@@ -388,6 +415,34 @@ jobs:
           done
           echo "URP endpoint 2004 did not open" >&2
           exit 1
+      - name: Start a LibreOffice peer with an isolated filesystem view
+        run: |
+          set -euo pipefail
+          soffice=$(find /opt /usr -name soffice -type f -path '*/program/*' 2>/dev/null | head -1)
+          test -n "$soffice"
+          sdk_dir="$(mktemp -d /tmp/lo-sdk-only.XXXXXXXX)"
+          visible_dir="$(mktemp -d /tmp/lo-shadow.XXXXXXXX)"
+          runtime_dir="$(mktemp -d /tmp/lo-isolated.XXXXXXXX)"
+          cp testdata/sample.docx "$sdk_dir/input.docx"
+          sudo chown nobody:nogroup "$runtime_dir"
+          sudo unshare --mount --propagation private sh -ec '
+            mount --bind "$1" "$2"
+            test ! -e "$2/input.docx"
+            cd "$3"
+            exec runuser -u nobody -- env HOME="$3" "$4" \
+              --headless --norestore --nodefault --nofirststartwizard \
+              "-env:UserInstallation=file://$3/profile" \
+              "--accept=socket,host=127.0.0.1,port=2005;urp;StarOffice.ComponentContext"
+          ' _ "$visible_dir" "$sdk_dir" "$runtime_dir" "$soffice" &
+          for _ in $(seq 1 90); do
+            if (echo > /dev/tcp/127.0.0.1/2005) 2>/dev/null; then break; fi
+            sleep 1
+          done
+          (echo > /dev/tcp/127.0.0.1/2005) 2>/dev/null
+          {
+            echo "LO_TEST_SSH_ISOLATED_ENDPOINT=127.0.0.1:2005"
+            echo "LO_TEST_SSH_ISOLATED_DIR=$sdk_dir"
+          } >> "$GITHUB_ENV"
       - name: Run SSH end-to-end test
         env:
           LO_TEST_SSH_E2E: '1'
