@@ -48,7 +48,7 @@ func TestIntegrationProbeRealLOContainers(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path := storeRealContainer(t, ctx, s, dir, tc.file, tc.filter, tc.password)
+			path := storeRealContainer(ctx, t, s, dir, tc.file, tc.filter, tc.password)
 
 			info, err := os.Stat(path)
 			if err != nil {
@@ -79,7 +79,7 @@ func TestIntegrationCorruptLegacyDocIsIO(t *testing.T) {
 	s, ctx, done := realOfficeSession(t, endpoint)
 	defer done()
 
-	path := storeRealContainer(t, ctx, s, dir, "corrupt.doc", "MS Word 97", "")
+	path := storeRealContainer(ctx, t, s, dir, "corrupt.doc", "MS Word 97", "")
 
 	done() // close the fixture session before starting the converter pool
 
@@ -127,7 +127,7 @@ func TestIntegrationEncryptedLegacyDocViaInteraction(t *testing.T) {
 	s, ctx, done := realOfficeSession(t, endpoint)
 	defer done()
 
-	path := storeRealContainer(t, ctx, s, dir, "enc-legacy.doc", "MS Word 97", "secret")
+	path := storeRealContainer(ctx, t, s, dir, "enc-legacy.doc", "MS Word 97", "secret")
 	if container.ProbeEncrypted(path) {
 		t.Fatal("encrypted legacy .doc is not expected to carry EncryptionInfo")
 	}
@@ -164,7 +164,7 @@ func TestIntegrationEncryptedLegacyDocViaInteraction(t *testing.T) {
 
 // storeRealContainer asks a live office to write one document so the probe is
 // exercised against genuine containers rather than hand-crafted byte layouts.
-func storeRealContainer(t *testing.T, ctx context.Context, s *uno.Session, dir, name, filter, password string) string {
+func storeRealContainer(ctx context.Context, t *testing.T, s *uno.Session, dir, name, filter, password string) string {
 	t.Helper()
 
 	doc, err := s.LoadComponent(ctx, "private:factory/swriter", []any{

@@ -6,11 +6,38 @@ package loconvert
 import (
 	"errors"
 	"log/slog"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/transport"
 )
+
+func TestReconnectBackoffFactor(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		factor float64
+		valid  bool
+	}{
+		{"constant", 1, true},
+		{"exponential", 2, true},
+		{"decreasing", 0.5, false},
+		{"NaN", math.NaN(), false},
+		{"infinite", math.Inf(1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{Reconnect: ReconnectPolicy{
+				MaxAttempts: 2, InitialInterval: time.Second, BackoffFactor: tc.factor,
+				MaxInterval: time.Minute, TotalWindow: time.Minute,
+			}}
+
+			err := cfg.validate()
+			if (err == nil) != tc.valid || (err != nil && !errors.Is(err, &Error{Code: ErrInvalidConfig})) {
+				t.Fatalf("factor %v: err = %v, want valid=%v", tc.factor, err, tc.valid)
+			}
+		})
+	}
+}
 
 func TestConfigValidate(t *testing.T) {
 	valid := []Config{

@@ -204,9 +204,9 @@ func TestSessionCloseLogsReleaseFailure(t *testing.T) {
 	f := newFakeTransport()
 	f.closeErr = errors.New("socket gone")
 
-	s, err := newSession(context.Background(), f, initialObjectName, slog.New(slog.NewTextHandler(&buf, nil)))
+	s, err := NewSessionWithTransport(context.Background(), f, initialObjectName, slog.New(slog.NewTextHandler(&buf, nil)))
 	if err != nil {
-		t.Fatalf("newSession: %v", err)
+		t.Fatalf("NewSessionWithTransport: %v", err)
 	}
 
 	f.releaseErr = errors.New("release failed")
@@ -226,7 +226,7 @@ func TestSessionBootstrapRejectsNullInitialObject(t *testing.T) {
 		return unotype.Any{Type: unotype.TypeVoid}, nil, nil
 	}
 
-	_, err := newSession(context.Background(), f, initialObjectName, discardLogger())
+	_, err := NewSessionWithTransport(context.Background(), f, initialObjectName, discardLogger())
 	if !errors.Is(err, ErrUnsupportedInterface) {
 		t.Fatalf("error = %v, want ErrUnsupportedInterface", err)
 	}
@@ -242,7 +242,7 @@ func TestSessionBootstrapRejectsWrongInitialType(t *testing.T) {
 		return anyOf(XComponentContext, "ctx-1"), nil, nil
 	}
 
-	_, err := newSession(context.Background(), f, initialObjectName, discardLogger())
+	_, err := NewSessionWithTransport(context.Background(), f, initialObjectName, discardLogger())
 	if err == nil || !strings.Contains(err.Error(), XInterface.Name) {
 		t.Fatalf("error = %v, want a type mismatch mentioning XInterface", err)
 	}
@@ -257,7 +257,7 @@ func TestSessionBootstrapPropagatesCallError(t *testing.T) {
 	f := newFakeTransport()
 	f.handle = func(fakeCall) (any, []any, error) { return nil, nil, boom }
 
-	_, err := newSession(context.Background(), f, initialObjectName, discardLogger())
+	_, err := NewSessionWithTransport(context.Background(), f, initialObjectName, discardLogger())
 	if !errors.Is(err, boom) {
 		t.Fatalf("error = %v, want %v", err, boom)
 	}
@@ -277,7 +277,7 @@ func TestSessionContextNotAComponentContext(t *testing.T) {
 		return unotype.Any{Type: unotype.TypeVoid}, nil, nil
 	}
 
-	_, err := newSession(context.Background(), f, initialObjectName, discardLogger())
+	_, err := NewSessionWithTransport(context.Background(), f, initialObjectName, discardLogger())
 	if !errors.Is(err, ErrUnsupportedInterface) {
 		t.Fatalf("error = %v, want ErrUnsupportedInterface", err)
 	}
@@ -812,7 +812,7 @@ func TestResolveInitialProtocolErrorPreservesCause(t *testing.T) {
 		return unotype.Any{Type: unotype.TypeVoid}, nil, nil
 	}
 
-	_, err := newSession(context.Background(), tr, initialObjectName, discardLogger())
+	_, err := NewSessionWithTransport(context.Background(), tr, initialObjectName, discardLogger())
 	if !errors.Is(err, urp.ErrProtocol) {
 		t.Fatalf("err = %v, want urp.ErrProtocol", err)
 	}
@@ -840,9 +840,9 @@ func discardLogger() *slog.Logger {
 func testSession(t *testing.T, f *fakeTransport) *Session {
 	t.Helper()
 
-	s, err := newSession(context.Background(), f, initialObjectName, discardLogger())
+	s, err := NewSessionWithTransport(context.Background(), f, initialObjectName, discardLogger())
 	if err != nil {
-		t.Fatalf("newSession: %v", err)
+		t.Fatalf("NewSessionWithTransport: %v", err)
 	}
 
 	return s

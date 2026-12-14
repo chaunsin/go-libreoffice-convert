@@ -10,6 +10,10 @@ import (
 	"testing"
 )
 
+type shortMetricWriter struct{}
+
+func (shortMetricWriter) Write(p []byte) (int, error) { return len(p) - 1, nil }
+
 func TestPrometheusMetrics(t *testing.T) {
 	client := newFakeEngineConverter(t)
 
@@ -31,6 +35,10 @@ func TestPrometheusMetrics(t *testing.T) {
 
 	if strings.Contains(metrics.String(), "127.0.0.1") {
 		t.Fatal("metrics exposed a worker endpoint")
+	}
+
+	if err := client.WritePrometheus(shortMetricWriter{}); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("partial metrics write = %v, want ErrShortWrite", err)
 	}
 
 	reader, writer := io.Pipe()

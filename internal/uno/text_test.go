@@ -327,12 +327,12 @@ func TestIntegrationExtractTextSections(t *testing.T) {
 
 			closeable, err := doc.QueryInterface(ctx, XCloseable)
 			if err != nil {
-				call(t, ctx, doc, Dispose)
+				call(ctx, t, doc, Dispose)
 				t.Fatal(err)
 			}
 
 			defer func() { _ = closeable.Release() }()
-			defer call(t, ctx, closeable, Close, false)
+			defer call(ctx, t, closeable, Close, false)
 
 			got, err := doc.ExtractText(ctx, 4096)
 			if err != nil || !slices.Equal(got, sample.want) {

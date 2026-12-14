@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,8 +20,8 @@ import (
 // fakeSession is a scripted Session for state-machine tests.
 type fakeSession struct {
 	probeErr error
-	probes   atomicCount
-	closed   atomicCount
+	probes   atomic.Int64
+	closed   atomic.Int64
 }
 
 func (f *fakeSession) Probe(context.Context) error {
@@ -37,18 +38,6 @@ func (f *fakeSession) RefreshCapabilities(context.Context) (*uno.Capabilities, e
 }
 
 func (f *fakeSession) Close() error { f.closed.Add(1); return nil }
-
-type atomicCount struct {
-	v atomic.Int64
-}
-
-func (a *atomicCount) Add(i int64) int64 {
-	return a.v.Add(i)
-}
-
-func (a *atomicCount) Value() int64 {
-	return a.v.Load()
-}
 
 func TestAcquireReleaseCycle(t *testing.T) {
 	p, err := New(context.Background(), []string{"127.0.0.1:1"}, WithDial(dialer(&fakeSession{})))
@@ -79,34 +68,36 @@ func TestAcquireReleaseCycle(t *testing.T) {
 }
 
 func TestAcquireWaitsForRelease(t *testing.T) {
-	p, err := New(context.Background(), []string{"127.0.0.1:1"}, WithDial(dialer(&fakeSession{})))
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	defer func() { _ = p.Close() }()
+	synctest.Test(t, func(t *testing.T) {
+		p, err := New(context.Background(), []string{"127.0.0.1:1"}, WithDial(dialer(&fakeSession{})))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer func() { _ = p.Close() }()
 
-	w, err := p.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
+		w, err := p.Acquire(context.Background())
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
 
-	if _, aerr := p.Acquire(ctx); !errors.Is(aerr, context.DeadlineExceeded) {
-		t.Fatalf("second Acquire error = %v, want context deadline", aerr)
-	}
+		if _, aerr := p.Acquire(ctx); !errors.Is(aerr, context.DeadlineExceeded) {
+			t.Fatalf("second Acquire error = %v, want context deadline", aerr)
+		}
 
-	p.Release(w)
+		p.Release(w)
 
-	got, err := p.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("Acquire after release: %v", err)
-	}
+		got, err := p.Acquire(context.Background())
+		if err != nil {
+			t.Fatalf("Acquire after release: %v", err)
+		}
 
-	if got != w {
-		t.Fatal("a different worker was leased")
-	}
+		if got != w {
+			t.Fatal("a different worker was leased")
+		}
+	})
 }
 
 func TestAcquireIsFIFO(t *testing.T) {
@@ -239,7 +230,7 @@ func TestRSSProbeFailureThreshold(t *testing.T) {
 				synctest.Wait()
 
 				if tc.wantProbes > 1 {
-					if stats := p.Stats(); stats.Idle != 1 || stats.Reconnects != 0 || broken.probes.Value() != 1 {
+					if stats := p.Stats(); stats.Idle != 1 || stats.Reconnects != 0 || broken.probes.Load() != 1 {
 						t.Fatalf("after first failed probe: %+v, want idle without reconnect", stats)
 					}
 
@@ -247,8 +238,8 @@ func TestRSSProbeFailureThreshold(t *testing.T) {
 					synctest.Wait()
 				}
 
-				if stats := p.Stats(); stats.Idle != 1 || stats.Reconnects != 1 || broken.probes.Value() != tc.wantProbes {
-					t.Fatalf("got probes=%d stats=%+v, want reconnect after %d probes", broken.probes.Value(), stats, tc.wantProbes)
+				if stats := p.Stats(); stats.Idle != 1 || stats.Reconnects != 1 || broken.probes.Load() != tc.wantProbes {
+					t.Fatalf("got probes=%d stats=%+v, want reconnect after %d probes", broken.probes.Load(), stats, tc.wantProbes)
 				}
 			})
 		})
@@ -296,17 +287,19 @@ func TestCloseUnblocksAcquire(t *testing.T) {
 }
 
 func TestNewDialTimeoutBoundsBackgroundContext(t *testing.T) {
-	start := time.Now()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
 
-	_, err := New(context.Background(), []string{"127.0.0.1:1"},
-		WithDial(blackHoleDial), WithDialTimeout(100*time.Millisecond))
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("New error = %v, want context deadline exceeded", err)
-	}
+		_, err := New(context.Background(), []string{"127.0.0.1:1"},
+			WithDial(blackHoleDial), WithDialTimeout(100*time.Millisecond))
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("New error = %v, want context deadline exceeded", err)
+		}
 
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("New took %v with a Background context, want bounded by DialTimeout", elapsed)
-	}
+		if elapsed := time.Since(start); elapsed != 100*time.Millisecond {
+			t.Fatalf("New took %v, want the 100ms DialTimeout", elapsed)
+		}
+	})
 }
 
 func TestNewDialFailureClosesEarlierSessions(t *testing.T) {
@@ -324,7 +317,7 @@ func TestNewDialFailureClosesEarlierSessions(t *testing.T) {
 		t.Fatalf("New error = %v, want context deadline exceeded", err)
 	}
 
-	if first.closed.Value() == 0 {
+	if first.closed.Load() == 0 {
 		t.Fatal("session dialed before the failure was not closed")
 	}
 }
@@ -379,10 +372,6 @@ func TestCloseDoesNotHoldPoolLock(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 }
-
-type ioDiscard struct{}
-
-func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }
 
 // blockingRefreshSession blocks inside RefreshCapabilities until gate closes,
 // to prove the pool lock is not held across the refresh round-trip (M3).
@@ -639,7 +628,7 @@ func TestRecycleAfterMaxTasks(t *testing.T) {
 		t.Fatalf("dial count = %d, want >= 2 after recycling", d.count())
 	}
 
-	if d.session(0).closed.Value() == 0 {
+	if d.session(0).closed.Load() == 0 {
 		t.Fatal("recycled connection was not closed")
 	}
 
@@ -857,89 +846,15 @@ func TestCloseJoinsSessionErrors(t *testing.T) {
 
 	wg.Wait()
 
-	if s1.closed.Value() != 1 || s2.closed.Value() != 1 {
-		t.Fatalf("sessions closed = %d/%d, want 1/1", s1.closed.Value(), s2.closed.Value())
-	}
-}
-
-// blackHoleDial blocks until the dial context expires, simulating an endpoint
-// that accepts TCP but never answers the URP handshake.
-func blackHoleDial(ctx context.Context, _ string, _ *slog.Logger) (Session, error) { //nolint:funcorder // health/reconnect helpers are grouped by test subject
-	<-ctx.Done()
-	return nil, ctx.Err()
-}
-
-func discardLogger() *slog.Logger { //nolint:funcorder // health/reconnect helpers are grouped by test subject
-	return slog.New(slog.NewTextHandler(ioDiscard{}, &slog.HandlerOptions{Level: slog.LevelError}))
-}
-
-// dialer returns a Dial that serves scripted sessions from a slice.
-func dialer(sessions ...Session) func(context.Context, string, *slog.Logger) (Session, error) { //nolint:funcorder // health/reconnect helpers are grouped by test subject
-	var (
-		mu  sync.Mutex
-		idx int
-	)
-	return func(context.Context, string, *slog.Logger) (Session, error) {
-		mu.Lock()
-		defer mu.Unlock()
-
-		if idx >= len(sessions) {
-			return nil, errors.New("no scripted session left")
-		}
-
-		s := sessions[idx]
-		idx++
-		return s, nil
-	}
-}
-
-func recycleOptions(d *countingDial, maxTasks int, maxLifetime time.Duration) []Option { //nolint:funcorder // health/reconnect helpers are grouped by test subject
-	return []Option{
-		WithHealthCheck(20*time.Millisecond, 50*time.Millisecond, 3),
-		WithReconnectPolicy(ReconnectPolicy{
-			MaxAttempts:     3,
-			InitialInterval: time.Millisecond,
-			BackoffFactor:   2,
-			MaxInterval:     5 * time.Millisecond,
-			TotalWindow:     time.Second,
-		}),
-		WithRecycling(maxTasks, maxLifetime),
-		WithLogger(discardLogger()),
-		WithDial(d.dial),
-	}
-}
-
-// waitFor polls until cond() is true or the 2s deadline elapses.
-// pool_test cannot use testing/synctest because Pool's goroutines run
-// outside a synctest bubble (background health checkers, real net.Conn and timers).
-func waitFor(t *testing.T, cond func() bool) { //nolint:funcorder // health/reconnect helpers are grouped by test subject
-	t.Helper()
-
-	if cond() {
-		return
-	}
-
-	ticker := time.NewTicker(2 * time.Millisecond)
-	defer ticker.Stop()
-
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
-
-	for {
-		select {
-		case <-timer.C:
-			t.Fatal("condition not met before deadline")
-		case <-ticker.C:
-			if cond() {
-				return
-			}
-		}
+	if s1.closed.Load() != 1 || s2.closed.Load() != 1 {
+		t.Fatalf("sessions closed = %d/%d, want 1/1", s1.closed.Load(), s2.closed.Load())
 	}
 }
 
 func TestReconnectFirstDialIsImmediate(t *testing.T) {
 	broken := &fakeSession{probeErr: errors.New("connection reset by peer")}
-	fresh := &fakeSession{}
+	// The replacement may implement Session with a different concrete type.
+	fresh := &cancelWatchSession{onProbe: func(context.Context) error { return nil }}
 
 	// InitialInterval is deliberately far larger than waitFor's deadline: the
 	// old loop waited it before every dial, so the first reconnect could never
@@ -1103,7 +1018,6 @@ func TestDrainProbeFailReconnectSuccess(t *testing.T) {
 	// Gate the reconnect dial so it deterministically holds the worker in
 	// Reconnecting while the Acquire assertion below runs. The first dial is
 	// now immediate, so an interval-based delay cannot serve that purpose.
-	// Both sessions stay *fakeSession: atomic.Value requires one concrete type.
 	dialStarted := make(chan struct{})
 	dialGate := make(chan struct{})
 
@@ -1171,7 +1085,7 @@ func TestDrainProbeFailReconnectSuccess(t *testing.T) {
 		t.Fatal("worker still bound to the broken session")
 	}
 
-	if broken.closed.Value() == 0 {
+	if broken.closed.Load() == 0 {
 		t.Fatal("broken session was not closed")
 	}
 
@@ -1209,8 +1123,8 @@ func TestReconnectExhaustionRemovesWorker(t *testing.T) {
 		return p.Stats().Removed == 1
 	})
 
-	if _, err := p.Acquire(context.Background()); !errors.Is(err, ErrExhausted) {
-		t.Fatalf("Acquire after exhaustion = %v, want ErrExhausted", err)
+	if _, err := p.Acquire(context.Background()); !errors.Is(err, ErrExhausted) || !errors.Is(err, extra2.probeErr) {
+		t.Fatalf("Acquire after exhaustion = %v, want ErrExhausted and the final probe failure", err)
 	}
 }
 
@@ -1397,7 +1311,7 @@ func TestProbeAndReconnectCancelOnPoolClose(t *testing.T) {
 	}
 
 	w := &Worker{endpoint: "127.0.0.1:1", pool: p}
-	w.conn.Store(sess)
+	w.conn.Store(new(Session(sess)))
 	w.state.Store(int32(StateIdle))
 	p.workers = []*Worker{w}
 	p.idle = []*Worker{w}
@@ -1412,7 +1326,7 @@ func TestProbeAndReconnectCancelOnPoolClose(t *testing.T) {
 	<-probeStarted
 
 	reconW := &Worker{endpoint: "127.0.0.1:2", pool: p}
-	reconW.conn.Store(&fakeSession{})
+	reconW.conn.Store(new(Session(&fakeSession{})))
 	reconW.state.Store(int32(StateReconnecting))
 
 	reconDone := make(chan struct{})
@@ -1454,6 +1368,111 @@ func TestNextIntervalOverflow(t *testing.T) {
 
 	if got := nextInterval(time.Hour, policy); got != policy.MaxInterval {
 		t.Fatalf("nextInterval overflow = %v, want %v", got, policy.MaxInterval)
+	}
+}
+
+// FR-09 / AC-015: the first dial is immediate, then InitialInterval,
+// then the multiplied delay. Waiting callers keep the last failure.
+func TestReconnectBackoffSequence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+
+		var attempts []time.Duration
+
+		cause := errors.New("unreachable")
+		dial := func(context.Context, string, *slog.Logger) (Session, error) {
+			attempts = append(attempts, time.Since(start))
+			if len(attempts) == 1 {
+				return &fakeSession{probeErr: errors.New("broken")}, nil
+			}
+			return nil, cause
+		}
+
+		p, err := New(t.Context(), []string{"127.0.0.1:1"}, WithDial(dial), WithLogger(discardLogger()),
+			WithReconnectPolicy(ReconnectPolicy{
+				MaxAttempts: 3, InitialInterval: time.Second, BackoffFactor: 2,
+				MaxInterval: time.Minute, TotalWindow: time.Minute,
+			}))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		defer func() { _ = p.Close() }()
+
+		w, err := p.Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		p.Drain(w)
+
+		_, err = p.Acquire(t.Context())
+		if !errors.Is(err, ErrExhausted) || !errors.Is(err, cause) {
+			t.Errorf("Acquire = %v, want exhausted with dial cause", err)
+		}
+
+		if want := []time.Duration{0, 0, time.Second, 3 * time.Second}; !slices.Equal(attempts, want) {
+			t.Fatalf("initial dial and reconnects at %v, want %v", attempts, want)
+		}
+	})
+}
+
+func TestReconnectTotalWindowBoundsIO(t *testing.T) {
+	for _, stage := range []string{"dial", "probe"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const window = 150 * time.Millisecond
+
+				fresh := &cancelWatchSession{onProbe: func(ctx context.Context) error {
+					<-ctx.Done()
+					return ctx.Err()
+				}}
+				dials := 0
+				dial := func(ctx context.Context, endpoint string, logger *slog.Logger) (Session, error) {
+					dials++
+					if dials == 1 {
+						return &fakeSession{probeErr: errors.New("broken")}, nil
+					}
+
+					if stage == "dial" {
+						return blackHoleDial(ctx, endpoint, logger)
+					}
+					return fresh, nil
+				}
+				policy := DefaultReconnectPolicy
+				policy.TotalWindow = window
+
+				p, err := New(t.Context(), []string{"127.0.0.1:1"}, WithDial(dial),
+					WithLogger(discardLogger()), WithReconnectPolicy(policy))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				defer func() { _ = p.Close() }()
+
+				w, err := p.Acquire(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				start := time.Now()
+
+				p.Drain(w)
+
+				_, err = p.Acquire(t.Context())
+				if !errors.Is(err, ErrExhausted) || !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("Acquire = %v, want exhausted with deadline cause", err)
+				}
+
+				if elapsed := time.Since(start); elapsed != window || dials != 2 {
+					t.Errorf("%d dials in %s, want startup and one reconnect in %s", dials, elapsed, window)
+				}
+
+				if stage == "probe" && fresh.closed.Load() != 1 {
+					t.Error("failed probe did not release its session exactly once")
+				}
+			})
+		})
 	}
 }
 
@@ -1542,4 +1561,77 @@ func TestDrainWakesHealthLoopImmediately(t *testing.T) {
 			t.Fatalf("stats after Drain = %+v, want Idle=1 Reconnects=1 without waiting HealthCheckInterval", stats)
 		}
 	})
+}
+
+// blackHoleDial blocks until the dial context expires, simulating an endpoint
+// that accepts TCP but never answers the URP handshake.
+func blackHoleDial(ctx context.Context, _ string, _ *slog.Logger) (Session, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func discardLogger() *slog.Logger {
+	return slog.New(slog.DiscardHandler)
+}
+
+// dialer returns a Dial that serves scripted sessions from a slice.
+func dialer(sessions ...Session) func(context.Context, string, *slog.Logger) (Session, error) {
+	var (
+		mu  sync.Mutex
+		idx int
+	)
+	return func(context.Context, string, *slog.Logger) (Session, error) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if idx >= len(sessions) {
+			return nil, errors.New("no scripted session left")
+		}
+
+		s := sessions[idx]
+		idx++
+		return s, nil
+	}
+}
+
+func recycleOptions(d *countingDial, maxTasks int, maxLifetime time.Duration) []Option {
+	return []Option{
+		WithHealthCheck(20*time.Millisecond, 50*time.Millisecond, 3),
+		WithReconnectPolicy(ReconnectPolicy{
+			MaxAttempts:     3,
+			InitialInterval: time.Millisecond,
+			BackoffFactor:   2,
+			MaxInterval:     5 * time.Millisecond,
+			TotalWindow:     time.Second,
+		}),
+		WithRecycling(maxTasks, maxLifetime),
+		WithLogger(discardLogger()),
+		WithDial(d.dial),
+	}
+}
+
+// waitFor polls until cond() is true or the 2s deadline elapses.
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+
+	if cond() {
+		return
+	}
+
+	ticker := time.NewTicker(2 * time.Millisecond)
+	defer ticker.Stop()
+
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-timer.C:
+			t.Fatal("condition not met before deadline")
+		case <-ticker.C:
+			if cond() {
+				return
+			}
+		}
+	}
 }

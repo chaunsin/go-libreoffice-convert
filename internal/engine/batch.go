@@ -15,19 +15,9 @@ import (
 // smooths producer/consumer bursts rather than admitting extra conversions.
 const defaultStreamPrefetch = 2
 
-// executor converts one request. Tests substitute fakes here; production uses
-// runAdmitted, whose concurrency is bounded by the caller's executor pool.
-type executor func(ctx context.Context, req Request) Result
-
-type streamItem struct {
-	seq int
-	req Request
-}
-
-type taggedResult struct {
-	seq int
-	res Result
-}
+// Executor converts one request already admitted by the batch or stream
+// worker pool. Adapters may skip it when input validation fails.
+type Executor func(ctx context.Context, req Request) Result
 
 // ConvertBatch converts every request through the identical Convert lifecycle
 // (FR-10). Results are equal length and same order; a failing item does not
@@ -155,64 +145,99 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []Request) ([]Res
 	return results, overallUnavailable(results)
 }
 
-// ConvertStream consumes a request channel and emits results in input order
-// (FR-19). Concurrency is capped at MaxWorkers; the input read and the output
-// write apply backpressure so in-flight work stays within
-// MaxWorkers + StreamPrefetch. ctx cancellation stops reading, in-flight
-// tasks fail with the context error, remaining results are drained and the
-// result channel is closed. Single-item failures never interrupt the stream.
+// ConvertStream consumes requests in input order and buffers up to Prefetch
+// delivered results. Each failure belongs to one result (FR-19).
 func (c *Converter) ConvertStream(ctx context.Context, requests <-chan Request) <-chan Result {
 	out := make(chan Result, c.prefetch())
+	go RunStream(ctx, c, requests, out, func(ctx context.Context, req Request, exec Executor) Result {
+		return exec(ctx, req)
+	})
+	return out
+}
 
-	go func() {
-		defer close(out)
+// RunStream schedules both engine and SDK streams. A single window covers
+// queued inputs, running conversions and results waiting for an earlier item,
+// including SDK validation failures. It closes out after the workers exit.
+func RunStream[In, Out any](ctx context.Context, c *Converter, in <-chan In, out chan<- Out, convert func(context.Context, In, Executor) Out) {
+	type job struct {
+		seq int
+		req In
+	}
 
-		tasks := make(chan streamItem, c.prefetch())
-		tagged := make(chan taggedResult)
+	type completion struct {
+		seq int
+		res Out
+	}
 
-		// Executor pool: at most MaxWorkers conversions run at once.
-		var execWG sync.WaitGroup
-		for range c.workerLimit() {
-			execWG.Go(func() {
-				for item := range tasks {
-					tagged <- taggedResult{seq: item.seq, res: c.exec(ctx, item.req)}
+	workers := c.workerLimit()
+	window := workers + c.prefetch()
+	jobs := make(chan job, window)
+	completed := make(chan completion)
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for item := range jobs {
+				if ctx.Err() != nil {
+					return
 				}
-			})
-		}
 
-		go func() {
-			execWG.Wait()
-			close(tagged)
-		}()
-
-		// Dispatcher: reads the input with a prefetch-window backlog.
-		go func() {
-			defer close(tasks)
-
-			for seq := 0; ; seq++ {
+				res := convert(ctx, item.req, c.exec)
 				select {
+				case completed <- completion{seq: item.seq, res: res}:
 				case <-ctx.Done():
 					return
-				case req, ok := <-requests:
-					if !ok {
-						return
-					}
-
-					select {
-					case tasks <- streamItem{seq: seq, req: req}:
-					case <-ctx.Done():
-						return
-					}
 				}
 			}
-		}()
+		})
+	}
 
-		// Reordering emitter: results leave the stream in input order; a
-		// blocked consumer backs the whole chain up.
-		c.emit(ctx, tagged, out)
-	}()
+	defer close(out)
+	defer wg.Wait()
+	defer close(jobs)
 
-	return out
+	pending := make(map[int]Out)
+
+	sent, next := 0, 0
+
+	inputOpen := true
+	for inputOpen || next < sent {
+		if ctx.Err() != nil {
+			return
+		}
+
+		var read <-chan In
+		if inputOpen && sent-next < window {
+			read = in
+		}
+
+		var write chan<- Out
+
+		res, ready := pending[next]
+		if ready {
+			write = out
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case req, ok := <-read:
+			if !ok {
+				inputOpen = false
+				continue
+			}
+			// The queue can hold the entire window, so this never blocks
+			// the coordinator while a worker is returning a result.
+			jobs <- job{seq: sent, req: req}
+
+			sent++
+		case item := <-completed:
+			pending[item.seq] = item.res
+		case write <- res:
+			delete(pending, next)
+			next++
+		}
+	}
 }
 
 // ConvertIter is the iter.Seq2 form of the stream (Q8): a thin adapter over
@@ -247,65 +272,6 @@ func (c *Converter) ConvertIter(ctx context.Context, in func(yield func(Request)
 				}
 				return
 			}
-		}
-	}
-}
-
-// emit forwards results in sequence order and keeps draining the executor
-// output even after the consumer stops, so no executor goroutine is left
-// blocked. Each item produces exactly one result with a monotonic sequence
-// number, so the reorder buffer always drains without gaps; out-of-order
-// results are buffered until their predecessors arrive.
-func (c *Converter) emit(ctx context.Context, tagged <-chan taggedResult, out chan<- Result) {
-	next := 0
-	buf := make(map[int]Result)
-	canceled := false
-
-	write := func(res Result) bool {
-		select {
-		case out <- res:
-			return true
-		case <-ctx.Done():
-			return false
-		}
-	}
-
-	for {
-		tag, ok := <-tagged
-		if !ok {
-			break
-		}
-
-		buf[tag.seq] = tag.res
-
-		for {
-			res, ok := buf[next]
-			if !ok {
-				break
-			}
-
-			delete(buf, next)
-			next++
-
-			if !canceled && !write(res) {
-				canceled = true
-			}
-		}
-	}
-
-	// tagged closed: flush what the reorder buffer still holds unless the
-	// consumer already canceled.
-	for !canceled {
-		res, ok := buf[next]
-		if !ok {
-			break
-		}
-
-		delete(buf, next)
-		next++
-
-		if !write(res) {
-			canceled = true
 		}
 	}
 }

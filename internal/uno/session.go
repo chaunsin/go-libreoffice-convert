@@ -77,15 +77,11 @@ func Dial(ctx context.Context, rawURL string, log *slog.Logger) (*Session, error
 		return nil, err
 	}
 
-	if log == nil {
-		log = slog.Default()
-	}
-
 	conn, err := urp.Dial(ctx, addr, NewRegistry())
 	if err != nil {
 		return nil, err
 	}
-	return newSession(ctx, conn, u.Object, log)
+	return NewSessionWithTransport(ctx, conn, u.Object, log)
 }
 
 // DialConn negotiates URP over an already-established connection and resolves
@@ -94,25 +90,16 @@ func Dial(ctx context.Context, rawURL string, log *slog.Logger) (*Session, error
 // (design.md §5.1). Ownership of conn transfers to the Session; on failure
 // conn is already closed by the URP layer.
 func DialConn(ctx context.Context, conn net.Conn, objectName string, log *slog.Logger) (*Session, error) {
-	if log == nil {
-		log = slog.Default()
-	}
-
 	c, err := urp.DialConn(ctx, conn, NewRegistry())
 	if err != nil {
 		return nil, err
 	}
-	return newSession(ctx, c, objectName, log)
+	return NewSessionWithTransport(ctx, c, objectName, log)
 }
 
-// NewSessionWithTransport builds a Session over an already-negotiated
-// transport. Production code uses Dial or DialConn; this constructor is the
-// seam higher-layer tests use to script a peer without a socket.
+// NewSessionWithTransport takes ownership of a negotiated transport and
+// resolves the initial component context. It closes the transport on failure.
 func NewSessionWithTransport(ctx context.Context, conn Transport, objectName string, log *slog.Logger) (*Session, error) {
-	return newSession(ctx, conn, objectName, log)
-}
-
-func newSession(ctx context.Context, conn Transport, objectName string, log *slog.Logger) (*Session, error) {
 	if log == nil {
 		log = slog.Default()
 	}

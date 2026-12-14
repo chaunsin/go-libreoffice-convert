@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"strconv"
 	"strings"
@@ -33,6 +34,31 @@ type ReconnectPolicy struct {
 	// TotalWindow bounds the whole retry sequence; exhausted when either the
 	// attempt count or the window is reached first (A7).
 	TotalWindow time.Duration
+}
+
+// Validate checks an explicit policy. The SDK and engine resolve their
+// zero-value defaults before requiring a complete policy from the pool.
+func (p ReconnectPolicy) Validate() error {
+	if p.MaxAttempts < 1 {
+		return errors.New("reconnect attempts must be >= 1")
+	}
+
+	if p.InitialInterval <= 0 {
+		return errors.New("reconnect initial interval must be positive")
+	}
+
+	if p.BackoffFactor < 1 || math.IsNaN(p.BackoffFactor) || math.IsInf(p.BackoffFactor, 0) {
+		return errors.New("reconnect backoff factor must be finite and >= 1")
+	}
+
+	if p.MaxInterval < p.InitialInterval {
+		return errors.New("reconnect max interval must be >= initial interval")
+	}
+
+	if p.TotalWindow <= 0 {
+		return errors.New("reconnect total window must be positive")
+	}
+	return nil
 }
 
 // DefaultReconnectPolicy is the A7 default.
@@ -209,25 +235,8 @@ func (c *Config) validate() error {
 		return errors.New("pool: max worker lifetime must be >= 0")
 	}
 
-	p := c.ReconnectPolicy
-	if p.MaxAttempts < 1 {
-		return errors.New("pool: reconnect attempts must be >= 1")
-	}
-
-	if p.InitialInterval <= 0 {
-		return errors.New("pool: reconnect initial interval must be positive")
-	}
-
-	if p.BackoffFactor < 1 {
-		return errors.New("pool: reconnect backoff factor must be >= 1")
-	}
-
-	if p.MaxInterval < p.InitialInterval {
-		return errors.New("pool: reconnect max interval must be >= initial interval")
-	}
-
-	if p.TotalWindow <= 0 {
-		return errors.New("pool: reconnect total window must be positive")
+	if err := c.ReconnectPolicy.Validate(); err != nil {
+		return fmt.Errorf("pool: %w", err)
 	}
 	return nil
 }

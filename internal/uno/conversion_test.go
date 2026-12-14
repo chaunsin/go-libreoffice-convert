@@ -34,19 +34,19 @@ func TestM2CapabilityProbe(t *testing.T) {
 		t.Fatalf("create %s: %v", filterFactoryService, err)
 	}
 
-	names := stringSequence(t, call(t, ctx, ff, GetElementNames))
+	names := stringSequence(t, call(ctx, t, ff, GetElementNames))
 	if !slices.Contains(names, writerPDFExport) {
 		t.Fatalf("FilterFactory has %d filters but not %s", len(names), writerPDFExport)
 	}
 
 	t.Logf("FilterFactory.getElementNames: %d filters", len(names))
 
-	has, ok := call(t, ctx, ff, HasByName, writerPDFExport).(bool)
+	has, ok := call(ctx, t, ff, HasByName, writerPDFExport).(bool)
 	if !ok || !has {
 		t.Fatalf("hasByName(%s) = %v, want true", writerPDFExport, has)
 	}
 
-	props := propertyMap(t, call(t, ctx, ff, GetByName, writerPDFExport))
+	props := propertyMap(t, call(ctx, t, ff, GetByName, writerPDFExport))
 
 	flags, ok := props["Flags"].(int32)
 	if !ok {
@@ -77,7 +77,7 @@ func TestM2CapabilityProbe(t *testing.T) {
 		t.Fatalf("create %s: %v", typeDetectionService, err)
 	}
 
-	typeProps := propertyMap(t, call(t, ctx, td, GetByName, pdfType))
+	typeProps := propertyMap(t, call(ctx, t, td, GetByName, pdfType))
 
 	exts := stringSequence(t, typeProps["Extensions"])
 	if !slices.Contains(exts, "pdf") {
@@ -120,7 +120,7 @@ func TestM2LoadStoreClose(t *testing.T) {
 		PropertyValueOf("UpdateDocMode", unotype.Any{Type: unotype.TypeShort, Value: int16(0)}),
 	}
 
-	ret := call(t, ctx, desktop, LoadComponentFromURL, srcURL, "_blank", int32(0), props)
+	ret := call(ctx, t, desktop, LoadComponentFromURL, srcURL, "_blank", int32(0), props)
 
 	ref, ok := ret.(unotype.Interface)
 	if !ok || ref.OID == "" {
@@ -134,7 +134,7 @@ func TestM2LoadStoreClose(t *testing.T) {
 		t.Fatalf("query XServiceInfo: %v", err)
 	}
 
-	services := stringSequence(t, call(t, ctx, si, GetSupportedServiceNames))
+	services := stringSequence(t, call(ctx, t, si, GetSupportedServiceNames))
 	if !slices.Contains(services, textDocumentService) {
 		t.Fatalf("loaded document services %v do not contain %s", services, textDocumentService)
 	}
@@ -156,7 +156,7 @@ func TestM2LoadStoreClose(t *testing.T) {
 		PropertyValueOf("Overwrite", unotype.Any{Type: unotype.TypeBoolean, Value: true}),
 	}
 
-	call(t, ctx, storable, StoreToURL, dstURL, storeProps)
+	call(ctx, t, storable, StoreToURL, dstURL, storeProps)
 
 	//nolint:gosec // test-only: out is a t.TempDir() path built above
 	data, err := os.ReadFile(out)
@@ -175,7 +175,7 @@ func TestM2LoadStoreClose(t *testing.T) {
 		t.Fatalf("query XCloseable: %v", err)
 	}
 
-	call(t, ctx, closeable, Close, false)
+	call(ctx, t, closeable, Close, false)
 }
 
 // TestM2ConvertOfficeDocumentsToPDF drives the full M2 path for DOCX/XLSX/PPTX:
@@ -260,7 +260,7 @@ func TestM2ConvertOfficeDocumentsToPDF(t *testing.T) {
 				t.Fatalf("FileURL(%q): %v", source, err)
 			}
 
-			ret := call(t, ctx, desktop, LoadComponentFromURL, srcURL, "_blank", int32(0), loadProps)
+			ret := call(ctx, t, desktop, LoadComponentFromURL, srcURL, "_blank", int32(0), loadProps)
 
 			ref, ok := ret.(unotype.Interface)
 			if !ok || ref.OID == "" {
@@ -278,7 +278,7 @@ func TestM2ConvertOfficeDocumentsToPDF(t *testing.T) {
 
 			t.Cleanup(func() {
 				if !closed {
-					call(t, ctx, closeable, Close, false)
+					call(ctx, t, closeable, Close, false)
 				}
 			})
 
@@ -287,7 +287,7 @@ func TestM2ConvertOfficeDocumentsToPDF(t *testing.T) {
 				t.Fatalf("query XServiceInfo: %v", err)
 			}
 
-			services := stringSequence(t, call(t, ctx, si, GetSupportedServiceNames))
+			services := stringSequence(t, call(ctx, t, si, GetSupportedServiceNames))
 			t.Logf("%s services: %v", f.name, services)
 
 			filter, err := capabilities.ResolveFilter(services, " .PDF ", "", true)
@@ -316,7 +316,7 @@ func TestM2ConvertOfficeDocumentsToPDF(t *testing.T) {
 				PropertyValueOf("Overwrite", unotype.Any{Type: unotype.TypeBoolean, Value: true}),
 			}
 
-			call(t, ctx, storable, StoreToURL, dstURL, storeProps)
+			call(ctx, t, storable, StoreToURL, dstURL, storeProps)
 
 			//nolint:gosec // test-only: out is a t.TempDir() path built above
 			data, err := os.ReadFile(out)
@@ -330,7 +330,7 @@ func TestM2ConvertOfficeDocumentsToPDF(t *testing.T) {
 
 			t.Logf("%s: %s -> %s produced %d bytes", f.name, f.file, filter.Name, len(data))
 
-			call(t, ctx, closeable, Close, false)
+			call(ctx, t, closeable, Close, false)
 
 			closed = true
 		})
@@ -371,7 +371,7 @@ func dialForTest(t *testing.T) *Session {
 	return s
 }
 
-func call(t *testing.T, ctx context.Context, o *Object, m *unotype.Method, args ...any) any {
+func call(ctx context.Context, t *testing.T, o *Object, m *unotype.Method, args ...any) any {
 	t.Helper()
 
 	ret, _, err := o.Call(ctx, m, args...)

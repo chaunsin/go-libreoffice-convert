@@ -5,6 +5,7 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/chaunsin/go-libreoffice-convert/transport"
@@ -16,6 +17,7 @@ func TestNewValidation(t *testing.T) {
 		cfg  Config
 	}{
 		{"no endpoints", Config{Transport: transport.NewTCP()}},
+		{"blank address", Config{Endpoints: []Endpoint{{ID: "w1", Address: " \t"}}, Transport: transport.NewTCP()}},
 		{"empty address", Config{Endpoints: []Endpoint{{ID: "w1"}}, Transport: transport.NewTCP()}},
 		{"ssh and custom", Config{
 			Endpoints: []Endpoint{{ID: "w1", Address: "127.0.0.1:2002"}},
@@ -26,8 +28,8 @@ func TestNewValidation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := New(tc.cfg); err == nil {
-				t.Fatal("invalid config accepted")
+			if _, err := New(tc.cfg); !errors.Is(err, transport.ErrConfig) {
+				t.Fatalf("New error = %v, want transport.ErrConfig", err)
 			}
 		})
 	}

@@ -142,9 +142,9 @@ func TestSpikeInteractionCallback(t *testing.T) {
 	}
 	defer func() { _ = conn.Close() }()
 
-	sess, err := newSession(ctx, conn, ComponentContextName, discardLogger())
+	sess, err := NewSessionWithTransport(ctx, conn, ComponentContextName, discardLogger())
 	if err != nil {
-		t.Fatalf("newSession: %v", err)
+		t.Fatalf("NewSessionWithTransport: %v", err)
 	}
 	defer func() { _ = sess.Close() }()
 
@@ -317,7 +317,7 @@ func spikeEncryptedODT(t *testing.T, endpoint, path, password string) {
 	}
 	defer func() { _ = desktop.Release() }()
 
-	ret := call(t, ctx, desktop, LoadComponentFromURL, "private:factory/swriter", "_blank", int32(0),
+	ret := call(ctx, t, desktop, LoadComponentFromURL, "private:factory/swriter", "_blank", int32(0),
 		[]any{PropertyValueOf("Hidden", unotype.Any{Type: unotype.TypeBoolean, Value: true})})
 
 	ref, ok := ret.(unotype.Interface)
@@ -339,7 +339,7 @@ func spikeEncryptedODT(t *testing.T, endpoint, path, password string) {
 		t.Fatalf("spike fixture FileURL: %v", err)
 	}
 
-	call(t, ctx, storable, StoreToURL, dstURL, []any{
+	call(ctx, t, storable, StoreToURL, dstURL, []any{
 		PropertyValueOf("FilterName", unotype.Any{Type: unotype.TypeString, Value: "writer8"}),
 		PropertyValueOf("Overwrite", unotype.Any{Type: unotype.TypeBoolean, Value: true}),
 		PropertyValueOf("Password", unotype.Any{Type: unotype.TypeString, Value: password}),

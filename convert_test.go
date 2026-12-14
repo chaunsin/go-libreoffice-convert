@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -875,8 +876,51 @@ func TestConvertStreamValidationErrorsVisible(t *testing.T) {
 	}
 }
 
+// FR-19 / AC-027: root validation failures must not fill an unbounded
+// reorder buffer while a previous request is blocked reading its input.
+func TestConvertStreamValidationBackpressure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newFakeEngineConverter(t)
+
+		reader, writer := io.Pipe()
+		defer func() { _ = reader.Close() }()
+
+		in := make(chan *Request, 8)
+		in <- &Request{SourceReader: reader, DestinationWriter: io.Discard, OutputFormat: "pdf"}
+
+		for range cap(in) - 1 {
+			in <- nil
+		}
+
+		close(in)
+
+		out := c.ConvertStream(t.Context(), in)
+
+		synctest.Wait()
+
+		if got := cap(in) - len(in); got != 3 {
+			t.Errorf("read %d inputs while first task blocked, want 1 worker + 2 prefetched", got)
+		}
+
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		for i := range cap(in) {
+			res, ok := <-out
+			if !ok || res.Err == nil || (i > 0 && !errors.Is(res.Err, &Error{Code: ErrInvalidConfig})) {
+				t.Fatalf("result %d = %+v, open=%v", i, res, ok)
+			}
+		}
+
+		if _, ok := <-out; ok || c.Metrics().TasksStarted != 1 {
+			t.Fatalf("extra result=%v, tasks started=%d, want false, 1", ok, c.Metrics().TasksStarted)
+		}
+	})
+}
+
 // TestConvertStreamCancelReleasesPump checks that canceling ctx releases the
-// input pump even when the caller never closes the input channel (C-L4 leak).
+// stream even when the caller never closes the input channel (C-L4 leak).
 func TestConvertStreamCancelReleasesPump(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newFakeEngineConverter(t)
@@ -941,7 +985,7 @@ func TestConvertIterAllInvalid(t *testing.T) {
 }
 
 // TestConvertIterBreakCancels checks that breaking out of the iter.Seq2 loop
-// cancels production and releases both the iter pump and the stream pump.
+// cancels production and releases the iterator and stream workers.
 func TestConvertIterBreakCancels(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newFakeEngineConverter(t)
@@ -974,11 +1018,13 @@ func TestConvertIterBreakCancels(t *testing.T) {
 
 func TestNewBuildConfigErrorsReturnInvalidConfig(t *testing.T) {
 	cases := []struct {
-		name string
-		cfg  Config
+		name  string
+		cfg   Config
+		cause error
 	}{
 		{
-			name: "missing ssh key file",
+			name:  "missing ssh key file",
+			cause: os.ErrNotExist,
 			cfg: Config{
 				Mode: ModeRemote,
 				Remote: RemoteConfig{
@@ -993,11 +1039,11 @@ func TestNewBuildConfigErrorsReturnInvalidConfig(t *testing.T) {
 			},
 		},
 		{
-			name: "invalid remote endpoint syntax",
+			name: "invalid endpoint containing dial error text",
 			cfg: Config{
 				Mode: ModeRemote,
 				Remote: RemoteConfig{
-					Endpoints: []Endpoint{{ID: "w1", Address: "not-a-host-port"}},
+					Endpoints: []Endpoint{{ID: "w1", Address: "pool: dial bad:address"}},
 					Transport: failingTransport{err: errors.New("should not dial")},
 				},
 			},
@@ -1016,7 +1062,20 @@ func TestNewBuildConfigErrorsReturnInvalidConfig(t *testing.T) {
 			},
 		},
 		{
-			name: "missing stream temp dir",
+			name:  "missing shared directory",
+			cause: os.ErrNotExist,
+			cfg: Config{
+				Mode: ModeRemote,
+				Remote: RemoteConfig{
+					Endpoints:   []Endpoint{{Address: "127.0.0.1:2002"}},
+					Transport:   failingTransport{err: errors.New("should not dial")},
+					SharedPaths: []SharedPath{{LocalRoot: filepath.Join(t.TempDir(), "missing-mount"), RemoteRoot: "/remote"}},
+				},
+			},
+		},
+		{
+			name:  "missing stream temp dir",
+			cause: os.ErrNotExist,
 			cfg: Config{
 				Mode: ModeRemote,
 				Remote: RemoteConfig{
@@ -1034,7 +1093,11 @@ func TestNewBuildConfigErrorsReturnInvalidConfig(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := NewWithContext(t.Context(), WithConfig(tc.cfg))
 			if !errors.Is(err, &Error{Code: ErrInvalidConfig}) {
-				t.Fatalf("NewWithContext err = %v, want INVALID_CONFIG", err)
+				t.Errorf("NewWithContext err = %v, want INVALID_CONFIG", err)
+			}
+
+			if tc.cause != nil && !errors.Is(err, tc.cause) {
+				t.Errorf("NewWithContext err = %v, want cause %v", err, tc.cause)
 			}
 		})
 	}
@@ -1211,7 +1274,7 @@ func TestConvertStreamCancelDrainsUpstream(t *testing.T) {
 		}
 
 		// Let the next result block on delivery, then cancel while leaving in
-		// open and out unread. The merger must drain upstream without a reader.
+		// open and out unread. All workers must exit without a reader.
 		synctest.Wait()
 		cancel()
 		synctest.Wait()

@@ -9,7 +9,6 @@ package remote
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -50,18 +49,18 @@ type Runtime struct {
 // (design.md §8.5).
 func New(cfg Config) (*Runtime, error) { //nolint:gocritic // hugeParam: Config is a value-type constructor argument, symmetric with standalone.New.
 	if len(cfg.Endpoints) == 0 {
-		return nil, errors.New("remote: at least one endpoint is required")
+		return nil, fmt.Errorf("%w: remote mode requires at least one endpoint", transport.ErrConfig)
 	}
 
 	for _, ep := range cfg.Endpoints {
-		if ep.Address == "" {
-			return nil, fmt.Errorf("remote: endpoint %q has no address", ep.ID)
+		if strings.TrimSpace(ep.Address) == "" {
+			return nil, fmt.Errorf("%w: remote endpoint %q has no address", transport.ErrConfig, ep.ID)
 		}
 	}
 
 	hasSSH := cfg.SSH.Address != ""
 	if hasSSH && cfg.Transport != nil {
-		return nil, errors.New("remote: SSH and custom Transport are mutually exclusive")
+		return nil, fmt.Errorf("%w: SSH and custom Transport are mutually exclusive", transport.ErrConfig)
 	}
 
 	var tr transport.Transport
@@ -91,7 +90,7 @@ func New(cfg Config) (*Runtime, error) { //nolint:gocritic // hugeParam: Config 
 		if dial != nil {
 			routes[addr] = dial
 		} else if tr == nil {
-			return nil, errors.New("remote: a secure transport is required (set SSH or an explicit Transport)")
+			return nil, fmt.Errorf("%w: remote mode requires SSH or an explicit Transport", transport.ErrConfig)
 		}
 	}
 

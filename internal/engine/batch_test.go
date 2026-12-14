@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,9 +35,7 @@ func (s *scriptedExec) run(ctx context.Context, req Request) Result {
 	s.mu.Lock()
 
 	s.running++
-	if s.running > s.maxRun {
-		s.maxRun = s.running
-	}
+	s.maxRun = max(s.running, s.maxRun)
 	s.mu.Unlock()
 
 	if s.started != nil {
@@ -110,21 +109,23 @@ func TestConvertBatchOrderAndPartialFailure(t *testing.T) {
 }
 
 func TestConvertBatchConcurrencyCap(t *testing.T) {
-	script := &scriptedExec{delay: 20 * time.Millisecond}
-	c := fakeConverter(2, script.run)
+	synctest.Test(t, func(t *testing.T) {
+		script := &scriptedExec{delay: 20 * time.Millisecond}
+		c := fakeConverter(2, script.run)
 
-	sources := make([]string, 9)
-	for i := range sources {
-		sources[i] = fmt.Sprintf("item-%d", i)
-	}
+		sources := make([]string, 9)
+		for i := range sources {
+			sources[i] = fmt.Sprintf("item-%d", i)
+		}
 
-	if _, err := c.ConvertBatch(context.Background(), reqs(sources...)); err != nil {
-		t.Fatalf("batch: %v", err)
-	}
+		if _, err := c.ConvertBatch(context.Background(), reqs(sources...)); err != nil {
+			t.Fatalf("batch: %v", err)
+		}
 
-	if got := script.maxConcurrent(); got > 2 {
-		t.Fatalf("max concurrent = %d, want <= 2", got)
-	}
+		if got := script.maxConcurrent(); got > 2 {
+			t.Fatalf("max concurrent = %d, want <= 2", got)
+		}
+	})
 }
 
 func TestConvertBatchCancelMarksUndelivered(t *testing.T) {
@@ -182,31 +183,33 @@ func TestConvertBatchCancelMarksUndelivered(t *testing.T) {
 // With no Request.Timeout or WorkerTimeout, a task whose work outlasts the caller
 // deadline must fail with DeadlineExceeded instead of running to completion.
 func TestConvertBatchCallerDeadlineBoundsInFlight(t *testing.T) {
-	script := &scriptedExec{delay: 300 * time.Millisecond}
-	c := fakeConverter(1, script.run)
-	c.opts.WorkerTimeout = 0 // isolate the caller deadline as the only budget
+	synctest.Test(t, func(t *testing.T) {
+		script := &scriptedExec{delay: 300 * time.Millisecond}
+		c := fakeConverter(1, script.run)
+		c.opts.WorkerTimeout = 0 // isolate the caller deadline as the only budget
 
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
-	defer cancel()
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer cancel()
 
-	start := time.Now()
+		start := time.Now()
 
-	results, err := c.ConvertBatch(ctx, reqs("only"))
-	if err != nil {
-		t.Fatalf("deadline must not surface a wholesale error: %v", err)
-	}
+		results, err := c.ConvertBatch(ctx, reqs("only"))
+		if err != nil {
+			t.Fatalf("deadline must not surface a wholesale error: %v", err)
+		}
 
-	if elapsed := time.Since(start); elapsed >= 300*time.Millisecond {
-		t.Fatalf("batch ran %v; caller deadline did not bound the in-flight task", elapsed)
-	}
+		if elapsed := time.Since(start); elapsed != 40*time.Millisecond {
+			t.Fatalf("batch ran %v; caller deadline did not bound the in-flight task", elapsed)
+		}
 
-	if len(results) != 1 {
-		t.Fatalf("len = %d", len(results))
-	}
+		if len(results) != 1 {
+			t.Fatalf("len = %d", len(results))
+		}
 
-	if !errors.Is(results[0].Err, context.DeadlineExceeded) {
-		t.Fatalf("in-flight task err = %v, want context.DeadlineExceeded (caller deadline lost)", results[0].Err)
-	}
+		if !errors.Is(results[0].Err, context.DeadlineExceeded) {
+			t.Fatalf("in-flight task err = %v, want context.DeadlineExceeded (caller deadline lost)", results[0].Err)
+		}
+	})
 }
 
 func TestConvertBatchOverallUnavailable(t *testing.T) {
@@ -256,9 +259,52 @@ func TestConvertStreamOrderAndSingleFailure(t *testing.T) {
 		}
 	}
 
-	if want := []string{"a", "b", "c", "d", "e"}; strings.Join(got, ",") != strings.Join(want, ",") {
+	if want := []string{"a", "b", "c", "d", "e"}; !slices.Equal(got, want) {
 		t.Fatalf("stream order = %v, want %v", got, want)
 	}
+}
+
+// FR-19 / AC-027: completed results waiting for a slow predecessor still
+// occupy the prefetch window, even when another worker is free to run.
+func TestConvertStreamSlowFirstRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		c := fakeConverter(2, func(_ context.Context, req Request) Result {
+			if req.Source == "first" {
+				<-release
+			}
+			return Result{Source: req.Source, Status: StatusSucceeded}
+		})
+		c.opts.StreamPrefetch = 1
+		requests := reqs("first", "b", "c", "d", "e", "f")
+
+		in := make(chan Request, len(requests))
+		for _, req := range requests {
+			in <- req
+		}
+
+		close(in)
+
+		out := c.ConvertStream(t.Context(), in)
+
+		synctest.Wait()
+
+		if got := len(requests) - len(in); got != 3 {
+			t.Errorf("read %d inputs while first result blocked, want 2 workers + 1 prefetched", got)
+		}
+
+		close(release)
+
+		for _, req := range requests {
+			if res, ok := <-out; !ok || res.Source != req.Source {
+				t.Fatalf("got %q, open=%v, want %q", res.Source, ok, req.Source)
+			}
+		}
+
+		if _, ok := <-out; ok {
+			t.Fatal("unexpected extra result")
+		}
+	})
 }
 
 func TestConvertStreamSlowConsumerBackpressure(t *testing.T) {
@@ -283,14 +329,10 @@ func TestConvertStreamSlowConsumerBackpressure(t *testing.T) {
 
 		results := c.ConvertStream(context.Background(), in)
 
-		var mu sync.Mutex
-
 		consumed := 0
-
 		for range results {
-			mu.Lock()
 			consumed++
-			mu.Unlock()
+
 			time.Sleep(15 * time.Millisecond) // slower than production; fake clock under synctest
 		}
 
@@ -304,85 +346,101 @@ func TestConvertStreamSlowConsumerBackpressure(t *testing.T) {
 	})
 }
 
-func TestConvertStreamCancelStopsInput(t *testing.T) {
-	script := &scriptedExec{delay: 200 * time.Millisecond}
-	c := fakeConverter(1, script.run)
+func TestConvertStreamCanceledBeforeRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	in := make(chan Request, 1)
+	in <- Request{Source: "untouched"}
 
-	produced := atomic.Int64{}
-	in := make(chan Request)
-
-	producerDone := make(chan struct{})
-	go func() {
-		defer close(producerDone)
-		defer close(in)
-
-		for i := range 100 {
-			select {
-			case in <- Request{Source: fmt.Sprintf("s-%d", i), Format: "pdf"}:
-				produced.Add(1)
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-
-	consumed := 0
-	for res := range c.ConvertStream(ctx, in) {
-		consumed++
-		if res.Err == nil && consumed > 2 {
-			t.Fatalf("task %s finished after cancellation", res.Source)
-		}
-
-		if consumed == 2 {
-			cancel()
-		}
-	}
-	// The producer must have been released by the cancellation.
-	select {
-	case <-producerDone:
-	default:
-		select {
-		case <-producerDone:
-		case <-time.After(2 * time.Second):
-			t.Fatal("producer goroutine leaked")
-		}
+	c := fakeConverter(1, (&scriptedExec{}).run)
+	if _, ok := <-c.ConvertStream(ctx, in); ok || len(in) != 1 {
+		t.Fatal("a pre-canceled stream consumed input or produced a result")
 	}
 }
 
-func TestConvertIterBreakCancelsProduction(t *testing.T) {
-	script := &scriptedExec{delay: 50 * time.Millisecond}
-	c := fakeConverter(1, script.run)
+func TestConvertStreamCancelStopsInput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		script := &scriptedExec{delay: 200 * time.Millisecond}
+		c := fakeConverter(1, script.run)
 
-	in := func(yield func(Request) bool) {
-		for i := range 1000 {
-			if !yield(Request{Source: fmt.Sprintf("i-%d", i), Format: "pdf", AutoDetectFilter: true}) {
-				return
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		produced := atomic.Int64{}
+		in := make(chan Request)
+
+		producerDone := make(chan struct{})
+		go func() {
+			defer close(producerDone)
+			defer close(in)
+
+			for i := range 100 {
+				select {
+				case in <- Request{Source: fmt.Sprintf("s-%d", i), Format: "pdf"}:
+					produced.Add(1)
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+
+		consumed := 0
+		for res := range c.ConvertStream(ctx, in) {
+			consumed++
+			if res.Err == nil && consumed > 2 {
+				t.Fatalf("task %s finished after cancellation", res.Source)
+			}
+
+			if consumed == 2 {
+				cancel()
 			}
 		}
-	}
 
-	seen := 0
+		synctest.Wait()
 
-	for _, err := range c.ConvertIter(context.Background(), in) {
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+		select {
+		case <-producerDone:
+		default:
+			t.Fatal("producer goroutine leaked")
 		}
 
-		seen++
-		if seen == 3 {
-			break // must cancel the production below
+		if got := produced.Load(); got > int64(consumed+c.workerLimit()+c.prefetch()) {
+			t.Fatalf("produced %d inputs for %d results, exceeded the stream window", got, consumed)
 		}
-	}
+	})
+}
 
-	if seen != 3 {
-		t.Fatalf("seen = %d", seen)
-	}
+func TestConvertIterBreakCancelsProduction(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		script := &scriptedExec{delay: 50 * time.Millisecond}
+		c := fakeConverter(1, script.run)
 
-	// The iterator must terminate quickly; the surrounding test timeout
-	// guards against a leaked production loop.
+		in := func(yield func(Request) bool) {
+			for i := range 1000 {
+				if !yield(Request{Source: fmt.Sprintf("i-%d", i), Format: "pdf", AutoDetectFilter: true}) {
+					return
+				}
+			}
+		}
+
+		seen := 0
+
+		for _, err := range c.ConvertIter(context.Background(), in) {
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			seen++
+			if seen == 3 {
+				break // must cancel the production below
+			}
+		}
+
+		if seen != 3 {
+			t.Fatalf("seen = %d", seen)
+		}
+	})
 }
 
 func TestValidateRequest(t *testing.T) {
@@ -532,7 +590,7 @@ func TestConvertIterBreakDrainsAndCancels(t *testing.T) {
 
 // fakeConverter builds a Converter whose executor is scripted, so batch and
 // stream dispatch semantics are testable without LibreOffice.
-func fakeConverter(workers int, exec executor) *Converter {
+func fakeConverter(workers int, exec Executor) *Converter {
 	c := &Converter{
 		opts: defaultOptions(),
 		sem:  make(chan struct{}, workers),

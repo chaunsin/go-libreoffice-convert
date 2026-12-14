@@ -16,6 +16,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -336,48 +337,46 @@ func TestSuperviseRestartNotReadyWithoutLoopback(t *testing.T) {
 }
 
 func TestSuperviseStopChInterruptsProcWait(t *testing.T) {
-	r, err := New(Config{Executable: fakeExecutable(t), RuntimeDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		r := &Runtime{stopCh: make(chan struct{})}
+		w := &worker{proc: &process{done: make(chan struct{})}}
 
-	w := &worker{
-		id:   "w1",
-		port: 12345,
-		proc: &process{done: make(chan struct{})},
-	}
+		r.wg.Go(func() { r.supervise(w) })
+		synctest.Wait() // The supervisor is waiting for process exit.
 
-	r.wg.Go(func() { r.supervise(w) })
-
-	time.Sleep(10 * time.Millisecond)
-
-	_ = r.Close()
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestSuperviseStopChInterruptsBackoff(t *testing.T) {
-	r, err := New(Config{
-		Executable:     fakeExecutable(t),
-		RuntimeDir:     t.TempDir(),
-		RestartLimit:   5,
-		RestartBackoff: 5 * time.Second,
+	synctest.Test(t, func(t *testing.T) {
+		r := &Runtime{
+			cfg:    Config{RestartLimit: 5, RestartBackoff: 5 * time.Second},
+			stopCh: make(chan struct{}),
+		}
+		done := make(chan struct{})
+		close(done)
+		w := &worker{proc: &process{done: done}}
+
+		r.wg.Go(func() { r.supervise(w) })
+		synctest.Wait()
+
+		if w.restarts != 1 {
+			t.Fatalf("restart attempts = %d, want supervisor in its first backoff", w.restarts)
+		}
+
+		start := time.Now()
+
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("Close waited %v for restart backoff", elapsed)
+		}
 	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	done := make(chan struct{})
-	close(done)
-	w := &worker{
-		id:   "w1",
-		port: 12345,
-		proc: &process{done: done},
-	}
-
-	r.wg.Go(func() { r.supervise(w) })
-
-	time.Sleep(10 * time.Millisecond)
-
-	_ = r.Close()
 }
 
 // recordHandler forwards log records to a channel so tests can assert on

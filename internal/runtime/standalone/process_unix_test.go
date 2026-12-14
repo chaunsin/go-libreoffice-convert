@@ -6,7 +6,7 @@
 package standalone
 
 import (
-	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,7 +47,9 @@ func TestStopKillsProcessGroup(t *testing.T) {
 		t.Fatalf("startProcess: %v", err)
 	}
 
-	if err := waitReady(context.Background(), p, port, 5*time.Second); err != nil {
+	t.Cleanup(func() { _ = p.stop(2 * time.Second) })
+
+	if err := waitReady(t.Context(), p, port, 5*time.Second); err != nil {
 		if isSandboxNetworkErr(err) {
 			t.Skipf("skipping: waitReady failed due to sandbox restriction: %v", err)
 		}
@@ -95,59 +97,31 @@ func TestProcessStopGraceful(t *testing.T) {
 }
 
 func TestProcessStopSIGKILLFallback(t *testing.T) {
-	script := filepath.Join(t.TempDir(), "stubborn.sh")
+	cmd := startIgnoringTERM(t)
 
-	content := "#!/bin/sh\ntrap '' TERM INT\nwhile true; do\n  sleep 1\ndone\n"
-	if err := os.WriteFile(script, []byte(content), 0o700); err != nil { //nolint:gosec // G306: shell test fixture must have execute bit
-		t.Fatalf("write script: %v", err)
-	}
-
-	cmd := exec.Command(script) //nolint:gosec // G204: running test fixture script
-	platform.SetProcessGroup(cmd)
-
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start stubborn script: %v", err)
-	}
-
-	p := &process{
-		cmd:  cmd,
-		done: make(chan struct{}),
-	}
+	p := &process{cmd: cmd, done: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait()
 
 		close(p.done)
 	}()
 
-	// Give the shell script a moment to install traps.
-	time.Sleep(50 * time.Millisecond)
-
-	// Graceful TERM is ignored, so stop must fall back to KillGroup (SIGKILL).
-	if err := p.stop(50 * time.Millisecond); err != nil {
+	if err := p.stop(100 * time.Millisecond); err != nil {
 		t.Fatalf("stop with SIGKILL fallback failed: %v", err)
+	}
+
+	status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+	if !ok || status.Signal() != syscall.SIGKILL {
+		t.Fatalf("process exit = %v, want SIGKILL", cmd.ProcessState)
 	}
 }
 
 func TestProcessStopTimeoutAfterKill(t *testing.T) {
-	script := filepath.Join(t.TempDir(), "stubborn_timeout.sh")
-
-	content := "#!/bin/sh\ntrap '' TERM INT\nwhile true; do\n  sleep 1\ndone\n"
-	if err := os.WriteFile(script, []byte(content), 0o700); err != nil { //nolint:gosec // G306: shell test fixture must have execute bit
-		t.Fatalf("write script: %v", err)
-	}
-
-	cmd := exec.Command(script) //nolint:gosec // G204: running test fixture script
-	platform.SetProcessGroup(cmd)
-
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start: %v", err)
-	}
+	cmd := startIgnoringTERM(t)
 	defer func() {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	}()
-
-	time.Sleep(50 * time.Millisecond)
 
 	// Synthetic process where p.done is never closed, even though the OS process is killed.
 	p := &process{
@@ -205,6 +179,32 @@ func TestProcessStopAlreadyDoneAndNil(t *testing.T) {
 	if err := pNilProc.stop(10 * time.Millisecond); err != nil {
 		t.Fatalf("stop with nil cmd.Process = %v, want nil", err)
 	}
+}
+
+// startIgnoringTERM signals readiness after installing the signal disposition.
+// exec keeps the same PID and the ignored signals, with no grandchild to reap.
+func startIgnoringTERM(t *testing.T) *exec.Cmd {
+	t.Helper()
+
+	cmd := exec.Command("sh", "-c", "trap '' TERM INT; printf R; exec sleep 10")
+	platform.SetProcessGroup(cmd)
+
+	ready, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := io.ReadFull(ready, make([]byte, 1)); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+
+		t.Fatalf("wait for signal trap: %v", err)
+	}
+	return cmd
 }
 
 func waitGrandchildPid(t *testing.T, logPath string) int {

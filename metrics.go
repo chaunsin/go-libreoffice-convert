@@ -8,7 +8,25 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
 )
+
+// Metrics is the cumulative counter snapshot (AC-030): task counts, staging
+// accounting and live temp-file state. Pure values, no UNO types.
+type Metrics = engine.Metrics
+
+// WorkerMetric is the per-worker snapshot in Metrics.Workers.
+type WorkerMetric = engine.WorkerMetric
+
+// Metrics returns the cumulative counter snapshot (AC-030). It remains
+// readable after Close so callers can report final resource usage.
+func (c *Converter) Metrics() Metrics {
+	if c == nil || c.engine == nil {
+		return Metrics{}
+	}
+	return c.engine.Metrics()
+}
 
 // WritePrometheus writes one metrics snapshot in Prometheus text format. It
 // exposes aggregate counters and gauges without endpoint or document labels.
@@ -59,6 +77,9 @@ func (c *Converter) WritePrometheus(w io.Writer) error {
 		fmt.Fprintf(&output, "# TYPE loconvert_%s gauge\nloconvert_%s %v\n", s.name, s.name, s.value)
 	}
 
-	_, err := io.WriteString(w, output.String())
+	n, err := io.WriteString(w, output.String())
+	if err == nil && n != output.Len() {
+		return io.ErrShortWrite
+	}
 	return err
 }

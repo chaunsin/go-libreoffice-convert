@@ -179,29 +179,9 @@ func (c *Config) validateTuning() error {
 		return errors.New("health check tuning must be >= 0")
 	}
 
-	p := c.Reconnect
-	if p != (ReconnectPolicy{}) {
-		if p.MaxAttempts < 1 {
-			return errors.New("reconnect attempts must be >= 1")
-		}
-
-		if p.InitialInterval <= 0 {
-			return errors.New("reconnect initial interval must be positive")
-		}
-
-		if p.BackoffFactor < 1 {
-			return errors.New("reconnect backoff factor must be >= 1")
-		}
-
-		if p.MaxInterval < p.InitialInterval {
-			return errors.New("reconnect max interval must be >= initial interval")
-		}
-
-		if p.TotalWindow <= 0 {
-			return errors.New("reconnect total window must be positive")
-		}
+	if c.Reconnect != (ReconnectPolicy{}) {
+		return engine.ReconnectPolicy(c.Reconnect).Validate()
 	}
-
 	return nil
 }
 
@@ -308,7 +288,7 @@ type HealthConfig struct {
 // ReconnectPolicy configures FR-09 reconnection after a connection failure.
 // The zero value keeps the engine default (3 attempts, 200ms initial interval,
 // factor 2, 5s max interval, 30s total window). When set, MaxAttempts must be
-// >= 1, intervals positive, BackoffFactor >= 1 and MaxInterval >=
+// >= 1, intervals positive, BackoffFactor finite and >= 1, and MaxInterval >=
 // InitialInterval.
 type ReconnectPolicy struct {
 	MaxAttempts     int

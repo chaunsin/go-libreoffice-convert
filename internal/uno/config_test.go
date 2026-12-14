@@ -28,14 +28,14 @@ func TestM2ConfigAccess(t *testing.T) {
 		t.Fatalf("ConfigNode(%s): %v", productNode, err)
 	}
 
-	names := stringSequence(t, call(t, ctx, node, GetElementNames))
+	names := stringSequence(t, call(ctx, t, node, GetElementNames))
 
-	product, ok := configString(t, call(t, ctx, node, GetByName, "ooName"))
+	product, ok := configString(t, call(ctx, t, node, GetByName, "ooName"))
 	if !ok || product == "" {
 		t.Fatalf("ooName = %q, want a non-empty product name", product)
 	}
 
-	version, ok := configString(t, call(t, ctx, node, GetByName, "ooSetupVersionAboutBox"))
+	version, ok := configString(t, call(ctx, t, node, GetByName, "ooSetupVersionAboutBox"))
 	if !ok || !regexp.MustCompile(`^\d+\.\d+\.\d+\.\d+$`).MatchString(version) {
 		t.Fatalf("ooSetupVersionAboutBox = %q, want a four-part version", version)
 	}
@@ -86,7 +86,7 @@ func TestProbeProductConfig(t *testing.T) {
 			NamedValueOf("nodepath", unotype.Any{Type: unotype.TypeString, Value: path}),
 		}
 
-		ret2 := call(t, ctx, msf, CreateInstanceWithArguments, "com.sun.star.configuration.ConfigurationAccess", args)
+		ret2 := call(ctx, t, msf, CreateInstanceWithArguments, "com.sun.star.configuration.ConfigurationAccess", args)
 
 		ref2, ok := ret2.(unotype.Interface)
 		if !ok {
@@ -100,11 +100,11 @@ func TestProbeProductConfig(t *testing.T) {
 			t.Fatalf("query XNameAccess on config node: %v", err)
 		}
 
-		names := stringSequence(t, call(t, ctx, na, GetElementNames))
+		names := stringSequence(t, call(ctx, t, na, GetElementNames))
 		t.Logf("%s has %d entries: %v", path, len(names), names)
 
 		for _, n := range names {
-			v := call(t, ctx, na, GetByName, n)
+			v := call(ctx, t, na, GetByName, n)
 			if a, ok := v.(unotype.Any); ok {
 				t.Logf("  %s [%s] = %#v", n, a.Type.Name, a.Value)
 			}

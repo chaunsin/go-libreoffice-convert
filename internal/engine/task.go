@@ -81,7 +81,7 @@ func (c *Converter) convert(ctx context.Context, req Request, worker *workerpkg.
 		classified := classify(op, req.Source, err)
 		res.Duration = time.Since(start)
 		res.Err = classified
-		res.Status = taskStatus(op, task.dispatched, classified)
+		res.Status = classified.taskStatus(task.dispatched)
 		task.drainWorker = task.drainWorker || !classified.IsReusable()
 
 		c.logResult(res)
@@ -583,16 +583,17 @@ func isExplicitLoadFault(err error) bool {
 // over Canceled/Failed from the storeToURL dispatch point on: even a ctx cancel may
 // have left the remote export in effect. Deterministic failures (output
 // invalid, IO, request-level codes) stay Failed at every stage.
-func taskStatus(op string, exportDispatched bool, err *Error) Status {
-	if err == nil {
+func (e *Error) taskStatus(exportDispatched bool) Status {
+	if e == nil {
 		return StatusSucceeded
 	}
 
-	if exportDispatched && uncertainStage(op) && err.Code.IsUncertain() {
+	if exportDispatched && uncertainStage(e.Op) && e.Code.IsUncertain() {
 		return StatusUnknown
 	}
 
-	if errors.Is(err, context.Canceled) {
+	// A canceled background reconnect is not a cancellation of this task.
+	if e.Code != CodeWorkerUnavailable && errors.Is(e, context.Canceled) {
 		return StatusCanceled
 	}
 	return StatusFailed

@@ -41,8 +41,8 @@ type Converter struct {
 	// denying every path instead of silently turning the feature off.
 	allowedDirs []string
 	// exec is the per-task conversion unit (the test seam for batch/stream
-	// dispatch tests; production always uses run).
-	exec executor
+	// dispatch tests; production uses runAdmitted).
+	exec Executor
 	// m carries the cumulative resource counters exposed via Metrics.
 	m metricsCounters
 
@@ -74,22 +74,26 @@ func NewWithContext(ctx context.Context, opts ...Option) (*Converter, error) {
 
 	endpoints, err := worker.ValidateEndpoints(o.Endpoints)
 	if err != nil {
-		return nil, fmt.Errorf("converter: %w", err)
+		return nil, chainedError{sentinel: ErrInvalidConfig, cause: err}
 	}
 
 	o.Endpoints = endpoints
-
-	if verr := o.validate(len(endpoints)); verr != nil {
-		return nil, verr
+	if err = o.validate(len(endpoints)); err != nil {
+		return nil, chainedError{sentinel: ErrInvalidConfig, cause: err}
 	}
 
 	o.SharedPaths, err = resolveSharedPaths(o.SharedPaths)
 	if err != nil {
-		return nil, err
+		return nil, chainedError{sentinel: ErrInvalidConfig, cause: err}
 	}
 
 	dir, owned, err := setupTempDir(o.TempDir)
 	if err != nil {
+		// An explicit path is configuration. Failure to create an automatic
+		// staging directory is a runtime failure.
+		if o.TempDir != "" {
+			return nil, chainedError{sentinel: ErrInvalidConfig, cause: err}
+		}
 		return nil, err
 	}
 
@@ -396,6 +400,6 @@ func failedResult(req Request, err *Error) Result {
 		Destination: req.Destination,
 		Format:      uno.NormalizeFormat(req.Format),
 		Err:         err,
-		Status:      taskStatus(err.Op, false, err),
+		Status:      err.taskStatus(false),
 	}
 }

@@ -109,13 +109,14 @@ func TestTaskStatus(t *testing.T) {
 	}
 
 	cases = append(cases,
+		tc{"pool reconnect canceled", OpAcquire, errors.Join(worker.ErrExhausted, context.Canceled), false, StatusFailed},
 		tc{"nil/pre", OpExport, nil, false, StatusSucceeded},
 		tc{"nil/post", OpExport, nil, true, StatusSucceeded},
 	)
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := taskStatus(c.op, c.dispatched, classify(c.op, "src.docx", c.cause))
+			got := classify(c.op, "src.docx", c.cause).taskStatus(c.dispatched)
 			if got != c.want {
 				t.Fatalf("taskStatus(%s, %v, %v) = %s, want %s", c.op, c.dispatched, c.cause, got, c.want)
 			}
@@ -132,7 +133,7 @@ func TestTaskStatusCanceledThroughChainedError(t *testing.T) {
 		t.Fatalf("context.Canceled lost from the chain: %v", classified)
 	}
 
-	if got := taskStatus(OpAcquire, false, classified); got != StatusCanceled {
+	if got := classified.taskStatus(false); got != StatusCanceled {
 		t.Fatalf("taskStatus = %s, want canceled", got)
 	}
 }

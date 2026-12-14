@@ -400,64 +400,61 @@ func TestCallRemoteException(t *testing.T) {
 }
 
 func TestCallContextCancel(t *testing.T) {
-	c, p := negotiatedPair(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	ch := make(chan error, 1)
+	synctest.Test(t, func(t *testing.T) {
+		c, p := negotiatedPair(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		ch := make(chan error, 1)
 
-	go func() {
-		_, _, err := c.Call(ctx, "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
-		ch <- err
-	}()
+		go func() {
+			_, _, err := c.Call(ctx, "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
+			ch <- err
+		}()
 
-	req := p.nextRequest(t)
+		req := p.nextRequest(t)
 
-	cancel()
+		cancel()
 
-	err := waitValue(t, ch, "cancelled Call")
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("error = %v, want context.Canceled", err)
-	}
+		err := waitValue(t, ch, "cancelled Call")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error = %v, want context.Canceled", err)
+		}
 
-	// A late reply must still be decodable and then dropped, not kill the
-	// connection or be mistaken for a new call's answer. Writing to the peer
-	// pipe only hands off the bytes; the reader processes them asynchronously,
-	// so wait for the wait tables to settle before asserting.
-	p.reply(t, &Reply{TID: req.TID, Method: unotype.MethodQueryInterface, Return: unotype.Any{Type: unotype.TypeVoid}})
+		// A late reply must still be decodable and then dropped, not kill the
+		// connection or be mistaken for a new call's answer. Writing to the peer
+		// pipe only hands off the bytes; the reader processes them asynchronously,
+		// so wait for the wait tables to settle before asserting.
+		p.reply(t, &Reply{TID: req.TID, Method: unotype.MethodQueryInterface, Return: unotype.Any{Type: unotype.TypeVoid}})
 
-	waitForCondition(t, "late reply to be delivered", func() bool {
+		synctest.Wait()
+
 		c.mu.Lock()
-		defer c.mu.Unlock()
+		waiters := len(c.waiters)
+		expired := len(c.expired)
+		c.mu.Unlock()
 
-		return len(c.waiters) == 0 && len(c.expired) == 0
+		if waiters != 0 {
+			t.Fatalf("waiters = %d after a late reply, want 0", waiters)
+		}
+
+		if expired != 0 {
+			t.Fatalf("expired = %d after a late reply, want 0", expired)
+		}
+
+		// The connection must still serve new calls.
+		ch2 := make(chan error, 1)
+
+		go func() {
+			_, _, err := c.Call(context.Background(), "oid-2", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
+			ch2 <- err
+		}()
+
+		req2 := p.nextRequest(t)
+		p.reply(t, &Reply{TID: req2.TID, Method: unotype.MethodQueryInterface, Return: unotype.Any{Type: unotype.TypeVoid}})
+
+		if err := <-ch2; err != nil {
+			t.Fatalf("Call after a late reply: %v", err)
+		}
 	})
-
-	c.mu.Lock()
-	waiters := len(c.waiters)
-	expired := len(c.expired)
-	c.mu.Unlock()
-
-	if waiters != 0 {
-		t.Fatalf("waiters = %d after a late reply, want 0", waiters)
-	}
-
-	if expired != 0 {
-		t.Fatalf("expired = %d after a late reply, want 0", expired)
-	}
-
-	// The connection must still serve new calls.
-	ch2 := make(chan error, 1)
-
-	go func() {
-		_, _, err := c.Call(context.Background(), "oid-2", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
-		ch2 <- err
-	}()
-
-	req2 := p.nextRequest(t)
-	p.reply(t, &Reply{TID: req2.TID, Method: unotype.MethodQueryInterface, Return: unotype.Any{Type: unotype.TypeVoid}})
-
-	if err := <-ch2; err != nil {
-		t.Fatalf("Call after a late reply: %v", err)
-	}
 }
 
 func TestCallBeforeHandshake(t *testing.T) {
@@ -1283,24 +1280,6 @@ func negotiatedPair(t *testing.T) (*Conn, *fakePeer) {
 }
 
 // waitValue waits for one value from ch or fails the test after testWaitTimeout.
-// waitForCondition polls until cond holds or testWaitTimeout elapses. URP
-// replies are decoded on the reader goroutine, so a completed peer write does
-// not guarantee that connection state has been updated yet.
-func waitForCondition(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-
-	deadline := time.Now().Add(testWaitTimeout)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-
-		time.Sleep(time.Millisecond)
-	}
-
-	t.Fatalf("timed out waiting for %s", what)
-}
-
 func waitValue[T any](t *testing.T, ch <-chan T, what string) T {
 	t.Helper()
 

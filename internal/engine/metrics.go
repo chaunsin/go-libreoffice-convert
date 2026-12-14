@@ -110,7 +110,10 @@ func (c *Converter) Metrics() Metrics {
 	m.WorkersRemoved = ps.Removed
 	m.Reconnects = uint64(ps.Reconnects)
 
-	for _, ws := range c.p.WorkerStats() {
+	workers := c.p.WorkerStats()
+
+	m.Workers = make([]WorkerMetric, 0, len(workers))
+	for _, ws := range workers {
 		m.Workers = append(m.Workers, WorkerMetric{
 			Endpoint:    ws.Endpoint,
 			State:       ws.State.String(),

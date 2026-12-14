@@ -48,8 +48,10 @@ type Worker struct {
 	endpoint string
 	pool     *Pool
 
-	state     atomic.Int32
-	conn      atomic.Value // Session
+	state atomic.Int32
+	// Publish an immutable interface value. A custom dialer can return a
+	// different concrete Session type when reconnecting.
+	conn      atomic.Pointer[Session]
 	failures  atomic.Int32
 	connected atomic.Int64 // unix nanos of the last successful connect
 	tasks     atomic.Int64 // tasks served since the last connect (recycling)
@@ -68,8 +70,10 @@ func (w *Worker) ConnectedAt() time.Time {
 
 // Conn returns the session the worker is bound to.
 func (w *Worker) Conn() Session {
-	conn, _ := w.conn.Load().(Session)
-	return conn
+	if conn := w.conn.Load(); conn != nil {
+		return *conn
+	}
+	return nil
 }
 
 // UnoSession unwraps the production *uno.Session, reporting false when the

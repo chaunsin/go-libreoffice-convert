@@ -23,12 +23,21 @@ type SharedPath struct {
 func resolveSharedPaths(mappings []SharedPath) ([]SharedPath, error) {
 	out := make([]SharedPath, 0, len(mappings))
 	for _, mapping := range mappings {
-		local, err := filepath.EvalSymlinks(mapping.LocalRoot)
-		if err != nil || !filepath.IsAbs(mapping.LocalRoot) {
-			return nil, fmt.Errorf("converter: invalid shared local root %q", mapping.LocalRoot)
+		if !filepath.IsAbs(mapping.LocalRoot) {
+			return nil, fmt.Errorf("converter: shared local root %q must be absolute", mapping.LocalRoot)
 		}
 
-		if info, statErr := os.Stat(local); statErr != nil || !info.IsDir() {
+		local, err := filepath.EvalSymlinks(mapping.LocalRoot)
+		if err != nil {
+			return nil, fmt.Errorf("converter: resolve shared local root %q: %w", mapping.LocalRoot, err)
+		}
+
+		info, err := os.Stat(local)
+		if err != nil {
+			return nil, fmt.Errorf("converter: stat shared local root %q: %w", local, err)
+		}
+
+		if !info.IsDir() {
 			return nil, fmt.Errorf("converter: shared local root %q is not a directory", local)
 		}
 

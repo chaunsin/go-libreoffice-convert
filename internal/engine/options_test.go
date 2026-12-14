@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -187,9 +188,11 @@ func TestOptionsValidation(t *testing.T) {
 			t.Fatalf("prefetch above MaxWorkers rejected: %v", err)
 		}
 
-		o.StreamPrefetch = -1
-		if err := o.validate(1); err == nil {
-			t.Fatal("negative prefetch accepted")
+		for _, prefetch := range []int{-1, math.MaxInt} {
+			o.StreamPrefetch = prefetch
+			if err := o.validate(1); err == nil {
+				t.Fatalf("invalid prefetch %d accepted", prefetch)
+			}
 		}
 	})
 

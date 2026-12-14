@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"runtime"
 	"slices"
@@ -378,25 +379,8 @@ func (o *Options) validate(workerCount int) error {
 		o.ReconnectPolicy = worker.DefaultReconnectPolicy
 	}
 
-	p := o.ReconnectPolicy
-	if p.MaxAttempts < 1 {
-		return errors.New("converter: reconnect attempts must be >= 1")
-	}
-
-	if p.InitialInterval <= 0 {
-		return errors.New("converter: reconnect initial interval must be positive")
-	}
-
-	if p.BackoffFactor < 1 {
-		return errors.New("converter: reconnect backoff factor must be >= 1")
-	}
-
-	if p.MaxInterval < p.InitialInterval {
-		return errors.New("converter: reconnect max interval must be >= initial interval")
-	}
-
-	if p.TotalWindow <= 0 {
-		return errors.New("converter: reconnect total window must be positive")
+	if err := o.ReconnectPolicy.Validate(); err != nil {
+		return fmt.Errorf("converter: %w", err)
 	}
 
 	if o.Retry.MaxAttempts < 0 || o.Retry.MaxAttempts > MaxTaskRetries {
@@ -433,8 +417,8 @@ func (o *Options) validate(workerCount int) error {
 		return errors.New("converter: temp file quota must be positive")
 	}
 
-	if o.StreamPrefetch < 0 {
-		return errors.New("converter: stream prefetch must be >= 0")
+	if o.StreamPrefetch < 0 || o.StreamPrefetch > math.MaxInt-o.maxWorkers(workerCount) {
+		return errors.New("converter: stream prefetch must be non-negative and fit in the worker window")
 	}
 
 	if o.HealthCheckInterval <= 0 || o.HealthCheckTimeout <= 0 || o.HealthCheckFailures < 1 {

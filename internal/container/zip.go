@@ -78,8 +78,12 @@ func openBoundedZip(f *os.File) (*zip.Reader, bool) {
 	return r, true
 }
 
-func readZipEntry(entry *zip.File, readCap int64) []byte {
-	if readCap < 0 {
+// readEntryPrefix reads at most limit bytes from one entry, ignoring its declared
+// size. Memory stays bounded by the bytes actually read. This is the probe's
+// contract: a manifest larger than the limit whose decisive marker sits in the
+// first limit bytes must still be detected (AC-033 / FR-26.4).
+func readEntryPrefix(entry *zip.File, limit int64) []byte {
+	if limit < 0 {
 		return nil
 	}
 
@@ -89,19 +93,11 @@ func readZipEntry(entry *zip.File, readCap int64) []byte {
 	}
 	defer func() { _ = rc.Close() }()
 
-	data, err := io.ReadAll(io.LimitReader(rc, readCap))
+	data, err := io.ReadAll(io.LimitReader(rc, limit))
 	if err != nil {
 		return nil
 	}
 	return data
-}
-
-// readEntryPrefix reads at most limit bytes from one entry, ignoring its declared
-// size. Memory stays bounded by the bytes actually read. This is the probe's
-// contract: a manifest larger than the limit whose decisive marker sits in the
-// first limit bytes must still be detected (AC-033 / FR-26.4).
-func readEntryPrefix(entry *zip.File, limit int64) []byte {
-	return readZipEntry(entry, limit)
 }
 
 // readBoundedEntry reads at most limit bytes from one entry, rejecting both
@@ -114,7 +110,7 @@ func readBoundedEntry(entry *zip.File, limit int64) []byte {
 		return nil
 	}
 
-	data := readZipEntry(entry, limit+1)
+	data := readEntryPrefix(entry, limit+1)
 	if int64(len(data)) > limit {
 		return nil
 	}

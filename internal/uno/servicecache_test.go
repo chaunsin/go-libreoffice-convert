@@ -630,9 +630,9 @@ func benchServiceNames(b *testing.B, name string, rtt time.Duration, hint string
 			return serviceHandle(serviceReply)(c)
 		}
 
-		s, err := newSession(ctx, f, initialObjectName, discardLogger())
+		s, err := NewSessionWithTransport(ctx, f, initialObjectName, discardLogger())
 		if err != nil {
-			b.Fatalf("newSession: %v", err)
+			b.Fatalf("NewSessionWithTransport: %v", err)
 		}
 
 		b.Cleanup(func() { _ = s.Close() })

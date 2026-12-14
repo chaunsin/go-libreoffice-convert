@@ -7,7 +7,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
@@ -510,19 +509,12 @@ func TestHandshakePeerPreemptsBeforeHandshakeCall(t *testing.T) {
 			p.setCurrentContext()
 		}
 
-		// Wait until readLoop marks handshake finished, then call Handshake.
-		deadline := time.Now().Add(testWaitTimeout)
-		for time.Now().Before(deadline) {
-			c.mu.Lock()
-			done := c.hs.finished
-			c.mu.Unlock()
-
-			if done {
-				break
-			}
-
-			time.Sleep(time.Millisecond)
-		}
+		// The peer's first request initialized done. Wait for readLoop to
+		// finish negotiation before the first local Handshake call.
+		c.mu.Lock()
+		done := c.hs.done
+		c.mu.Unlock()
+		waitValue(t, done, "peer-initiated handshake")
 
 		if err := c.Handshake(context.Background()); err != nil {
 			t.Fatalf("Handshake after peer completed negotiation: %v", err)

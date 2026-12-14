@@ -48,10 +48,6 @@ type WorkerStat struct {
 	ConnectedAt time.Time
 }
 
-// lastErrBox wraps errors for atomic.Value: background failures arrive with
-// different concrete types, and atomic.Value panics on inconsistent stores.
-type lastErrBox struct{ err error }
-
 // Pool owns a fixed set of workers, one per endpoint, and the health/reconnect
 // machinery arbitrating their availability.
 type Pool struct {
@@ -65,7 +61,7 @@ type Pool struct {
 	change chan struct{}
 
 	reconnects  atomic.Int64
-	lastErr     atomic.Value // lastErrBox wrapping the last background error
+	lastErr     error // guarded by mu, published with the final removal
 	closeOnce   sync.Once
 	closeErr    error // set inside closeOnce, safe to read after Do returns
 	drainNotify chan struct{}
@@ -112,12 +108,9 @@ func New(ctx context.Context, endpoints []string, opts ...Option) (*Pool, error)
 	)
 
 	for i, endpoint := range endpoints {
-		wg.Add(1)
-		go func(i int, endpoint string) {
-			defer wg.Done()
-
+		wg.Go(func() {
 			results[i].conn, results[i].err = p.dialOnce(ctx, endpoint)
-		}(i, endpoint)
+		})
 	}
 
 	wg.Wait()
@@ -143,7 +136,7 @@ func New(ctx context.Context, endpoints []string, opts ...Option) (*Pool, error)
 	// Commit workers in endpoint order, independent of dial completion order.
 	for i, endpoint := range endpoints {
 		w := &Worker{endpoint: endpoint, pool: p}
-		w.conn.Store(results[i].conn)
+		w.conn.Store(new(results[i].conn))
 		w.state.Store(int32(StateIdle))
 		w.connected.Store(time.Now().UnixNano())
 
@@ -178,8 +171,9 @@ func (p *Pool) Acquire(ctx context.Context) (*Worker, error) {
 		})
 
 		if !prospects {
+			cause := p.lastErr
 			p.mu.Unlock()
-			return nil, ErrExhausted
+			return nil, errors.Join(ErrExhausted, cause)
 		}
 
 		ch := p.change
@@ -309,15 +303,11 @@ func (p *Pool) RefreshCapabilities(ctx context.Context) error {
 	var wg sync.WaitGroup
 
 	for i, w := range workers {
-		wg.Add(1)
-
-		go func(i int, w *Worker) {
-			defer wg.Done()
-
+		wg.Go(func() {
 			if _, err := w.Conn().RefreshCapabilities(ctx); err != nil {
 				errs[i] = fmt.Errorf("pool: refresh %s: %w", w.endpoint, err)
 			}
-		}(i, w)
+		})
 	}
 
 	wg.Wait()
@@ -366,9 +356,7 @@ func (p *Pool) Stats() Stats {
 	}
 
 	s.Reconnects = int(p.reconnects.Load())
-	if box, ok := p.lastErr.Load().(lastErrBox); ok {
-		s.LastError = box.err
-	}
+	s.LastError = p.lastErr
 	return s
 }
 
@@ -448,14 +436,6 @@ func (p *Pool) removeIdle(w *Worker) {
 	}
 }
 
-func (p *Pool) recordErr(err error) {
-	if err == nil {
-		return
-	}
-
-	p.lastErr.Store(lastErrBox{err: err})
-}
-
 // healthLoop periodically arbitrates drained workers and probes idle ones
 // (A9: period 10s, single probe timeout 5s, three consecutive failures).
 func (p *Pool) healthLoop() {
@@ -527,7 +507,7 @@ func (p *Pool) probe(w *Worker) {
 
 	err := w.Conn().Probe(ctx)
 	if err != nil {
-		p.recordErr(fmt.Errorf("pool: probe %s: %w", w.endpoint, err))
+		err = fmt.Errorf("pool: probe %s: %w", w.endpoint, err)
 	}
 
 	p.mu.Lock()
@@ -542,9 +522,12 @@ func (p *Pool) probe(w *Worker) {
 	// workers require consecutive failures even when reserved for RSS sampling.
 	if err == nil {
 		w.failures.Store(0)
-	} else if state == StateUnhealthy || w.failures.Add(1) >= int32(p.cfg.HealthCheckFailures) {
-		p.startReconnectLocked(w, nil)
-		return
+	} else {
+		p.lastErr = err
+		if state == StateUnhealthy || w.failures.Add(1) >= int32(p.cfg.HealthCheckFailures) {
+			p.startReconnectLocked(w, nil)
+			return
+		}
 	}
 
 	if p.cfg.RecycleProcess != nil && p.shouldRecycle(w) {
@@ -621,73 +604,41 @@ func (p *Pool) reconnect(w *Worker, restart func(context.Context) error) {
 	// Planned process shutdown and startup use the runtime's timeouts. Dial
 	// attempts and their time window start only after the replacement is ready.
 	policy := p.cfg.ReconnectPolicy
+	deadline := time.Now().Add(policy.TotalWindow)
 
-	var lastErr error
+	window, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
 
-	start := time.Now()
-	interval := policy.InitialInterval
+	var (
+		lastErr  error
+		attempts int
+		interval = policy.InitialInterval
+	)
+	for attempts < policy.MaxAttempts {
+		// The first dial is immediate. Increase the delay only after it
+		// has been used, whether the previous dial or its probe failed.
+		if attempts > 0 {
+			select {
+			case <-window.Done():
+			case <-time.After(interval):
+			}
 
-	for attempt := range policy.MaxAttempts {
-		if time.Since(start) > policy.TotalWindow {
-			lastErr = fmt.Errorf("pool: reconnect window %s exceeded", policy.TotalWindow)
+			interval = nextInterval(interval, policy)
+		}
+
+		if window.Err() != nil || !time.Now().Before(deadline) {
 			break
 		}
 
-		// healthStop cancels the sequence on every attempt, including the
-		// first. The first dial is immediate (A7): InitialInterval is the
-		// wait before the first retry, so only later attempts back off.
-		select {
-		case <-p.healthStop:
-			return
-		default:
-		}
+		attempts++
 
-		if attempt > 0 {
-			remaining := policy.TotalWindow - time.Since(start)
-			if remaining <= 0 {
-				lastErr = fmt.Errorf("pool: reconnect window %s exceeded", policy.TotalWindow)
-				break
-			}
-
-			wait := min(interval, remaining)
-
-			timer := time.NewTimer(wait)
-			select {
-			case <-p.healthStop:
-				timer.Stop()
-				return
-			case <-timer.C:
-			}
-
-			if time.Since(start) >= policy.TotalWindow {
-				lastErr = fmt.Errorf("pool: reconnect window %s exceeded", policy.TotalWindow)
-				break
-			}
-		}
-
-		conn, err := p.dialOnce(ctx, w.endpoint)
+		conn, err := p.dialAndProbe(window, w.endpoint)
 		if err != nil {
 			lastErr = err
-			p.recordErr(err)
 
-			interval = nextInterval(interval, policy)
-			continue
-		}
-
-		// Object chain and capability table are rebuilt inside dialOnce;
-		// only a clean Runtime (no resident components) may re-enter the worker.
-		probeCtx, cancel := context.WithTimeout(ctx, p.cfg.HealthCheckTimeout)
-		err = conn.Probe(probeCtx)
-
-		cancel()
-
-		if err != nil {
-			lastErr = err
-			p.recordErr(fmt.Errorf("pool: probe %s: %w", w.endpoint, err))
-
-			_ = conn.Close()
-
-			interval = nextInterval(interval, policy)
+			p.mu.Lock()
+			p.lastErr = err
+			p.mu.Unlock()
 			continue
 		}
 
@@ -703,8 +654,16 @@ func (p *Pool) reconnect(w *Worker, restart func(context.Context) error) {
 			return
 		}
 
+		if !time.Now().Before(deadline) {
+			p.mu.Unlock()
+
+			_ = conn.Close()
+			lastErr = context.DeadlineExceeded
+			break
+		}
+
 		old := w.Conn()
-		w.conn.Store(conn)
+		w.conn.Store(new(conn))
 		w.connected.Store(time.Now().UnixNano())
 		w.failures.Store(0)
 		w.tasks.Store(0)
@@ -717,18 +676,52 @@ func (p *Pool) reconnect(w *Worker, restart func(context.Context) error) {
 		_ = old.Close()
 
 		p.cfg.Logger.InfoContext(context.Background(), "pool: worker reconnected",
-			"endpoint", w.endpoint, "attempts", attempt+1)
+			"endpoint", w.endpoint, "attempts", attempts)
 		return
 	}
 
-	p.failReconnect(w, lastErr)
+	if ctx.Err() != nil {
+		return // Pool shutdown is not a recovery failure.
+	}
+
+	if !time.Now().Before(deadline) && !errors.Is(lastErr, context.DeadlineExceeded) {
+		lastErr = errors.Join(lastErr, context.DeadlineExceeded)
+	}
+
+	p.failReconnect(w, fmt.Errorf("pool: reconnect %s failed after %d attempts: %w", w.endpoint, attempts, lastErr))
+}
+
+// dialAndProbe only returns a session that accepts new loads. Both operations
+// share the remaining recovery budget, with their own shorter timeouts.
+func (p *Pool) dialAndProbe(ctx context.Context, endpoint string) (Session, error) {
+	conn, err := p.dialOnce(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, p.cfg.HealthCheckTimeout)
+	defer cancel()
+
+	if err = probeCtx.Err(); err == nil {
+		err = conn.Probe(probeCtx)
+	}
+
+	if err == nil {
+		err = probeCtx.Err()
+	}
+
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("pool: probe %s: %w", endpoint, err)
+	}
+	return conn, nil
 }
 
 func (p *Pool) failReconnect(w *Worker, err error) {
-	p.recordErr(err)
-
 	p.mu.Lock()
 	if !p.closed && w.State() == StateReconnecting {
+		p.lastErr = err
+
 		w.state.Store(int32(StateRemoved))
 		p.signalChange()
 	}
@@ -777,9 +770,11 @@ func (c stopContext) Err() error {
 func (c stopContext) Value(any) any { return nil }
 
 func nextInterval(current time.Duration, policy ReconnectPolicy) time.Duration {
-	next := time.Duration(float64(current) * policy.BackoffFactor)
-	if next <= 0 || next > policy.MaxInterval {
+	// Clamp before converting to Duration. An out-of-range float-to-int
+	// conversion has an implementation-dependent result.
+	next := float64(current) * policy.BackoffFactor
+	if next <= 0 || next >= float64(policy.MaxInterval) {
 		return policy.MaxInterval
 	}
-	return next
+	return time.Duration(next)
 }

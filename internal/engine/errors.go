@@ -73,6 +73,10 @@ const (
 	OpCapabilities = "capabilities"
 )
 
+// ErrInvalidConfig marks startup validation failures. It is separate from
+// conversion errors because no task or worker has started yet.
+var ErrInvalidConfig = errors.New("converter: invalid configuration")
+
 // Sentinel errors, one per Code except INTERNAL, which is a log-only fallback
 // category with no business sentinel (FR-07). Match with errors.Is.
 var (
@@ -186,6 +190,14 @@ func classify(op, source string, err error) *Error {
 // sentinel can mean different categories at different stages.
 func codeOf(op string, err error) (Code, error) {
 	switch {
+	// A failed reconnect may carry its own dial/probe deadline. That
+	// deadline belongs to the pool, not to the waiting conversion.
+	case errors.Is(err, worker.ErrExhausted):
+		return CodeWorkerUnavailable, ErrWorkerUnavailable
+	case errors.Is(err, ErrWorkerUnavailable):
+		return CodeWorkerUnavailable, nil
+	case errors.Is(err, ErrClosed):
+		return CodeClosed, nil
 	case errors.Is(err, uno.ErrInvalidRequest):
 		return CodeInvalidRequest, ErrInvalidRequest
 	case errors.Is(err, uno.ErrFilterNotFound):
@@ -207,8 +219,6 @@ func codeOf(op string, err error) (Code, error) {
 		return CodeIO, ErrIO
 	case errors.Is(err, worker.ErrClosed):
 		return CodeClosed, ErrClosed
-	case errors.Is(err, worker.ErrExhausted):
-		return CodeWorkerUnavailable, ErrWorkerUnavailable
 	case errors.Is(err, urp.ErrClosed):
 		return CodeConnection, ErrConnection
 	case isRemoteException(err, "com.sun.star.lang.DisposedException"):

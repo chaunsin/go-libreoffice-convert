@@ -180,26 +180,19 @@ func transportCode(err error) (ErrorCode, bool) {
 	}
 }
 
-// startupCode classifies failures that can occur while starting a runtime or
-// dialing the engine. Cancellation and deadlines keep their public codes
-// instead of being flattened into a mode/transport default.
-func startupCode(err error) (ErrorCode, bool) {
+// mapRuntimeError classifies startup failures from both the runtime and
+// the engine. Validation and cancellation take precedence over mode defaults.
+func mapRuntimeError(mode Mode, err error) *Error {
 	switch {
 	case errors.Is(err, context.Canceled):
-		return ErrCanceled, true
+		return newError(ErrCanceled, "runtime", "", err)
 	case errors.Is(err, context.DeadlineExceeded):
-		return ErrTimeout, true
+		return newError(ErrTimeout, "runtime", "", err)
+	case errors.Is(err, engine.ErrInvalidConfig):
+		return newError(ErrInvalidConfig, "config", "", err)
 	}
 
 	if code, ok := transportCode(err); ok {
-		return code, true
-	}
-	return "", false
-}
-
-// mapRuntimeError classifies a runtime construction/start failure by mode.
-func mapRuntimeError(mode Mode, err error) *Error {
-	if code, ok := startupCode(err); ok {
 		return newError(code, "runtime", "", err)
 	}
 

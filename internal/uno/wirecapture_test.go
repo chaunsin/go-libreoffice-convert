@@ -39,7 +39,7 @@ func TestCaptureRealWire(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	rec, s := captureSession(t, ctx, raw)
+	rec, s := captureSession(ctx, t, raw)
 	t.Cleanup(func() { _ = s.Close() })
 
 	if _, err := s.Desktop(ctx); err != nil {
@@ -80,7 +80,7 @@ func TestCaptureRealWire(t *testing.T) {
 	}
 }
 
-func captureSession(t *testing.T, ctx context.Context, raw string) (*recordingConn, *Session) {
+func captureSession(ctx context.Context, t *testing.T, raw string) (*recordingConn, *Session) {
 	t.Helper()
 
 	u, err := ParseURL(unoURL(t, raw))
@@ -109,9 +109,9 @@ func captureSession(t *testing.T, ctx context.Context, raw string) (*recordingCo
 		t.Fatalf("Handshake: %v", err)
 	}
 
-	s, err := newSession(ctx, c, u.Object, discardLogger())
+	s, err := NewSessionWithTransport(ctx, c, u.Object, discardLogger())
 	if err != nil {
-		t.Fatalf("newSession: %v", err)
+		t.Fatalf("NewSessionWithTransport: %v", err)
 	}
 
 	return rec, s
