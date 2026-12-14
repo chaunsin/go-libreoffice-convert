@@ -226,11 +226,15 @@ func RunStream[In, Out any](ctx context.Context, c *Converter, in <-chan In, out
 				inputOpen = false
 				continue
 			}
-			// The queue can hold the entire window, so this never blocks
-			// the coordinator while a worker is returning a result.
-			jobs <- job{seq: sent, req: req}
-
-			sent++
+			// The queue normally has room because sent-next is bounded by the
+			// window. Keep the send cancelable because workers may observe ctx.Done
+			// and exit between the receive and this enqueue.
+			select {
+			case jobs <- job{seq: sent, req: req}:
+				sent++
+			case <-ctx.Done():
+				return
+			}
 		case item := <-completed:
 			pending[item.seq] = item.res
 		case write <- res:

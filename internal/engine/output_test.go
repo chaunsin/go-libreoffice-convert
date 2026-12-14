@@ -121,8 +121,8 @@ func TestValidateOutput(t *testing.T) {
 		dir := t.TempDir()
 		// "%PDF-" is 5 bytes, write 2 bytes
 		path := write(t, dir, "short.pdf", "%P")
-		if _, _, err := c.validateOutput(path, "pdf"); !errors.Is(err, ErrOutputInvalid) {
-			t.Fatalf("truncated signature err = %v, want ErrOutputInvalid", err)
+		if _, _, err := c.validateOutput(path, "pdf"); !errors.Is(err, ErrOutputInvalid) || !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("truncated signature err = %v, want output-invalid and unexpected-eof", err)
 		}
 	})
 

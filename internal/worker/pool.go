@@ -746,6 +746,11 @@ func (p *Pool) dialOnce(ctx context.Context, endpoint string) (Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pool: dial %s: %w", endpoint, err)
 	}
+
+	if err := ctx.Err(); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
 	return conn, nil
 }
 

@@ -419,7 +419,11 @@ func (c *Conn) writeLoop() {
 		c.queue = c.queue[1:]
 		c.mu.Unlock()
 
-		_, err := c.nc.Write(msg.data)
+		written, err := c.nc.Write(msg.data)
+		if err == nil && written != len(msg.data) {
+			err = io.ErrShortWrite
+		}
+
 		msg.release()
 
 		if err != nil {

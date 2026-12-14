@@ -107,11 +107,14 @@ func (s *Session) ServiceNames(ctx context.Context, doc *Object, hint string) ([
 // the same coarse class key used with ServiceNames; an empty hint is a no-op
 // because empty hints are never cached.
 func (s *Session) InvalidateServiceCache(hint string) {
-	if s == nil {
+	if s == nil || hint == "" {
 		return
 	}
 
 	s.serviceCache.mu.Lock()
+	// Advance the epoch so an authoritative query that started before this
+	// invalidation cannot write its stale result back into the cache.
+	s.serviceCache.epoch++
 	delete(s.serviceCache.names, hint)
 	s.serviceCache.mu.Unlock()
 }

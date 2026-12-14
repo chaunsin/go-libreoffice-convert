@@ -315,6 +315,23 @@ func TestNewDialTimeoutBoundsBackgroundContext(t *testing.T) {
 	})
 }
 
+func TestNewCanceledContextClosesSessionFromNonCooperativeDial(t *testing.T) {
+	session := &fakeSession{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := New(ctx, []string{"127.0.0.1:1"}, WithDial(func(context.Context, string, *slog.Logger) (Session, error) {
+		return session, nil
+	}))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("New error = %v, want context.Canceled", err)
+	}
+
+	if session.closed.Load() != 1 {
+		t.Fatalf("session close count = %d, want 1", session.closed.Load())
+	}
+}
+
 func TestNewDialFailureClosesEarlierSessions(t *testing.T) {
 	first := &fakeSession{}
 	dial := func(ctx context.Context, endpoint string, log *slog.Logger) (Session, error) {

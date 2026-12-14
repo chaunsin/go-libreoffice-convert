@@ -649,6 +649,64 @@ func TestCloseDrainsQueuedFrames(t *testing.T) {
 	}
 }
 
+func TestWriteLoopRejectsShortWrite(t *testing.T) {
+	nc := &shortWriteConn{closed: make(chan struct{})}
+	c := NewConn(nc, NewRegistry())
+
+	frameBuf, err := frame([]byte("short-write"))
+	if err != nil {
+		t.Fatalf("frame: %v", err)
+	}
+
+	c.mu.Lock()
+	c.queue = append(c.queue, frameBuf)
+	c.outCond.Signal()
+	c.mu.Unlock()
+
+	select {
+	case <-c.done:
+	case <-time.After(testWaitTimeout):
+		t.Fatal("short write did not terminate the connection")
+	}
+
+	if err := c.failure(); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("connection failure = %v, want io.ErrShortWrite", err)
+	}
+}
+
+type shortWriteConn struct {
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (c *shortWriteConn) Read([]byte) (int, error) {
+	<-c.closed
+	return 0, net.ErrClosed
+}
+
+func (*shortWriteConn) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	return len(p) / 2, nil
+}
+
+func (c *shortWriteConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return nil
+}
+
+func (*shortWriteConn) LocalAddr() net.Addr              { return shortWriteAddr("local") }
+func (*shortWriteConn) RemoteAddr() net.Addr             { return shortWriteAddr("remote") }
+func (*shortWriteConn) SetDeadline(time.Time) error      { return nil }
+func (*shortWriteConn) SetReadDeadline(time.Time) error  { return nil }
+func (*shortWriteConn) SetWriteDeadline(time.Time) error { return nil }
+
+type shortWriteAddr string
+
+func (shortWriteAddr) Network() string  { return "short-write" }
+func (a shortWriteAddr) String() string { return string(a) }
+
 // The expiry sweeper must reclaim timed-out pending calls even when the peer
 // is silent and no further Call triggers the on-demand sweep. This is the idle
 // connection case that leaves entries stranded without a background ticker.

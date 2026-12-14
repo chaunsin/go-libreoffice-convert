@@ -72,7 +72,10 @@ func (c *Converter) validateOutput(path, format string) (int64, bool, error) {
 
 	head := make([]byte, len(magic))
 	if _, err := io.ReadFull(f, head); err != nil {
-		return 0, false, fmt.Errorf("%w: reading %d signature bytes: %v", ErrOutputInvalid, len(magic), err)
+		return 0, false, chainedError{
+			sentinel: ErrOutputInvalid,
+			cause:    fmt.Errorf("reading %d signature bytes: %w", len(magic), err),
+		}
 	}
 
 	if !bytes.Equal(head, magic) {
