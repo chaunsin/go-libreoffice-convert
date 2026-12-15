@@ -529,6 +529,43 @@ func TestLoadPropsPassword(t *testing.T) {
 	}
 }
 
+func TestWithInteractionHandler(t *testing.T) {
+	props := []any{"existing"}
+
+	if got := withInteractionHandler(props, ""); len(got) != 1 || got[0] != "existing" {
+		t.Fatalf("empty oid changed props: %+v", got)
+	}
+
+	got := withInteractionHandler(props, "handler-1")
+	if len(got) != 2 {
+		t.Fatalf("props = %+v, want 2 entries", got)
+	}
+
+	value, ok := got[1].(*unotype.Struct)
+	if !ok {
+		t.Fatalf("interaction property is %T, want *unotype.Struct", got[1])
+	}
+
+	if len(value.Values) < 4 {
+		t.Fatalf("property values = %+v", value.Values)
+	}
+
+	name, ok := value.Values[0].(string)
+	if !ok || name != "InteractionHandler" {
+		t.Fatalf("property name = %v", value.Values[0])
+	}
+
+	anyValue, ok := value.Values[2].(unotype.Any)
+	if !ok || anyValue.Type != uno.XInteractionHandler {
+		t.Fatalf("property value = %+v", value.Values[2])
+	}
+
+	ref, ok := anyValue.Value.(unotype.Interface)
+	if !ok || ref.OID != "handler-1" || ref.Type != uno.XInteractionHandler {
+		t.Fatalf("handler reference = %+v", anyValue.Value)
+	}
+}
+
 func propName(t *testing.T, p any) string {
 	t.Helper()
 

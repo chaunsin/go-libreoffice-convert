@@ -619,11 +619,13 @@ func TestDesktopAccessFailure(t *testing.T) {
 
 func TestComponentCountRejectsMalformedReplies(t *testing.T) {
 	tests := []struct {
-		name   string
-		mutate func(func(fakeCall) (any, []any, error)) func(fakeCall) (any, []any, error)
+		name         string
+		wantProtocol bool
+		mutate       func(func(fakeCall) (any, []any, error)) func(fakeCall) (any, []any, error)
 	}{
 		{
-			name: "getComponents is not an interface",
+			name:         "getComponents is not an interface",
+			wantProtocol: true,
 			mutate: func(next func(fakeCall) (any, []any, error)) func(fakeCall) (any, []any, error) {
 				return func(c fakeCall) (any, []any, error) {
 					if c.method == GetComponents {
@@ -634,7 +636,8 @@ func TestComponentCountRejectsMalformedReplies(t *testing.T) {
 			},
 		},
 		{
-			name: "createEnumeration is not an interface",
+			name:         "createEnumeration is not an interface",
+			wantProtocol: true,
 			mutate: func(next func(fakeCall) (any, []any, error)) func(fakeCall) (any, []any, error) {
 				return func(c fakeCall) (any, []any, error) {
 					if c.method == CreateEnumeration {
@@ -645,7 +648,8 @@ func TestComponentCountRejectsMalformedReplies(t *testing.T) {
 			},
 		},
 		{
-			name: "hasMoreElements is not a bool",
+			name:         "hasMoreElements is not a bool",
+			wantProtocol: true,
 			mutate: func(next func(fakeCall) (any, []any, error)) func(fakeCall) (any, []any, error) {
 				return func(c fakeCall) (any, []any, error) {
 					if c.method == HasMoreElements {
@@ -685,8 +689,13 @@ func TestComponentCountRejectsMalformedReplies(t *testing.T) {
 			}
 			defer func() { _ = desktop.Release() }()
 
-			if _, err := s.ComponentCount(context.Background(), desktop); err == nil {
+			_, err = s.ComponentCount(context.Background(), desktop)
+			if err == nil {
 				t.Fatal("s.ComponentCount accepted a malformed reply")
+			}
+
+			if tt.wantProtocol && !errors.Is(err, urp.ErrProtocol) {
+				t.Fatalf("err = %v, want urp.ErrProtocol", err)
 			}
 		})
 	}
@@ -724,84 +733,45 @@ func TestNewCapabilitiesCopiesFilters(t *testing.T) {
 	}
 }
 
-func TestComponentCountProtocolErrorsAndElementRelease(t *testing.T) {
-	t.Run("protocol errors on malformed replies", func(t *testing.T) {
-		for _, tc := range []struct {
-			name   string
-			method *unotype.Method
-			reply  any
-		}{
-			{"getComponents non-interface", GetComponents, "not-an-iface"},
-			{"createEnumeration non-interface", CreateEnumeration, "not-an-iface"},
-			{"hasMoreElements non-bool", HasMoreElements, "not-a-bool"},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				tr := newFakeTransport()
-				base := desktopHandle(1)
-				tr.handle = func(c fakeCall) (any, []any, error) {
-					if c.method == tc.method {
-						return tc.reply, nil, nil
-					}
-					return base(c)
-				}
-
-				s := testSession(t, tr)
-				defer func() { _ = s.Close() }()
-
-				desktop, err := s.DesktopAccess(context.Background())
-				if err != nil {
-					t.Fatalf("DesktopAccess: %v", err)
-				}
-				defer func() { _ = desktop.Release() }()
-
-				_, err = s.ComponentCount(context.Background(), desktop)
-				if !errors.Is(err, urp.ErrProtocol) {
-					t.Fatalf("err = %v, want urp.ErrProtocol", err)
-				}
-			})
-		}
-	})
-
-	t.Run("releases enumerated component references", func(t *testing.T) {
-		tr := newFakeTransport()
-		step := 0
-		base := desktopHandle(2)
-		tr.handle = func(c fakeCall) (any, []any, error) {
-			if c.method == NextElement {
-				step++
-				if step == 1 {
-					return unotype.Any{
-						Type:  XComponent,
-						Value: unotype.Interface{OID: "comp-any", Type: XComponent},
-					}, nil, nil
-				}
-				return unotype.Interface{OID: "comp-nil-type", Type: nil}, nil, nil
+func TestComponentCountReleasesEnumeratedComponents(t *testing.T) {
+	tr := newFakeTransport()
+	step := 0
+	base := desktopHandle(2)
+	tr.handle = func(c fakeCall) (any, []any, error) {
+		if c.method == NextElement {
+			step++
+			if step == 1 {
+				return unotype.Any{
+					Type:  XComponent,
+					Value: unotype.Interface{OID: "comp-any", Type: XComponent},
+				}, nil, nil
 			}
-			return base(c)
+			return unotype.Interface{OID: "comp-nil-type", Type: nil}, nil, nil
 		}
+		return base(c)
+	}
 
-		s := testSession(t, tr)
-		defer func() { _ = s.Close() }()
+	s := testSession(t, tr)
+	defer func() { _ = s.Close() }()
 
-		desktop, err := s.DesktopAccess(context.Background())
-		if err != nil {
-			t.Fatalf("DesktopAccess: %v", err)
-		}
-		defer func() { _ = desktop.Release() }()
+	desktop, err := s.DesktopAccess(context.Background())
+	if err != nil {
+		t.Fatalf("DesktopAccess: %v", err)
+	}
+	defer func() { _ = desktop.Release() }()
 
-		count, err := s.ComponentCount(context.Background(), desktop)
-		if err != nil || count != 2 {
-			t.Fatalf("ComponentCount = (%d, %v), want (2, nil)", count, err)
-		}
+	count, err := s.ComponentCount(context.Background(), desktop)
+	if err != nil || count != 2 {
+		t.Fatalf("ComponentCount = (%d, %v), want (2, nil)", count, err)
+	}
 
-		if !slices.ContainsFunc(tr.released, func(c fakeCall) bool { return c.oid == "comp-any" && c.iface == XComponent }) {
-			t.Fatalf("comp-any was not released: %+v", tr.released)
-		}
+	if !slices.ContainsFunc(tr.released, func(c fakeCall) bool { return c.oid == "comp-any" && c.iface == XComponent }) {
+		t.Fatalf("comp-any was not released: %+v", tr.released)
+	}
 
-		if !slices.ContainsFunc(tr.released, func(c fakeCall) bool { return c.oid == "comp-nil-type" && c.iface == XInterface }) {
-			t.Fatalf("comp-nil-type was not released with XInterface fallback: %+v", tr.released)
-		}
-	})
+	if !slices.ContainsFunc(tr.released, func(c fakeCall) bool { return c.oid == "comp-nil-type" && c.iface == XInterface }) {
+		t.Fatalf("comp-nil-type was not released with XInterface fallback: %+v", tr.released)
+	}
 }
 
 func TestResolveInitialProtocolErrorPreservesCause(t *testing.T) {

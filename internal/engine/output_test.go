@@ -481,6 +481,125 @@ func TestFinalizeOutputOverwrite(t *testing.T) {
 	})
 }
 
+// TestFinalizeOutputRejectsSourceSwapAfterValidation covers B1: a symlink
+// swapped after validation must not let the final rename overwrite the source.
+func TestFinalizeOutputRejectsSourceSwapAfterValidation(t *testing.T) {
+	base := t.TempDir()
+	c := &Converter{opts: defaultOptions()}
+
+	safeDir := filepath.Join(base, "safe")
+	if err := os.Mkdir(safeDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	src := filepath.Join(base, "source.docx")
+	if err := os.WriteFile(src, []byte("original"), 0o600); err != nil {
+		t.Fatalf("write source: %v", err)
+	}
+
+	canonicalSrc, err := c.resolveWhitelisted(src)
+	if err != nil {
+		t.Fatalf("resolve source: %v", err)
+	}
+
+	info, err := os.Stat(canonicalSrc)
+	if err != nil {
+		t.Fatalf("stat source: %v", err)
+	}
+
+	ref := &sourceRef{path: canonicalSrc, info: info}
+
+	tmp := filepath.Join(base, "temp.pdf")
+	if werr := os.WriteFile(tmp, []byte("%PDF-new"), 0o600); werr != nil {
+		t.Fatalf("write temp: %v", werr)
+	}
+
+	alias := filepath.Join(base, "alias")
+	if lerr := os.Symlink(safeDir, alias); lerr != nil {
+		t.Fatalf("symlink: %v", lerr)
+	}
+
+	dest := filepath.Join(alias, "out.pdf")
+
+	before, err := c.resolveWhitelisted(dest)
+	if err != nil {
+		t.Fatalf("resolve destination: %v", err)
+	}
+
+	if before == canonicalSrc {
+		t.Fatal("test setup: destination already resolves to the source")
+	}
+
+	// Swap the parent symlink and point the destination name at the source, so
+	// the final re-resolution canonicalizes dest to the source path.
+	if rerr := os.Remove(alias); rerr != nil {
+		t.Fatalf("remove alias: %v", rerr)
+	}
+
+	if lerr := os.Symlink(base, alias); lerr != nil {
+		t.Fatalf("re-symlink: %v", lerr)
+	}
+
+	if lerr := os.Symlink(src, filepath.Join(base, "out.pdf")); lerr != nil {
+		t.Fatalf("link destination to source: %v", lerr)
+	}
+
+	err = c.finalizeOutput(context.Background(), tmp, dest, nil, true, ref)
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("finalize after swap err = %v, want ErrInvalidRequest", err)
+	}
+
+	data, err := os.ReadFile(canonicalSrc)
+	if err != nil || string(data) != "original" {
+		t.Fatalf("source was modified: %q err=%v", data, err)
+	}
+}
+
+// TestFinalizeOutputSourceRemovedSkipsRecheck covers 5.3: once LO has loaded
+// the document, an external cleanup may remove the source. There is no inode
+// left to overwrite, so finalize must still complete (the B1 recheck degrades
+// rather than blocking an unrelated destination).
+func TestFinalizeOutputSourceRemovedSkipsRecheck(t *testing.T) {
+	base := t.TempDir()
+	c := &Converter{opts: defaultOptions()}
+
+	src := filepath.Join(base, "source.docx")
+	if err := os.WriteFile(src, []byte("original"), 0o600); err != nil {
+		t.Fatalf("write source: %v", err)
+	}
+
+	canonicalSrc, err := c.resolveWhitelisted(src)
+	if err != nil {
+		t.Fatalf("resolve source: %v", err)
+	}
+
+	info, err := os.Stat(canonicalSrc)
+	if err != nil {
+		t.Fatalf("stat source: %v", err)
+	}
+
+	ref := &sourceRef{path: canonicalSrc, info: info}
+
+	tmp := filepath.Join(base, "temp.pdf")
+	if werr := os.WriteFile(tmp, []byte("%PDF-new"), 0o600); werr != nil {
+		t.Fatalf("write temp: %v", werr)
+	}
+
+	if rerr := os.Remove(src); rerr != nil {
+		t.Fatalf("remove source: %v", rerr)
+	}
+
+	dest := filepath.Join(base, "out.pdf")
+	if ferr := c.finalizeOutput(context.Background(), tmp, dest, nil, true, ref); ferr != nil {
+		t.Fatalf("finalize with removed source: %v", ferr)
+	}
+
+	data, err := os.ReadFile(dest)
+	if err != nil || string(data) != "%PDF-new" {
+		t.Fatalf("destination = %q err=%v, want %%PDF-new", data, err)
+	}
+}
+
 func TestCopyFileErrors(t *testing.T) {
 	var buf bytes.Buffer
 	// File does not exist

@@ -128,8 +128,10 @@ func NewWithContext(ctx context.Context, opts ...Option) (*Converter, error) {
 	return client, nil
 }
 
-// Convert runs one conversion. On failure it returns the partial Result and a
-// classified *Error; the cause chain is preserved for errors.Is / errors.As.
+// Convert runs one conversion. Validation failures return a nil Result and a
+// classified *Error; failures after dispatch return the partial Result together
+// with the classified *Error. The cause chain is preserved for errors.Is /
+// errors.As.
 func (c *Converter) Convert(ctx context.Context, req *Request) (*Result, error) {
 	if c.closed.Load() {
 		return nil, newError(ErrClosed, "convert", "", engine.ErrClosed)

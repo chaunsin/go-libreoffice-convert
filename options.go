@@ -60,131 +60,6 @@ type Config struct {
 	limitsSet bool
 }
 
-func (c *Config) validate() error {
-	var effectiveWorkers int
-
-	switch c.Mode {
-	case ModeStandalone:
-		effectiveWorkers = max(1, c.Standalone.WorkerCount)
-	case ModeRemote:
-		if len(c.Remote.Endpoints) == 0 {
-			return newError(ErrInvalidConfig, "config", "", errors.New("remote mode requires at least one endpoint"))
-		}
-
-		for _, ep := range c.Remote.Endpoints {
-			if strings.TrimSpace(ep.Address) == "" {
-				return newError(ErrInvalidConfig, "config", "", fmt.Errorf("remote endpoint %q requires an address", ep.ID))
-			}
-		}
-
-		hasSSH := hasSSHConfig(c.Remote.SSH)
-		if hasSSH && c.Remote.Transport != nil {
-			return newError(ErrInvalidConfig, "config", "", errors.New("remote SSH and custom Transport are mutually exclusive"))
-		}
-
-		if !hasSSH && c.Remote.Transport == nil {
-			for _, ep := range c.Remote.Endpoints {
-				if ep.Transport == nil && !strings.HasPrefix(strings.TrimSpace(ep.Address), "pipe://") {
-					return newError(ErrInvalidConfig, "config", "", errors.New("remote mode requires SSH or a custom Transport"))
-				}
-			}
-		}
-
-		if c.Pool.MaxMemoryBytes != 0 {
-			return newError(ErrInvalidConfig, "config", "", errors.New("worker RSS recycling requires Standalone mode"))
-		}
-
-		if hasSSH && strings.TrimSpace(c.Remote.SSH.Address) == "" {
-			return newError(ErrInvalidConfig, "config", "", errors.New("remote SSH address is required"))
-		}
-
-		if c.Remote.TransferFiles && (!hasSSH || len(c.Remote.SharedPaths) > 0) {
-			return newError(ErrInvalidConfig, "config", "", errors.New("remote file transfer requires SSH and is exclusive with shared path mapping"))
-		}
-
-		if c.Remote.TransferFiles {
-			for _, ep := range c.Remote.Endpoints {
-				if ep.Transport != nil || strings.HasPrefix(strings.TrimSpace(ep.Address), "pipe://") {
-					return newError(ErrInvalidConfig, "config", "", errors.New("file transfer endpoints must use the configured SSH transport"))
-				}
-			}
-		}
-
-		effectiveWorkers = len(c.Remote.Endpoints)
-	default:
-		return newError(ErrInvalidConfig, "config", "", fmt.Errorf("unknown mode %d", c.Mode))
-	}
-
-	if c.Standalone.WorkerCount < 0 || c.Pool.MaxWorkers < 0 || c.Pool.QueueSize < 0 ||
-		c.Pool.MaxTasksPerWorker < 0 || c.Pool.MaxWorkerLifetime < 0 ||
-		c.Pool.MaxMemoryBytes < 0 || c.Timeout.TaskTimeout < 0 {
-		return newError(ErrInvalidConfig, "config", "", errors.New("worker counts, queue size, recycling thresholds and timeouts must be >= 0"))
-	}
-
-	if c.Pool.MaxWorkers > effectiveWorkers {
-		return newError(ErrInvalidConfig, "config", "", fmt.Errorf("pool max workers (%d) exceeds effective worker count (%d)", c.Pool.MaxWorkers, effectiveWorkers))
-	}
-
-	if err := c.validateTuning(); err != nil {
-		return newError(ErrInvalidConfig, "config", "", err)
-	}
-	return nil
-}
-
-// validateTuning checks the limits, streaming, health and reconnect fields
-// with the same rules the engine applies, so illegal values fail New with
-// INVALID_CONFIG instead of a misclassified connect error.
-func (c *Config) validateTuning() error {
-	if c.CapabilityRefreshInterval < 0 {
-		return errors.New("capability refresh interval must be >= 0")
-	}
-
-	if c.Retry.MaxAttempts < 0 || c.Retry.MaxAttempts > engine.MaxTaskRetries {
-		return fmt.Errorf("task retries must be between 0 and %d", engine.MaxTaskRetries)
-	}
-
-	if c.Limits.MaxInputSize < 0 || c.Limits.MaxOutputSize < 0 {
-		return errors.New("size limits must be >= 0")
-	}
-
-	for _, dir := range c.Limits.AllowedDirs {
-		if strings.TrimSpace(dir) == "" {
-			return errors.New("allowed directories must not be empty")
-		}
-	}
-
-	s := c.Stream
-	if s.BufferSize < 0 || s.SpillThreshold < 0 || s.MaxTempFileSize < 0 || s.TempFileQuota < 0 || s.Prefetch < 0 {
-		return errors.New("stream settings must be >= 0")
-	}
-
-	if s.ExportWatchInterval < 0 || (s.ExportWatchInterval > 0 && s.ExportWatchInterval < time.Millisecond) {
-		return errors.New("export watch interval must be >= 1ms")
-	}
-
-	buffer := s.BufferSize
-	if buffer == 0 {
-		buffer = engine.DefaultStreamBufferSize
-	}
-
-	if buffer > engine.DefaultMaxBufferSize {
-		return fmt.Errorf("stream buffer size must be <= %d bytes", engine.DefaultMaxBufferSize)
-	}
-
-	if s.SpillThreshold > 0 && s.SpillThreshold < int64(buffer) {
-		return errors.New("spill threshold must be >= stream buffer size")
-	}
-
-	if c.Health.Interval < 0 || c.Health.Timeout < 0 || c.Health.Failures < 0 {
-		return errors.New("health check tuning must be >= 0")
-	}
-
-	if c.Reconnect != (ReconnectPolicy{}) {
-		return engine.ReconnectPolicy(c.Reconnect).Validate()
-	}
-	return nil
-}
-
 // StandaloneConfig configures the local-process runtime (design.md §8.4).
 // RestartLimit bounds how many times a worker process is restarted after an
 // unexpected exit (<=0 defaults to 3); RestartBackoff spaces those restarts
@@ -408,4 +283,129 @@ func hasSSHConfig(cfg transport.SSHConfig) bool {
 		cfg.ConnectTimeout != 0 ||
 		cfg.HandshakeTimeout != 0 ||
 		cfg.KeepAliveInterval != 0
+}
+
+func (c *Config) validate() error {
+	var effectiveWorkers int
+
+	switch c.Mode {
+	case ModeStandalone:
+		effectiveWorkers = max(1, c.Standalone.WorkerCount)
+	case ModeRemote:
+		if len(c.Remote.Endpoints) == 0 {
+			return newError(ErrInvalidConfig, "config", "", errors.New("remote mode requires at least one endpoint"))
+		}
+
+		for _, ep := range c.Remote.Endpoints {
+			if strings.TrimSpace(ep.Address) == "" {
+				return newError(ErrInvalidConfig, "config", "", fmt.Errorf("remote endpoint %q requires an address", ep.ID))
+			}
+		}
+
+		hasSSH := hasSSHConfig(c.Remote.SSH)
+		if hasSSH && c.Remote.Transport != nil {
+			return newError(ErrInvalidConfig, "config", "", errors.New("remote SSH and custom Transport are mutually exclusive"))
+		}
+
+		if !hasSSH && c.Remote.Transport == nil {
+			for _, ep := range c.Remote.Endpoints {
+				if ep.Transport == nil && !strings.HasPrefix(strings.TrimSpace(ep.Address), "pipe://") {
+					return newError(ErrInvalidConfig, "config", "", errors.New("remote mode requires SSH or a custom Transport"))
+				}
+			}
+		}
+
+		if c.Pool.MaxMemoryBytes != 0 {
+			return newError(ErrInvalidConfig, "config", "", errors.New("worker RSS recycling requires Standalone mode"))
+		}
+
+		if hasSSH && strings.TrimSpace(c.Remote.SSH.Address) == "" {
+			return newError(ErrInvalidConfig, "config", "", errors.New("remote SSH address is required"))
+		}
+
+		if c.Remote.TransferFiles && (!hasSSH || len(c.Remote.SharedPaths) > 0) {
+			return newError(ErrInvalidConfig, "config", "", errors.New("remote file transfer requires SSH and is exclusive with shared path mapping"))
+		}
+
+		if c.Remote.TransferFiles {
+			for _, ep := range c.Remote.Endpoints {
+				if ep.Transport != nil || strings.HasPrefix(strings.TrimSpace(ep.Address), "pipe://") {
+					return newError(ErrInvalidConfig, "config", "", errors.New("file transfer endpoints must use the configured SSH transport"))
+				}
+			}
+		}
+
+		effectiveWorkers = len(c.Remote.Endpoints)
+	default:
+		return newError(ErrInvalidConfig, "config", "", fmt.Errorf("unknown mode %d", c.Mode))
+	}
+
+	if c.Standalone.WorkerCount < 0 || c.Pool.MaxWorkers < 0 || c.Pool.QueueSize < 0 ||
+		c.Pool.MaxTasksPerWorker < 0 || c.Pool.MaxWorkerLifetime < 0 ||
+		c.Pool.MaxMemoryBytes < 0 || c.Timeout.TaskTimeout < 0 {
+		return newError(ErrInvalidConfig, "config", "", errors.New("worker counts, queue size, recycling thresholds and timeouts must be >= 0"))
+	}
+
+	if c.Pool.MaxWorkers > effectiveWorkers {
+		return newError(ErrInvalidConfig, "config", "", fmt.Errorf("pool max workers (%d) exceeds effective worker count (%d)", c.Pool.MaxWorkers, effectiveWorkers))
+	}
+
+	if err := c.validateTuning(); err != nil {
+		return newError(ErrInvalidConfig, "config", "", err)
+	}
+	return nil
+}
+
+// validateTuning checks the limits, streaming, health and reconnect fields
+// with the same rules the engine applies, so illegal values fail New with
+// INVALID_CONFIG instead of a misclassified connect error.
+func (c *Config) validateTuning() error {
+	if c.CapabilityRefreshInterval < 0 {
+		return errors.New("capability refresh interval must be >= 0")
+	}
+
+	if c.Retry.MaxAttempts < 0 || c.Retry.MaxAttempts > engine.MaxTaskRetries {
+		return fmt.Errorf("task retries must be between 0 and %d", engine.MaxTaskRetries)
+	}
+
+	if c.Limits.MaxInputSize < 0 || c.Limits.MaxOutputSize < 0 {
+		return errors.New("size limits must be >= 0")
+	}
+
+	for _, dir := range c.Limits.AllowedDirs {
+		if strings.TrimSpace(dir) == "" {
+			return errors.New("allowed directories must not be empty")
+		}
+	}
+
+	s := c.Stream
+	if s.BufferSize < 0 || s.SpillThreshold < 0 || s.MaxTempFileSize < 0 || s.TempFileQuota < 0 || s.Prefetch < 0 {
+		return errors.New("stream settings must be >= 0")
+	}
+
+	if s.ExportWatchInterval < 0 || (s.ExportWatchInterval > 0 && s.ExportWatchInterval < time.Millisecond) {
+		return errors.New("export watch interval must be >= 1ms")
+	}
+
+	buffer := s.BufferSize
+	if buffer == 0 {
+		buffer = engine.DefaultStreamBufferSize
+	}
+
+	if buffer > engine.DefaultMaxBufferSize {
+		return fmt.Errorf("stream buffer size must be <= %d bytes", engine.DefaultMaxBufferSize)
+	}
+
+	if s.SpillThreshold > 0 && s.SpillThreshold < int64(buffer) {
+		return errors.New("spill threshold must be >= stream buffer size")
+	}
+
+	if c.Health.Interval < 0 || c.Health.Timeout < 0 || c.Health.Failures < 0 {
+		return errors.New("health check tuning must be >= 0")
+	}
+
+	if c.Reconnect != (ReconnectPolicy{}) {
+		return engine.ReconnectPolicy(c.Reconnect).Validate()
+	}
+	return nil
 }

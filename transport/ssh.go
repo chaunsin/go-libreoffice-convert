@@ -170,14 +170,14 @@ func (t *SSHTransport) handshake(ctx context.Context, tcp net.Conn) (*ssh.Client
 		User:            t.cfg.User,
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(t.signer)},
 		HostKeyCallback: t.hostKey,
-		Timeout:         t.cfg.HandshakeTimeout,
 	}
 
-	// ssh.NewClientConn takes no context: enforce cancellation by closing the
-	// underlying TCP connection, and bound it by any context deadline.
-	if dl, ok := ctx.Deadline(); ok {
-		_ = tcp.SetDeadline(dl)
-	}
+	// ssh.NewClientConn takes no context and ignores ClientConfig.Timeout, so
+	// bound the handshake with a connection deadline from HandshakeTimeout and
+	// cancel an earlier-ending context by closing the connection. Using a
+	// separate socket deadline for the context would race its timer and surface
+	// a bare i/o timeout instead of the context error.
+	_ = tcp.SetDeadline(time.Now().Add(t.cfg.HandshakeTimeout))
 
 	stop := context.AfterFunc(ctx, func() {
 		_ = tcp.Close()
@@ -191,6 +191,12 @@ func (t *SSHTransport) handshake(ctx context.Context, tcp net.Conn) (*ssh.Client
 			return nil, errors.Join(classified, cerr)
 		}
 		return nil, classified
+	}
+
+	// A cancellation that raced with a successful handshake still wins.
+	if !stop() {
+		_ = conn.Close()
+		return nil, ctx.Err()
 	}
 
 	// The handshake deadline must not leak into the forwarded channel.

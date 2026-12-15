@@ -185,9 +185,13 @@ func TestWaitReadyEarlyExit(t *testing.T) {
 	}
 	close(p.done)
 
-	err := waitReady(context.Background(), p, 12345, 100*time.Millisecond)
-	if err == nil || !strings.Contains(err.Error(), "soffice exited before listening") {
-		t.Fatalf("unexpected error: %v", err)
+	err := waitReady(context.Background(), p, 0, 100*time.Millisecond)
+	if !errors.Is(err, ErrProcessExited) {
+		t.Fatalf("waitReady error = %v, want ErrProcessExited", err)
+	}
+
+	if !strings.Contains(err.Error(), "soffice exited before listening") {
+		t.Fatalf("waitReady error = %v, want exited-before-listening detail", err)
 	}
 }
 
@@ -198,9 +202,9 @@ func TestWaitReadyContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := waitReady(ctx, p, 12345, 100*time.Millisecond)
-	if err == nil || !strings.Contains(err.Error(), "context canceled") {
-		t.Fatalf("unexpected error: %v", err)
+	err := waitReady(ctx, p, 0, 100*time.Millisecond)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("waitReady error = %v, want context.Canceled", err)
 	}
 }
 
@@ -289,16 +293,6 @@ func TestRuntimeStartRejectsRepeatAndClosed(t *testing.T) {
 
 	if err := r.Start(context.Background()); err == nil {
 		t.Fatal("expected Start after Close to fail")
-	}
-}
-
-func TestWaitReadyWrapsErrProcessExited(t *testing.T) {
-	p := &process{done: make(chan struct{})}
-	close(p.done)
-
-	err := waitReady(context.Background(), p, 12345, 100*time.Millisecond)
-	if !errors.Is(err, ErrProcessExited) {
-		t.Fatalf("waitReady error = %v, want errors.Is(_, ErrProcessExited)", err)
 	}
 }
 

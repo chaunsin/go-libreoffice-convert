@@ -176,25 +176,26 @@ func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option)
 
 	defer finishConvertCommand(c, cancel, common.interactionLog, observer, &code)
 
+	policies := make([]loconvert.InteractionHandler, len(expandedFiles))
+	for i := range expandedFiles {
+		if sharedObserver != nil {
+			policies[i] = sharedObserver
+			continue
+		}
+
+		policy, perr := interactionPolicy(flags.interactionPolicy, resolved[i])
+		if perr != nil {
+			return failUsage("%v", perr)
+		}
+
+		policies[i] = policy
+	}
+
 	requests := make(chan *loconvert.Request)
 	go func() {
 		defer close(requests)
 
 		for i, file := range expandedFiles {
-			var (
-				policy loconvert.InteractionHandler
-				perr   error
-			)
-
-			if sharedObserver != nil {
-				policy = sharedObserver
-			} else {
-				policy, perr = interactionPolicy(flags.interactionPolicy, resolved[i])
-				if perr != nil {
-					return // already validated before the loop
-				}
-			}
-
 			req := &loconvert.Request{
 				InputPath:          file,
 				OutputPath:         destinations[i],
@@ -202,7 +203,7 @@ func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option)
 				FilterName:         flags.filterName,
 				ReadOnly:           &flags.readOnly,
 				Password:           resolved[i],
-				InteractionHandler: policy,
+				InteractionHandler: policies[i],
 				FilterData:         common.filterData,
 				LoadOptions:        common.loadOptions,
 				StoreOptions:       common.storeOptions,

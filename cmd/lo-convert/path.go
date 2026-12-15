@@ -12,9 +12,9 @@ import (
 	"strings"
 )
 
-// ErrUserExpansionForbidden indicates that an arbitrary username home expansion
+// errUserExpansionForbidden indicates that an arbitrary username home expansion
 // (e.g. ~root or ~username/...) was attempted and rejected for security.
-var ErrUserExpansionForbidden = errors.New("expanding ~<user> paths is not allowed for security reasons")
+var errUserExpansionForbidden = errors.New("expanding ~<user> paths is not allowed for security reasons")
 
 // expandPath resolves a user-provided filesystem path.
 // It supports:
@@ -27,7 +27,7 @@ var ErrUserExpansionForbidden = errors.New("expanding ~<user> paths is not allow
 // Paths referencing arbitrary user accounts via tilde-prefix (e.g. "~user",
 // "~user/docs", "~root") are strictly forbidden to prevent user enumeration,
 // privilege escalation, and unauthorized access to other users' directories.
-// Any attempt to expand paths with "~<username>" returns ErrUserExpansionForbidden.
+// Any attempt to expand paths with "~<username>" returns errUserExpansionForbidden.
 // To refer to a literal file starting with '~' in the current working directory,
 // use "./~name".
 func expandPath(path string) (string, error) {
@@ -67,7 +67,7 @@ func expandPathWithHome(path string, userHomeDir func() (string, error)) (string
 	// Any other path starting with "~" represents an arbitrary user name (e.g. ~root, ~alice/docs, ~other).
 	// To guard against user enumeration, arbitrary directory access, and username injection,
 	// expanding other user accounts is strictly prohibited.
-	return "", fmt.Errorf("%w: %q (use ./%s for a relative path)", ErrUserExpansionForbidden, path, path)
+	return "", fmt.Errorf("%w: %q (use ./%s for a relative path)", errUserExpansionForbidden, path, path)
 }
 
 // conversionPaths checks both convert and preview before starting LibreOffice.

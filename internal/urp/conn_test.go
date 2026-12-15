@@ -1075,21 +1075,26 @@ func TestWriteQueueBackpressure(t *testing.T) {
 	p.nextRequest(t)
 }
 
-// M2: the initial dial must fail within a bounded time on a blackhole
-// endpoint and must respect the caller's context.
+// M2: the initial dial must fail within a bounded time and must respect the
+// caller's context.
 
-func TestDialBlackholeFailsWithinTimeout(t *testing.T) {
+func TestDialFailsWithinTimeout(t *testing.T) {
+	addr := silentAcceptor(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := dial(context.Background(), "10.255.255.1:9", NewRegistry(), 200*time.Millisecond)
+		_, err := dial(ctx, addr, NewRegistry(), time.Second)
 		done <- err
 	}()
 
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Fatal("dial to a blackhole address succeeded, want error")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("dial err = %v, want context.DeadlineExceeded", err)
 		}
 	case <-time.After(6 * time.Second):
 		err := <-done
@@ -1098,14 +1103,16 @@ func TestDialBlackholeFailsWithinTimeout(t *testing.T) {
 }
 
 func TestDialRespectsContext(t *testing.T) {
+	addr := silentAcceptor(t)
+
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 
 	start := time.Now()
 
-	_, err := Dial(ctx, "10.255.255.1:9", NewRegistry())
-	if err == nil {
-		t.Fatal("dial to a blackhole address succeeded, want error")
+	_, err := Dial(ctx, addr, NewRegistry())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("dial err = %v, want context.DeadlineExceeded", err)
 	}
 
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
@@ -1350,4 +1357,39 @@ func waitValue[T any](t *testing.T, ch <-chan T, what string) T {
 
 	var zero T
 	return zero
+}
+
+// silentAcceptor returns a loopback address that accepts one connection and
+// never answers the URP handshake, so a dial against it fails when its context
+// ends instead of depending on an unreachable network address.
+func silentAcceptor(t *testing.T) string {
+	t.Helper()
+
+	checkLoopbackAccess(t)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	release := make(chan struct{})
+
+	t.Cleanup(func() {
+		close(release)
+
+		_ = ln.Close()
+	})
+
+	go func() {
+		nc, err := ln.Accept()
+		if err != nil {
+			return
+		}
+
+		<-release
+
+		_ = nc.Close()
+	}()
+
+	return ln.Addr().String()
 }

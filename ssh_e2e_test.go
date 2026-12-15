@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -240,7 +241,7 @@ func assertPDFOutput(t *testing.T, path string) {
 	}
 	defer func() { _ = f.Close() }()
 
-	if _, err := f.Read(head); err != nil {
+	if _, err := io.ReadFull(f, head); err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
 

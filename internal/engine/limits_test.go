@@ -6,12 +6,10 @@ package engine
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestRealPath(t *testing.T) {
@@ -77,7 +75,7 @@ func TestRealPathStatError(t *testing.T) {
 	}
 }
 
-func TestCheckWhitelist(t *testing.T) {
+func TestResolveWhitelisted(t *testing.T) {
 	dir := t.TempDir()
 
 	allowed := filepath.Join(dir, "in")
@@ -125,7 +123,7 @@ func TestCheckWhitelist(t *testing.T) {
 	}
 }
 
-func TestCheckWhitelistConfiguredButNoBasesDenies(t *testing.T) {
+func TestResolveWhitelistedConfiguredButNoBasesDenies(t *testing.T) {
 	c := &Converter{opts: defaultOptions()}
 	// A configured whitelist whose bases all failed to resolve at construction
 	// must still deny every path, not silently disable the feature (m15).
@@ -171,318 +169,6 @@ func TestCheckSourcePath(t *testing.T) {
 
 	if _, err := c.checkSourcePath(file); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("size rejection classified as %v, want ErrInvalidRequest chain", err)
-	}
-}
-
-func TestTempSpaceQuota(t *testing.T) {
-	t.Run("charge and release", func(t *testing.T) {
-		s := newTempSpace("dir", 100)
-
-		ctx := context.Background()
-		if err := s.reserve(ctx, 60); err != nil {
-			t.Fatalf("reserve 60: %v", err)
-		}
-
-		// A request that does not fit waits (backpressure) until space is
-		// freed, bounded by its context.
-		waitCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-		defer cancel()
-
-		if err := s.reserve(waitCtx, 50); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("err = %v, want deadline exceeded", err)
-		}
-
-		s.release(60)
-
-		if err := s.reserve(ctx, 50); err != nil {
-			t.Fatalf("reserve after release: %v", err)
-		}
-	})
-
-	t.Run("single file above quota fails fast", func(t *testing.T) {
-		s := newTempSpace("dir", 10)
-		if err := s.reserve(context.Background(), 11); err == nil {
-			t.Fatal("oversized reserve accepted")
-		}
-	})
-
-	t.Run("reserveNow never waits", func(t *testing.T) {
-		s := newTempSpace("dir", 100)
-
-		if !s.reserveNow(60) {
-			t.Fatal("reserveNow rejected a fitting charge")
-		}
-
-		// A charge that does not fit returns false immediately instead of
-		// blocking the export watchdog.
-		if s.reserveNow(50) {
-			t.Fatal("reserveNow accepted an over-quota charge")
-		}
-
-		if got := s.liveBytes(); got != 60 {
-			t.Fatalf("liveBytes = %d, want 60 (failed charge must not stick)", got)
-		}
-
-		s.release(60)
-
-		if !s.reserveNow(50) {
-			t.Fatal("reserveNow rejected after release")
-		}
-	})
-
-	t.Run("backpressure wakes on release", func(t *testing.T) {
-		s := newTempSpace("dir", 100)
-
-		ctx := context.Background()
-		if err := s.reserve(ctx, 100); err != nil {
-			t.Fatalf("reserve full: %v", err)
-		}
-
-		done := make(chan error, 1)
-		go func() {
-			done <- s.reserve(ctx, 10)
-		}()
-
-		// The waiter must block until a release happens.
-		select {
-		case err := <-done:
-			t.Fatalf("reserve completed without release: %v", err)
-		default:
-		}
-
-		s.release(100)
-
-		if err := <-done; err != nil {
-			t.Fatalf("waiter failed: %v", err)
-		}
-	})
-
-	t.Run("ctx cancel breaks the wait", func(t *testing.T) {
-		s := newTempSpace("dir", 100)
-		if err := s.reserve(context.Background(), 100); err != nil {
-			t.Fatalf("reserve: %v", err)
-		}
-
-		ctx, cancel := context.WithCancel(context.Background())
-
-		done := make(chan error, 1)
-		go func() { done <- s.reserve(ctx, 10) }()
-
-		cancel()
-
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			t.Fatalf("err = %v, want context.Canceled", err)
-		}
-	})
-}
-
-func TestStage(t *testing.T) {
-	newConv := func(dir string, quota, maxTemp, maxInput int64) *Converter {
-		c := &Converter{opts: defaultOptions()}
-		c.opts.TempFileQuota = quota
-		c.opts.MaxTempFileSize = maxTemp
-		c.opts.Limits.MaxInputSize = maxInput
-		c.temp = newTempSpace(dir, quota)
-		return c
-	}
-
-	t.Run("stages into temp dir", func(t *testing.T) {
-		dir := t.TempDir()
-		c := newConv(dir, 1<<20, 1<<20, 0)
-
-		sf, err := c.stage(context.Background(), strings.NewReader("hello world"), false)
-		if err != nil {
-			t.Fatalf("stage: %v", err)
-		}
-
-		if sf.held != 11 {
-			t.Fatalf("held = %d", sf.held)
-		}
-
-		data, err := os.ReadFile(sf.path)
-		if err != nil || string(data) != "hello world" {
-			t.Fatalf("staged content = %q err=%v", data, err)
-		}
-
-		if !strings.HasPrefix(filepath.Base(sf.path), "stage-") {
-			t.Fatalf("file name = %s", sf.path)
-		}
-
-		if err := sf.cleanup(); err != nil {
-			t.Fatalf("cleanup: %v", err)
-		}
-
-		if _, err := os.Stat(sf.path); !os.IsNotExist(err) {
-			t.Fatal("staged file survived cleanup")
-		}
-	})
-
-	t.Run("max temp file size enforced", func(t *testing.T) {
-		c := newConv(t.TempDir(), 1<<20, 5, 0)
-
-		_, err := c.stage(context.Background(), strings.NewReader("too long"), false)
-		if err == nil {
-			t.Fatal("oversized staging accepted")
-		}
-
-		if !errors.Is(err, ErrIO) {
-			t.Fatalf("err = %v, want ErrIO chain", err)
-		}
-	})
-
-	t.Run("max input size enforced", func(t *testing.T) {
-		c := newConv(t.TempDir(), 1<<20, 1<<20, 3)
-
-		_, err := c.stage(context.Background(), strings.NewReader("too long"), false)
-		if err == nil {
-			t.Fatal("oversized input accepted")
-		}
-
-		if !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("err = %v, want ErrInvalidRequest chain", err)
-		}
-	})
-
-	t.Run("quota backpressure and cancel", func(t *testing.T) {
-		dir := t.TempDir()
-		c := newConv(dir, 4, 1<<20, 0)
-
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan error, 1)
-
-		go func() {
-			_, err := c.stage(ctx, strings.NewReader(strings.Repeat("x", 100)), false)
-			done <- err
-		}()
-
-		cancel()
-
-		if err := <-done; err == nil {
-			t.Fatal("staging over quota did not block/cancel")
-		}
-
-		waitFor(t, 3*time.Second, "staging cleanup", func() bool {
-			return c.temp.liveFiles() == 0 && c.temp.liveBytes() == 0
-		})
-
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			t.Fatalf("read staging dir: %v", err)
-		}
-
-		if len(entries) != 0 {
-			t.Fatalf("staging files remain after cancel: %v", entries)
-		}
-	})
-
-	t.Run("mid-stream failure releases quota", func(t *testing.T) {
-		dir := t.TempDir()
-		c := newConv(dir, 1<<20, 1<<20, 0)
-
-		// Some bytes are staged (and reserved) before the reader fails; the
-		// reserved bytes and the file count must return to zero (M2).
-		r := &stageFailReader{remaining: []byte("hello"), err: errors.New("boom")}
-
-		if _, err := c.stage(t.Context(), r, false); !errors.Is(err, ErrIO) || !errors.Is(err, r.err) {
-			t.Fatalf("stage error = %v, want ErrIO with original read error", err)
-		}
-
-		if got := c.temp.liveBytes(); got != 0 {
-			t.Fatalf("liveBytes = %d after failure, want 0 (quota leak)", got)
-		}
-
-		if got := c.temp.liveFiles(); got != 0 {
-			t.Fatalf("liveFiles = %d after failure, want 0", got)
-		}
-
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			t.Fatalf("read staging dir: %v", err)
-		}
-
-		if len(entries) != 0 {
-			t.Fatalf("staging file survived failure: %v", entries)
-		}
-	})
-}
-
-// stageFailReader yields its remaining bytes once, then fails, to exercise the
-// mid-stream staging failure path.
-type stageFailReader struct {
-	remaining []byte
-	err       error
-}
-
-func (r *stageFailReader) Read(p []byte) (int, error) {
-	if len(r.remaining) == 0 {
-		return 0, r.err
-	}
-
-	n := copy(p, r.remaining)
-	r.remaining = r.remaining[n:]
-	return n, nil
-}
-
-// blockReader blocks Read until release is closed, then reports EOF, to
-// simulate a hung input stream.
-type blockReader struct {
-	entered chan struct{}
-	release chan struct{}
-}
-
-func (r *blockReader) Read([]byte) (int, error) {
-	close(r.entered)
-	<-r.release
-	return 0, io.EOF
-}
-
-// TestStageHungReaderReleasesOnCancel verifies C-L3: a hung SourceReader cannot
-// hold the task or its disk reservation past its deadline.
-func TestStageHungReaderReleasesOnCancel(t *testing.T) {
-	dir := t.TempDir()
-	c := &Converter{opts: defaultOptions(), temp: newTempSpace(dir, 1<<20)}
-
-	r := &blockReader{entered: make(chan struct{}), release: make(chan struct{})}
-	defer close(r.release)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	done := make(chan error, 1)
-
-	go func() {
-		_, err := c.stage(ctx, r, true)
-		done <- err
-	}()
-
-	select {
-	case <-r.entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("staging did not start the Reader")
-	}
-
-	cancel()
-
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("err = %v, want context.Canceled", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("stage did not return promptly on cancel with a hung reader")
-	}
-
-	if files, bytes := c.temp.liveFiles(), c.temp.liveBytes(); files != 0 || bytes != 0 {
-		t.Fatalf("blocked reader still holds staging space: files=%d bytes=%d", files, bytes)
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read staging dir: %v", err)
-	}
-
-	if len(entries) != 0 {
-		t.Fatalf("staging file survived cancellation: %v", entries)
 	}
 }
 
@@ -558,125 +244,6 @@ func TestExportDestinationTOCTOU(t *testing.T) {
 	}
 }
 
-// TestFinalizeOutputRejectsSourceSwapAfterValidation covers B1: a symlink
-// swapped after validation must not let the final rename overwrite the source.
-func TestFinalizeOutputRejectsSourceSwapAfterValidation(t *testing.T) {
-	base := t.TempDir()
-	c := &Converter{opts: defaultOptions()}
-
-	safeDir := filepath.Join(base, "safe")
-	if err := os.Mkdir(safeDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	src := filepath.Join(base, "source.docx")
-	if err := os.WriteFile(src, []byte("original"), 0o600); err != nil {
-		t.Fatalf("write source: %v", err)
-	}
-
-	canonicalSrc, err := c.resolveWhitelisted(src)
-	if err != nil {
-		t.Fatalf("resolve source: %v", err)
-	}
-
-	info, err := os.Stat(canonicalSrc)
-	if err != nil {
-		t.Fatalf("stat source: %v", err)
-	}
-
-	ref := &sourceRef{path: canonicalSrc, info: info}
-
-	tmp := filepath.Join(base, "temp.pdf")
-	if werr := os.WriteFile(tmp, []byte("%PDF-new"), 0o600); werr != nil {
-		t.Fatalf("write temp: %v", werr)
-	}
-
-	alias := filepath.Join(base, "alias")
-	if lerr := os.Symlink(safeDir, alias); lerr != nil {
-		t.Fatalf("symlink: %v", lerr)
-	}
-
-	dest := filepath.Join(alias, "out.pdf")
-
-	before, err := c.resolveWhitelisted(dest)
-	if err != nil {
-		t.Fatalf("resolve destination: %v", err)
-	}
-
-	if before == canonicalSrc {
-		t.Fatal("test setup: destination already resolves to the source")
-	}
-
-	// Swap the parent symlink and point the destination name at the source, so
-	// the final re-resolution canonicalizes dest to the source path.
-	if rerr := os.Remove(alias); rerr != nil {
-		t.Fatalf("remove alias: %v", rerr)
-	}
-
-	if lerr := os.Symlink(base, alias); lerr != nil {
-		t.Fatalf("re-symlink: %v", lerr)
-	}
-
-	if lerr := os.Symlink(src, filepath.Join(base, "out.pdf")); lerr != nil {
-		t.Fatalf("link destination to source: %v", lerr)
-	}
-
-	err = c.finalizeOutput(context.Background(), tmp, dest, nil, true, ref)
-	if !errors.Is(err, ErrInvalidRequest) {
-		t.Fatalf("finalize after swap err = %v, want ErrInvalidRequest", err)
-	}
-
-	data, err := os.ReadFile(canonicalSrc)
-	if err != nil || string(data) != "original" {
-		t.Fatalf("source was modified: %q err=%v", data, err)
-	}
-}
-
-// TestFinalizeOutputSourceRemovedSkipsRecheck covers 5.3: once LO has loaded
-// the document, an external cleanup may remove the source. There is no inode
-// left to overwrite, so finalize must still complete (the B1 recheck degrades
-// rather than blocking an unrelated destination).
-func TestFinalizeOutputSourceRemovedSkipsRecheck(t *testing.T) {
-	base := t.TempDir()
-	c := &Converter{opts: defaultOptions()}
-
-	src := filepath.Join(base, "source.docx")
-	if err := os.WriteFile(src, []byte("original"), 0o600); err != nil {
-		t.Fatalf("write source: %v", err)
-	}
-
-	canonicalSrc, err := c.resolveWhitelisted(src)
-	if err != nil {
-		t.Fatalf("resolve source: %v", err)
-	}
-
-	info, err := os.Stat(canonicalSrc)
-	if err != nil {
-		t.Fatalf("stat source: %v", err)
-	}
-
-	ref := &sourceRef{path: canonicalSrc, info: info}
-
-	tmp := filepath.Join(base, "temp.pdf")
-	if werr := os.WriteFile(tmp, []byte("%PDF-new"), 0o600); werr != nil {
-		t.Fatalf("write temp: %v", werr)
-	}
-
-	if rerr := os.Remove(src); rerr != nil {
-		t.Fatalf("remove source: %v", rerr)
-	}
-
-	dest := filepath.Join(base, "out.pdf")
-	if ferr := c.finalizeOutput(context.Background(), tmp, dest, nil, true, ref); ferr != nil {
-		t.Fatalf("finalize with removed source: %v", ferr)
-	}
-
-	data, err := os.ReadFile(dest)
-	if err != nil || string(data) != "%PDF-new" {
-		t.Fatalf("destination = %q err=%v, want %%PDF-new", data, err)
-	}
-}
-
 // TestResolveWhitelistedOffStillResolves verifies that with the whitelist off
 // the helper still returns a canonical absolute path for operations.
 func TestResolveWhitelistedOffStillResolves(t *testing.T) {
@@ -744,7 +311,7 @@ func TestSameFileOrPath(t *testing.T) {
 // source and destination that resolve to one file (identical path, hard link,
 // symlink, or symlinked directory) are rejected before any export can replace
 // the source.
-func TestValidateRequestSelfOverwrite(t *testing.T) {
+func TestValidateRequestWithSourceSelfOverwrite(t *testing.T) {
 	dir := t.TempDir()
 	c := &Converter{opts: defaultOptions()}
 
@@ -836,7 +403,7 @@ func TestValidateRequestSelfOverwrite(t *testing.T) {
 // TestValidateRequestOverwrite verifies the fail-fast half of A3: an existing
 // destination is rejected at validation when Overwrite is false, and accepted
 // when true.
-func TestValidateRequestOverwrite(t *testing.T) {
+func TestValidateRequestWithSourceOverwrite(t *testing.T) {
 	dir := t.TempDir()
 	c := &Converter{opts: defaultOptions()}
 

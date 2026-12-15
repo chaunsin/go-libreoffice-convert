@@ -318,7 +318,7 @@ func (c *classifyCaller) SendReplyAsync(_ string, _ *unotype.Method, _ any, _ bo
 
 func (*classifyCaller) Release(string, *unotype.Type) error { return nil }
 
-func TestValidateRequestComprehensive(t *testing.T) {
+func TestValidateRequestWithSource(t *testing.T) {
 	dir := t.TempDir()
 
 	sourceFile := filepath.Join(dir, "input.docx")
@@ -330,102 +330,46 @@ func TestValidateRequestComprehensive(t *testing.T) {
 
 	c := &Converter{opts: defaultOptions()}
 
-	t.Run("valid request passes", func(t *testing.T) {
-		req := Request{
-			Source:           sourceFile,
-			Destination:      destFile,
-			Format:           "pdf",
-			AutoDetectFilter: true,
+	t.Run("valid requests pass", func(t *testing.T) {
+		cases := []struct {
+			name string
+			req  Request
+		}{
+			{"format", Request{Source: sourceFile, Destination: destFile, Format: "pdf", AutoDetectFilter: true}},
+			{"normalized format", Request{Source: sourceFile, Destination: destFile, Format: "  .PDF ", AutoDetectFilter: true}},
+			{"filter name only", Request{Source: sourceFile, Destination: destFile, FilterName: "writer_pdf_Export"}},
 		}
-		if _, err := c.validateRequestWithSource(req); err != nil {
-			t.Fatalf("valid request failed: %v", err)
-		}
-	})
-
-	t.Run("empty format and filter name", func(t *testing.T) {
-		req := Request{
-			Source:      sourceFile,
-			Destination: destFile,
-		}
-		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("empty format err = %v, want ErrInvalidRequest", err)
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := c.validateRequestWithSource(tc.req); err != nil {
+					t.Fatalf("valid request rejected: %v", err)
+				}
+			})
 		}
 	})
 
-	t.Run("autodetect false without filter name", func(t *testing.T) {
-		req := Request{
-			Source:           sourceFile,
-			Destination:      destFile,
-			Format:           "pdf",
-			AutoDetectFilter: false,
+	t.Run("invalid requests are rejected", func(t *testing.T) {
+		cases := []struct {
+			name string
+			req  Request
+		}{
+			{"empty format and filter name", Request{Source: sourceFile, Destination: destFile}},
+			{"autodetect false without filter name", Request{Source: sourceFile, Destination: destFile, Format: "pdf", AutoDetectFilter: false}},
+			{"no source or source reader", Request{Destination: destFile, Format: "pdf", AutoDetectFilter: true}},
+			{"both source and source reader", Request{Source: sourceFile, SourceReader: strings.NewReader("data"), Destination: destFile, Format: "pdf", AutoDetectFilter: true}},
+			{"missing source file", Request{Source: filepath.Join(dir, "missing.docx"), Destination: destFile, Format: "pdf", AutoDetectFilter: true}},
+			{"no destination or destination writer", Request{Source: sourceFile, Format: "pdf", AutoDetectFilter: true}},
+			{"both destination and destination writer", Request{Source: sourceFile, Destination: destFile, DestinationWriter: &bytes.Buffer{}, Format: "pdf", AutoDetectFilter: true}},
+			{"protected load options", Request{Source: sourceFile, Destination: destFile, Format: "pdf", AutoDetectFilter: true, LoadOptions: map[string]any{"Hidden": false}}},
 		}
-		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("autodetect false without filter name err = %v, want ErrInvalidRequest", err)
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := c.validateRequestWithSource(tc.req); !errors.Is(err, ErrInvalidRequest) {
+					t.Fatalf("err = %v, want ErrInvalidRequest chain", err)
+				}
+			})
 		}
-	})
 
-	t.Run("no source or source reader", func(t *testing.T) {
-		req := Request{
-			Destination:      destFile,
-			Format:           "pdf",
-			AutoDetectFilter: true,
-		}
-		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("no source err = %v, want ErrInvalidRequest", err)
-		}
-	})
-
-	t.Run("both source and source reader", func(t *testing.T) {
-		req := Request{
-			Source:           sourceFile,
-			SourceReader:     strings.NewReader("data"),
-			Destination:      destFile,
-			Format:           "pdf",
-			AutoDetectFilter: true,
-		}
-		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("both source err = %v, want ErrInvalidRequest", err)
-		}
-	})
-
-	t.Run("no destination or destination writer", func(t *testing.T) {
-		req := Request{
-			Source:           sourceFile,
-			Format:           "pdf",
-			AutoDetectFilter: true,
-		}
-		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("no destination err = %v, want ErrInvalidRequest", err)
-		}
-	})
-
-	t.Run("both destination and destination writer", func(t *testing.T) {
-		req := Request{
-			Source:            sourceFile,
-			Destination:       destFile,
-			DestinationWriter: &bytes.Buffer{},
-			Format:            "pdf",
-			AutoDetectFilter:  true,
-		}
-		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("both destination err = %v, want ErrInvalidRequest", err)
-		}
-	})
-
-	t.Run("invalid property maps fails validateRequest", func(t *testing.T) {
-		req := Request{
-			Source:           sourceFile,
-			Destination:      destFile,
-			Format:           "pdf",
-			AutoDetectFilter: true,
-			LoadOptions:      map[string]any{"Hidden": false}, // Protected key
-		}
-		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("protected LoadOptions in validateRequest err = %v, want ErrInvalidRequest", err)
-		}
-	})
-
-	t.Run("reserved StoreOptions fails validateRequest", func(t *testing.T) {
 		for _, key := range []string{"FilterName", "Unpacked", "URL"} {
 			req := Request{
 				Source:           sourceFile,
@@ -440,18 +384,18 @@ func TestValidateRequestComprehensive(t *testing.T) {
 		}
 	})
 
-	t.Run("destination outside whitelist fails validateRequest", func(t *testing.T) {
+	t.Run("whitelisted paths", func(t *testing.T) {
 		conv := &Converter{opts: defaultOptions()}
 		conv.opts.Limits.AllowedDirs = []string{dir}
 		conv.allowedDirs = resolveAllowedDirs(conv.opts.Limits.AllowedDirs)
 
-		req := Request{
-			Source:           sourceFile,
-			Destination:      filepath.Join(t.TempDir(), "forbidden.pdf"),
-			Format:           "pdf",
-			AutoDetectFilter: true,
+		good := Request{Source: sourceFile, Destination: destFile, Format: "pdf", AutoDetectFilter: true}
+		if _, err := conv.validateRequestWithSource(good); err != nil {
+			t.Fatalf("inside whitelist rejected: %v", err)
 		}
-		if _, err := conv.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
+
+		outside := Request{Source: sourceFile, Destination: filepath.Join(t.TempDir(), "forbidden.pdf"), Format: "pdf", AutoDetectFilter: true}
+		if _, err := conv.validateRequestWithSource(outside); !errors.Is(err, ErrInvalidRequest) {
 			t.Fatalf("destination outside whitelist err = %v, want ErrInvalidRequest", err)
 		}
 	})

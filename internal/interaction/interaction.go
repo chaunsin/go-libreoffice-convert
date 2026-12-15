@@ -93,13 +93,13 @@ func NewInteraction(ctx context.Context, c Caller, policy Policy, log *slog.Logg
 // reply so the peer's MUSTREPLY never hangs (SPEC §5.4).
 func (i *Interaction) Handle(call *urp.IncomingCall) (*urp.Reply, error) {
 	if call.Method != uno.Handle {
-		i.reply(call, nil)
+		i.reply(call)
 		return nil, nil //nolint:nilnil // a nil reply signals a deferred SendReplyAsync, not an error
 	}
 
 	select {
 	case <-i.done:
-		i.reply(call, nil)
+		i.reply(call)
 		return nil, nil //nolint:nilnil // closed interactions reply immediately
 	default:
 	}
@@ -108,7 +108,7 @@ func (i *Interaction) Handle(call *urp.IncomingCall) (*urp.Reply, error) {
 	select {
 	case <-i.done:
 		i.mu.Unlock()
-		i.reply(call, nil)
+		i.reply(call)
 		return nil, nil //nolint:nilnil // closed interactions reply immediately
 	default:
 	}
@@ -116,7 +116,7 @@ func (i *Interaction) Handle(call *urp.IncomingCall) (*urp.Reply, error) {
 	if len(i.queue) >= maxHandlerQueueLen {
 		i.mu.Unlock()
 		i.dropped.Add(1)
-		i.reply(call, nil)
+		i.reply(call)
 		return nil, nil //nolint:nilnil // queue full: degrade without blocking
 	}
 
@@ -162,14 +162,14 @@ func (i *Interaction) Close() {
 func (i *Interaction) Evidence() (Evidence, string) { return i.tracker.get() }
 
 // reply also owns the request argument for callbacks dropped before process.
-func (i *Interaction) reply(call *urp.IncomingCall, result any) {
+func (i *Interaction) reply(call *urp.IncomingCall) {
 	if call.Method == uno.Handle || call.Method == uno.HandleInteractionRequest {
 		if req, ok := argInterface(call, 0); ok {
 			i.release(req)
 		}
 	}
 
-	if err := i.caller.SendReplyAsync(call.TID, call.Method, result, false); err != nil && i.log != nil {
+	if err := i.caller.SendReplyAsync(call.TID, call.Method, nil, false); err != nil && i.log != nil {
 		i.log.WarnContext(context.Background(), "interaction: deferred reply failed", "error", err)
 	}
 }
@@ -209,7 +209,7 @@ func (i *Interaction) drain() {
 
 		select {
 		case <-i.done:
-			i.reply(call, nil)
+			i.reply(call)
 			// A callback admitted just before Close may still be queued. Reply
 			// to every pending call, then stop; Handle rejects new ones.
 			for {
@@ -224,7 +224,7 @@ func (i *Interaction) drain() {
 				i.queue[0] = nil
 				i.queue = i.queue[1:]
 				i.mu.Unlock()
-				i.reply(pending, nil)
+				i.reply(pending)
 			}
 		default:
 		}
@@ -241,7 +241,7 @@ func (i *Interaction) process(call *urp.IncomingCall) {
 
 	reqRef, ok := argInterface(call, 0)
 	if !ok {
-		i.reply(call, nil)
+		i.reply(call)
 		return
 	}
 
@@ -251,15 +251,10 @@ func (i *Interaction) process(call *urp.IncomingCall) {
 	resp := i.policy.Handle(ctx, ev)
 	i.tracker.observe(ev, resp)
 
-	var result any
-
 	switch ev.Type {
 	case uno.AuthenticationRequest.Name, uno.URLAuthenticationRequest.Name,
 		uno.CertificateValidationRequest.Name, uno.NameClashResolveRequest.Name:
-		handled := i.selectExplicitContinuation(ctx, ev, conts, resp)
-		if call.Method == uno.HandleInteractionRequest {
-			result = handled
-		}
+		i.selectExplicitContinuation(ctx, ev, conts, resp)
 	default:
 		i.selectContinuation(ctx, conts, resp)
 	}
@@ -272,7 +267,7 @@ func (i *Interaction) process(call *urp.IncomingCall) {
 		}
 	}
 
-	i.reply(call, result)
+	i.reply(call)
 }
 
 // argInterface extracts an unotype.Interface from a decoded call argument.

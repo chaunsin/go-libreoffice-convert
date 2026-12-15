@@ -62,8 +62,8 @@ func TestNewSSHMissingKeyFile(t *testing.T) {
 		PrivateKeyPath: filepath.Join(t.TempDir(), "absent"),
 		KnownHostsPath: filepath.Join(t.TempDir(), "kh"),
 	})
-	if err == nil {
-		t.Fatal("expected error for missing key file")
+	if !errors.Is(err, ErrConfig) {
+		t.Fatalf("expected ErrConfig for missing key file, got %v", err)
 	}
 }
 
@@ -267,8 +267,8 @@ func TestNewSSHInvalidKeyData(t *testing.T) {
 		PrivateKeyPath: invalidKeyPath,
 		KnownHostsPath: knownHostsPath,
 	})
-	if err == nil {
-		t.Fatal("expected error with invalid key data")
+	if !errors.Is(err, ErrConfig) {
+		t.Fatalf("expected ErrConfig with invalid key data, got %v", err)
 	}
 
 	if !strings.Contains(err.Error(), "parse ssh private key") {
@@ -291,8 +291,8 @@ func TestNewSSHInvalidKnownHosts(t *testing.T) {
 		PrivateKeyPath: keyPath,
 		KnownHostsPath: invalidKnownHosts,
 	})
-	if err == nil {
-		t.Fatal("expected error with invalid known_hosts content")
+	if !errors.Is(err, ErrConfig) {
+		t.Fatalf("expected ErrConfig with invalid known_hosts content, got %v", err)
 	}
 
 	if !strings.Contains(err.Error(), "load known_hosts") {
@@ -306,8 +306,8 @@ func TestNewSSHInvalidKnownHosts(t *testing.T) {
 		PrivateKeyPath: keyPath,
 		KnownHostsPath: filepath.Join(t.TempDir(), "nonexistent_known_hosts"),
 	})
-	if err == nil {
-		t.Fatal("expected error with non-existent known_hosts path")
+	if !errors.Is(err, ErrConfig) {
+		t.Fatalf("expected ErrConfig with non-existent known_hosts path, got %v", err)
 	}
 
 	if !strings.Contains(err.Error(), "load known_hosts") {
@@ -447,11 +447,8 @@ func TestSSHHandshakeContextCancel(t *testing.T) {
 		}
 		defer func() { _ = conn.Close() }()
 
-		// Hold connection open without sending SSH protocol greeting until test finishes
-		select {
-		case <-done:
-		case <-time.After(500 * time.Millisecond):
-		}
+		// Hold connection open without sending SSH protocol greeting until test finishes.
+		<-done
 	}()
 
 	keyPath, _ := genKeyFile(t)
@@ -473,8 +470,131 @@ func TestSSHHandshakeContextCancel(t *testing.T) {
 	defer cancel()
 
 	_, err = tr.DialContext(ctx, "tcp", "127.0.0.1:2002")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded during SSH handshake, got %v", err)
+	}
+}
+
+func TestSSHHandshakeTimeout(t *testing.T) {
+	// Listener that never writes the SSH banner; only HandshakeTimeout can end it.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	done := make(chan struct{})
+	defer close(done)
+
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		<-done
+	}()
+
+	keyPath, _ := genKeyFile(t)
+	knownHosts := genValidKnownHosts(t, ln.Addr().String())
+
+	tr, err := NewSSH(SSHConfig{
+		Address:          ln.Addr().String(),
+		User:             "user",
+		PrivateKeyPath:   keyPath,
+		KnownHostsPath:   knownHosts,
+		ConnectTimeout:   time.Second,
+		HandshakeTimeout: 50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewSSH: %v", err)
+	}
+
+	start := time.Now()
+
+	_, err = tr.DialContext(context.Background(), "tcp", "127.0.0.1:2002")
 	if err == nil {
-		t.Fatal("expected dial error when context cancels during SSH handshake")
+		t.Fatal("expected handshake timeout error")
+	}
+
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("handshake took %v, want bounded by HandshakeTimeout", elapsed)
+	}
+
+	if !strings.Contains(err.Error(), "transport: ssh handshake") {
+		t.Fatalf("expected 'transport: ssh handshake' error, got %v", err)
+	}
+}
+
+func TestSSHHandshakeCancelPreservesCtxErr(t *testing.T) {
+	keyPath, _ := genKeyFile(t)
+
+	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("gen host key: %v", err)
+	}
+
+	hostPub, err := ssh.NewPublicKey(hostPriv.Public())
+	if err != nil {
+		t.Fatalf("host pub: %v", err)
+	}
+
+	knownHosts := writeKnownHosts(t,
+		fmt.Sprintf("pipe.local %s %s", hostPub.Type(), base64.StdEncoding.EncodeToString(hostPub.Marshal())))
+
+	tr, err := NewSSH(SSHConfig{
+		Address:          "pipe.local:22",
+		User:             "uno",
+		PrivateKeyPath:   keyPath,
+		KnownHostsPath:   knownHosts,
+		HandshakeTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewSSH: %v", err)
+	}
+
+	clientConn, serverConn := net.Pipe()
+	defer func() { _ = serverConn.Close() }()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	// Cancel immediately once the peer blocks on reading the banner, using no TCP ports.
+	go func() {
+		buf := make([]byte, 64)
+		_, _ = serverConn.Read(buf)
+
+		cancel()
+	}()
+
+	_, err = tr.handshake(ctx, clientConn)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("handshake err = %v, want context.Canceled in chain", err)
+	}
+}
+
+func TestManagedConnCloseWaitsKeepAlive(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer func() { _ = c2.Close() }()
+
+	mc := &managedConn{
+		Conn:          c1,
+		tcp:           c1,
+		stop:          make(chan struct{}),
+		keepAliveDone: make(chan struct{}),
+	}
+
+	go mc.keepAlive(time.Hour)
+
+	if err := mc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	select {
+	case <-mc.keepAliveDone:
+	default:
+		t.Fatal("managedConn.Close returned before keepAlive exited")
 	}
 }
 
@@ -654,11 +774,26 @@ func genEncryptedKeyFile(t *testing.T, passphrase []byte) (string, ssh.PublicKey
 	return path, sshPub
 }
 
+type keepaliveTracker struct {
+	count  *atomic.Int32
+	notify chan struct{}
+}
+
 // startSSHServer runs an in-process SSH server that authenticates clientPub
 // and forwards direct-tcpip channels to a loopback echo backend. It exercises
 // the real SSH handshake and forwarding without an external sshd
 // (design.md §18.2).
 func startSSHServer(t *testing.T, clientPub ssh.PublicKey, allowForward bool) sshServer {
+	t.Helper()
+	return startSSHServerWithTracker(t, clientPub, allowForward, nil)
+}
+
+func startSSHServerWithKeepaliveTracker(t *testing.T, clientPub ssh.PublicKey, keepaliveCount *atomic.Int32, notify chan struct{}) sshServer {
+	t.Helper()
+	return startSSHServerWithTracker(t, clientPub, true, &keepaliveTracker{count: keepaliveCount, notify: notify})
+}
+
+func startSSHServerWithTracker(t *testing.T, clientPub ssh.PublicKey, allowForward bool, tracker *keepaliveTracker) sshServer {
 	t.Helper()
 
 	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
@@ -721,7 +856,7 @@ func startSSHServer(t *testing.T, clientPub ssh.PublicKey, allowForward bool) ss
 				return
 			}
 
-			go serveSSH(conn, cfg, echoAddr, allowForward)
+			go serveSSH(conn, cfg, echoAddr, allowForward, tracker)
 		}
 	}()
 
@@ -736,7 +871,7 @@ func startSSHServer(t *testing.T, clientPub ssh.PublicKey, allowForward bool) ss
 	return sshServer{addr: addr, hostKeyLine: line}
 }
 
-func serveSSH(conn net.Conn, cfg *ssh.ServerConfig, echoAddr string, allowForward bool) {
+func serveSSH(conn net.Conn, cfg *ssh.ServerConfig, echoAddr string, allowForward bool, tracker *keepaliveTracker) {
 	defer func() { _ = conn.Close() }()
 
 	sconn, chans, reqs, err := ssh.NewServerConn(conn, cfg)
@@ -745,7 +880,35 @@ func serveSSH(conn net.Conn, cfg *ssh.ServerConfig, echoAddr string, allowForwar
 	}
 	defer func() { _ = sconn.Close() }()
 
-	go ssh.DiscardRequests(reqs)
+	if tracker == nil {
+		go ssh.DiscardRequests(reqs)
+	} else {
+		go func() {
+			for req := range reqs {
+				if req.Type != "keepalive@openssh.com" {
+					if req.WantReply {
+						_ = req.Reply(false, nil)
+					}
+					continue
+				}
+
+				if tracker.count != nil {
+					tracker.count.Add(1)
+				}
+
+				if tracker.notify != nil {
+					select {
+					case tracker.notify <- struct{}{}:
+					default:
+					}
+				}
+
+				if req.WantReply {
+					_ = req.Reply(true, nil)
+				}
+			}
+		}()
+	}
 
 	for newChan := range chans {
 		if newChan.ChannelType() != "direct-tcpip" {
@@ -791,145 +954,4 @@ func serveSSH(conn net.Conn, cfg *ssh.ServerConfig, echoAddr string, allowForwar
 			_, _ = io.Copy(backend, ch)
 		}()
 	}
-}
-
-func startSSHServerWithKeepaliveTracker(t *testing.T, clientPub ssh.PublicKey, keepaliveCount *atomic.Int32, notify chan struct{}) sshServer {
-	t.Helper()
-
-	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("host key: %v", err)
-	}
-
-	hostSigner, err := ssh.NewSignerFromKey(hostPriv)
-	if err != nil {
-		t.Fatalf("host signer: %v", err)
-	}
-
-	hostPub := hostSigner.PublicKey()
-
-	cfg := &ssh.ServerConfig{
-		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			if bytes.Equal(key.Marshal(), clientPub.Marshal()) {
-				return &ssh.Permissions{}, nil
-			}
-			return nil, errors.New("unknown public key")
-		},
-	}
-	cfg.AddHostKey(hostSigner)
-
-	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("echo listen: %v", err)
-	}
-
-	t.Cleanup(func() { _ = echoLn.Close() })
-
-	go func() {
-		for {
-			conn, acceptErr := echoLn.Accept()
-			if acceptErr != nil {
-				return
-			}
-
-			go func() {
-				defer func() { _ = conn.Close() }()
-
-				_, _ = io.Copy(conn, conn)
-			}()
-		}
-	}()
-
-	echoAddr := echoLn.Addr().String()
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("ssh listen: %v", err)
-	}
-
-	t.Cleanup(func() { _ = ln.Close() })
-
-	go func() {
-		for {
-			conn, acceptErr := ln.Accept()
-			if acceptErr != nil {
-				return
-			}
-
-			go func(c net.Conn) {
-				defer func() { _ = c.Close() }()
-
-				sconn, chans, reqs, srvErr := ssh.NewServerConn(c, cfg)
-				if srvErr != nil {
-					return
-				}
-				defer func() { _ = sconn.Close() }()
-
-				go func() {
-					for req := range reqs {
-						if req.Type == "keepalive@openssh.com" {
-							if keepaliveCount != nil {
-								keepaliveCount.Add(1)
-							}
-
-							if notify != nil {
-								select {
-								case notify <- struct{}{}:
-								default:
-								}
-							}
-
-							if req.WantReply {
-								_ = req.Reply(true, nil)
-							}
-							continue
-						}
-
-						if req.WantReply {
-							_ = req.Reply(false, nil)
-						}
-					}
-				}()
-
-				for newChan := range chans {
-					if newChan.ChannelType() != "direct-tcpip" {
-						_ = newChan.Reject(ssh.UnknownChannelType, "unsupported")
-						continue
-					}
-
-					ch, chanReqs, chanErr := newChan.Accept()
-					if chanErr != nil {
-						continue
-					}
-
-					go ssh.DiscardRequests(chanReqs)
-
-					backend, dialErr := net.Dial("tcp", echoAddr)
-					if dialErr != nil {
-						_ = ch.Close()
-						continue
-					}
-
-					go func() {
-						defer func() { _ = ch.Close() }()
-						defer func() { _ = backend.Close() }()
-
-						go func() { _, _ = io.Copy(ch, backend) }()
-
-						_, _ = io.Copy(backend, ch)
-					}()
-				}
-			}(conn)
-		}
-	}()
-
-	addr := ln.Addr().String()
-
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		t.Fatalf("split addr: %v", err)
-	}
-
-	line := fmt.Sprintf("[%s]:%s %s %s", host, port, hostPub.Type(), base64.StdEncoding.EncodeToString(hostPub.Marshal()))
-	return sshServer{addr: addr, hostKeyLine: line}
 }

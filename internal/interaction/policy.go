@@ -7,6 +7,8 @@ import (
 	"context"
 	"slices"
 	"sync"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
 )
 
 // IsPasswordEvent reports whether a UNO exception type is a password-family
@@ -15,11 +17,12 @@ import (
 // Exported so capability tests can assert event classification.
 func IsPasswordEvent(t string) bool {
 	switch t {
-	case "com.sun.star.task.PasswordRequest",
-		"com.sun.star.task.DocumentPasswordRequest",
-		"com.sun.star.task.DocumentPasswordRequest2",
-		"com.sun.star.task.DocumentMSPasswordRequest",
-		"com.sun.star.task.DocumentMSPasswordRequest2",
+	case uno.PasswordRequest.Name,
+		uno.DocumentPasswordRequest.Name,
+		uno.DocumentPasswordRequest2.Name,
+		uno.DocumentMSPasswordRequest.Name,
+		uno.DocumentMSPasswordRequest2.Name,
+		// internal/uno defines no constant for this type.
 		"com.sun.star.task.MasterPasswordRequest":
 		return true
 	default:

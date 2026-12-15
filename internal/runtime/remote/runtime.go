@@ -52,11 +52,17 @@ func New(cfg Config) (*Runtime, error) { //nolint:gocritic // hugeParam: Config 
 		return nil, fmt.Errorf("%w: remote mode requires at least one endpoint", transport.ErrConfig)
 	}
 
-	for _, ep := range cfg.Endpoints {
-		if strings.TrimSpace(ep.Address) == "" {
+	endpoints := make([]Endpoint, len(cfg.Endpoints))
+	for i, ep := range cfg.Endpoints {
+		ep.Address = strings.TrimSpace(ep.Address)
+		if ep.Address == "" {
 			return nil, fmt.Errorf("%w: remote endpoint %q has no address", transport.ErrConfig, ep.ID)
 		}
+
+		endpoints[i] = ep
 	}
+
+	cfg.Endpoints = endpoints
 
 	hasSSH := cfg.SSH.Address != ""
 	if hasSSH && cfg.Transport != nil {
@@ -80,7 +86,7 @@ func New(cfg Config) (*Runtime, error) { //nolint:gocritic // hugeParam: Config 
 	routes := make(map[string]transport.Transport)
 
 	for _, ep := range cfg.Endpoints {
-		addr := strings.TrimSpace(ep.Address)
+		addr := ep.Address
 
 		dial := ep.Transport
 		if dial == nil && strings.HasPrefix(addr, "pipe://") {

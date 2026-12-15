@@ -115,7 +115,7 @@ func TestConfigValidate(t *testing.T) {
 		{Mode: ModeStandalone, Reconnect: ReconnectPolicy{MaxAttempts: 3, InitialInterval: 0}},
 		{Mode: ModeStandalone, Reconnect: ReconnectPolicy{MaxAttempts: 3, InitialInterval: time.Second, BackoffFactor: 0.5}},
 		{Mode: ModeStandalone, Reconnect: ReconnectPolicy{MaxAttempts: 3, InitialInterval: time.Second, BackoffFactor: 2, MaxInterval: time.Millisecond}},
-		{Mode: ModeStandalone, Reconnect: ReconnectPolicy{MaxAttempts: 3, InitialInterval: time.Second, BackoffFactor: 2, MaxInterval: time.Second}},
+		{Mode: ModeStandalone, Reconnect: ReconnectPolicy{MaxAttempts: 3, InitialInterval: time.Second, BackoffFactor: 2, MaxInterval: 5 * time.Second, TotalWindow: 0}},
 	}
 	for i, cfg := range invalid {
 		if err := cfg.validate(); err == nil {
@@ -137,6 +137,7 @@ func TestConfigValidateTuningAccepts(t *testing.T) {
 		{Mode: ModeRemote, Remote: RemoteConfig{Endpoints: []Endpoint{{Address: "a:1"}, {Address: "b:2"}}, Transport: transport.NewTCP()}, Stream: StreamConfig{Prefetch: 2}},
 		{Mode: ModeStandalone, Health: HealthConfig{Interval: 5 * time.Second, Timeout: 2 * time.Second, Failures: 3}},
 		{Mode: ModeStandalone, Reconnect: ReconnectPolicy{MaxAttempts: 5, InitialInterval: 200 * time.Millisecond, BackoffFactor: 2, MaxInterval: 5 * time.Second, TotalWindow: 30 * time.Second}},
+		{Mode: ModeStandalone, Reconnect: ReconnectPolicy{MaxAttempts: 1, InitialInterval: time.Second, BackoffFactor: 1, MaxInterval: time.Second, TotalWindow: time.Second}},
 	}
 	for i, cfg := range valid {
 		if err := cfg.validate(); err != nil {

@@ -7,12 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -441,63 +437,6 @@ func TestConvertIterBreakCancelsProduction(t *testing.T) {
 			t.Fatalf("seen = %d", seen)
 		}
 	})
-}
-
-func TestValidateRequest(t *testing.T) {
-	dir := t.TempDir()
-
-	c := &Converter{opts: defaultOptions()}
-	_ = os.WriteFile(filepath.Join(dir, "in.docx"), []byte("x"), 0o600)
-	c.log = testLogger()
-
-	good := Request{Source: dir + "/in.docx", Destination: dir + "/out.pdf", Format: "pdf", AutoDetectFilter: true}
-	if _, err := c.validateRequestWithSource(good); err != nil {
-		t.Fatalf("valid request rejected: %v", err)
-	}
-
-	cases := []Request{
-		{Source: dir + "/in.docx", Destination: dir + "/out.pdf", Format: "  .PDF ", AutoDetectFilter: true},
-		{Source: dir + "/in.docx", Destination: dir + "/out.pdf", FilterName: "writer_pdf_Export"},
-	}
-	for i, r := range cases {
-		if _, err := c.validateRequestWithSource(r); err != nil {
-			t.Fatalf("case %d rejected: %v", i, err)
-		}
-	}
-
-	bad := []struct {
-		name string
-		req  Request
-	}{
-		{"no format", Request{Source: dir + "/in.docx", Destination: dir + "/out", AutoDetectFilter: true}},
-		{"no autodetect", Request{Source: dir + "/in.docx", Destination: dir + "/out", Format: "pdf"}},
-		{"both sources", Request{Source: dir + "/in.docx", SourceReader: strings.NewReader("x"), Destination: dir + "/out", Format: "pdf", AutoDetectFilter: true}},
-		{"neither source", Request{Destination: dir + "/out", Format: "pdf", AutoDetectFilter: true}},
-		{"both destinations", Request{Source: dir + "/in.docx", Destination: dir + "/out", DestinationWriter: io.Discard, Format: "pdf", AutoDetectFilter: true}},
-		{"neither destination", Request{Source: dir + "/in.docx", Format: "pdf", AutoDetectFilter: true}},
-		{"missing file", Request{Source: dir + "/nope.docx", Destination: dir + "/out", Format: "pdf", AutoDetectFilter: true}},
-	}
-	for _, tc := range bad {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := c.validateRequestWithSource(tc.req)
-			if !errors.Is(err, ErrInvalidRequest) {
-				t.Fatalf("err = %v, want ErrInvalidRequest chain", err)
-			}
-		})
-	}
-
-	// Whitelisted path enforcement.
-	c.opts.Limits.AllowedDirs = []string{dir}
-	c.allowedDirs = resolveAllowedDirs(c.opts.Limits.AllowedDirs)
-
-	if _, err := c.validateRequestWithSource(good); err != nil {
-		t.Fatalf("inside whitelist rejected: %v", err)
-	}
-
-	bad2 := Request{Source: "/etc/passwd", Destination: dir + "/out", Format: "pdf", AutoDetectFilter: true}
-	if _, err := c.validateRequestWithSource(bad2); !errors.Is(err, ErrInvalidRequest) {
-		t.Fatalf("outside whitelist err = %v", err)
-	}
 }
 
 func TestPrefetchIsIndependentOfWorkerLimit(t *testing.T) {

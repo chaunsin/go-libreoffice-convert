@@ -241,10 +241,15 @@ func TestSuperviseNilProcess(t *testing.T) {
 	}
 	defer func() { _ = r.Close() }()
 
-	r.supervise(&worker{id: "w1", port: 12345, proc: nil})
+	w := &worker{id: "w1"}
+	r.supervise(w)
+
+	if w.restarts != 0 {
+		t.Fatalf("restarts = %d, want 0 for nil process", w.restarts)
+	}
 }
 
-func TestSuperviseClosingOrStopCh(t *testing.T) {
+func TestSuperviseClosingSkipsRestart(t *testing.T) {
 	r, err := New(Config{Executable: fakeExecutable(t), RuntimeDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -254,20 +259,29 @@ func TestSuperviseClosingOrStopCh(t *testing.T) {
 	close(done)
 	w := &worker{
 		id:   "w1",
-		port: 12345,
 		proc: &process{done: done},
 	}
 
 	r.closing = true
 	r.supervise(w)
-	_ = r.Close()
+
+	if w.restarts != 0 {
+		t.Fatalf("restarts = %d, want 0 while closing", w.restarts)
+	}
+
+	if err := r.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
 }
 
 func TestSuperviseRestartLimitReachedWithoutLoopback(t *testing.T) {
+	records := make(chan slog.Record, 16)
+
 	r, err := New(Config{
 		Executable:   fakeExecutable(t),
 		RuntimeDir:   t.TempDir(),
 		RestartLimit: 1,
+		Logger:       slog.New(recordHandler{records: records}),
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -278,20 +292,29 @@ func TestSuperviseRestartLimitReachedWithoutLoopback(t *testing.T) {
 	close(done)
 	w := &worker{
 		id:       "w1",
-		port:     12345,
 		proc:     &process{done: done},
 		restarts: 1,
 	}
 
 	r.supervise(w)
+
+	rec := waitErrorLog(t, records, "restart limit")
+	assertAttr(t, &rec, "restarts")
+
+	if w.restarts != 1 {
+		t.Fatalf("restarts = %d, want unchanged 1 at limit", w.restarts)
+	}
 }
 
 func TestSuperviseRestartFailureWithoutLoopback(t *testing.T) {
+	records := make(chan slog.Record, 16)
+
 	r, err := New(Config{
 		Executable:     fakeExecutable(t),
 		RuntimeDir:     t.TempDir(),
 		RestartLimit:   2,
 		RestartBackoff: 1 * time.Millisecond,
+		Logger:         slog.New(recordHandler{records: records}),
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -304,20 +327,29 @@ func TestSuperviseRestartFailureWithoutLoopback(t *testing.T) {
 	close(done)
 	w := &worker{
 		id:   "w1",
-		port: 12345,
 		proc: &process{done: done},
 		dirs: workerDirs{profile: t.TempDir(), tmp: t.TempDir(), logs: t.TempDir()},
 	}
 
 	r.supervise(w)
+
+	rec := waitErrorLog(t, records, "restart failed")
+	assertAttr(t, &rec, "error")
+
+	if w.restarts != 1 {
+		t.Fatalf("restarts = %d, want 1 after failed restart", w.restarts)
+	}
 }
 
 func TestSuperviseRestartNotReadyWithoutLoopback(t *testing.T) {
+	records := make(chan slog.Record, 16)
+
 	r, err := New(Config{
 		Executable:     fakeExecutable(t),
 		RuntimeDir:     t.TempDir(),
 		RestartLimit:   2,
 		RestartBackoff: 1 * time.Millisecond,
+		Logger:         slog.New(recordHandler{records: records}),
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -328,12 +360,18 @@ func TestSuperviseRestartNotReadyWithoutLoopback(t *testing.T) {
 	close(done)
 	w := &worker{
 		id:   "w1",
-		port: 12345,
 		proc: &process{done: done},
 		dirs: workerDirs{profile: t.TempDir(), tmp: t.TempDir(), logs: t.TempDir()},
 	}
 
 	r.supervise(w)
+
+	rec := waitErrorLog(t, records, "not ready")
+	assertAttr(t, &rec, "error")
+
+	if w.restarts != 1 {
+		t.Fatalf("restarts = %d, want 1 after not-ready restart", w.restarts)
+	}
 }
 
 func TestSuperviseStopChInterruptsProcWait(t *testing.T) {

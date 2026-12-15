@@ -24,7 +24,7 @@ const captureDirEnv = "LO_CAPTURE_DIR"
 // TestCaptureRealWire records the bytes a real LibreOffice exchange produces, so
 // that message-level golden vectors can be taken from the official
 // implementation instead of being self-derived (FR-01 / risk R1). The vectors in
-// urp/realwire_test.go were extracted from such a capture.
+// urp/message_test.go were extracted from such a capture.
 //
 // It drives the same production bootstrap as TestM0RealLibreOffice, but over a
 // recording net.Conn, and writes one hex file per direction.

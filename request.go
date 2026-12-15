@@ -98,21 +98,6 @@ func (s TaskStatus) String() string {
 	}
 }
 
-// taskStatusOf maps the engine terminal status 1:1 onto the public enum;
-// unrecognized values stay conservative (TaskUnknown).
-func taskStatusOf(s engine.Status) TaskStatus {
-	switch s {
-	case engine.StatusSucceeded:
-		return TaskSucceeded
-	case engine.StatusFailed:
-		return TaskFailed
-	case engine.StatusCanceled:
-		return TaskCanceled
-	default:
-		return TaskUnknown
-	}
-}
-
 // Result is the per-task outcome (design.md §8.7).
 type Result struct {
 	InputPath    string
@@ -209,4 +194,19 @@ func (r *Request) toEngineRequest(extract bool) (engine.Request, error) {
 	}
 
 	return out, nil
+}
+
+// taskStatusOf maps the engine terminal status 1:1 onto the public enum;
+// unrecognized values stay conservative (TaskUnknown).
+func taskStatusOf(s engine.Status) TaskStatus {
+	switch s {
+	case engine.StatusSucceeded:
+		return TaskSucceeded
+	case engine.StatusFailed:
+		return TaskFailed
+	case engine.StatusCanceled:
+		return TaskCanceled
+	default:
+		return TaskUnknown
+	}
 }

@@ -48,8 +48,13 @@ func cmdHealth(ctx context.Context, args []string, cfg func() []loconvert.Option
 	defer func() { _ = c.Close() }()
 
 	caps, err := c.Capabilities(cmdCtx)
-	if err != nil || len(caps.Filters) == 0 {
-		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: health: unhealthy\n")
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: health: unhealthy: %v\n", err)
+		return exitUnhealth
+	}
+
+	if len(caps.Filters) == 0 {
+		_, _ = fmt.Fprintln(os.Stderr, "lo-convert: health: unhealthy: no filters reported")
 		return exitUnhealth
 	}
 

@@ -330,6 +330,32 @@ func TestSocketAddrHostDefault(t *testing.T) {
 	}
 }
 
+func TestSocketAddrCanonicalPort(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"uno:socket,host=127.0.0.1,port=2002;urp;Obj", "127.0.0.1:2002"},
+		{"uno:socket,host=127.0.0.1,port=+80;urp;Obj", "127.0.0.1:80"},
+		{"uno:socket,host=127.0.0.1,port=080;urp;Obj", "127.0.0.1:80"},
+	}
+	for _, c := range cases {
+		u, err := ParseURL(c.raw)
+		if err != nil {
+			t.Fatalf("ParseURL(%q): %v", c.raw, err)
+		}
+
+		addr, err := u.SocketAddr()
+		if err != nil {
+			t.Fatalf("SocketAddr(%q): %v", c.raw, err)
+		}
+
+		if addr != c.want {
+			t.Errorf("SocketAddr(%q) = %q, want %q", c.raw, addr, c.want)
+		}
+	}
+}
+
 func TestSocketAddrRejects(t *testing.T) {
 	cases := []string{
 		"uno:pipe,name=lo;urp;Obj",

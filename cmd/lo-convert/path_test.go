@@ -75,32 +75,32 @@ func TestExpandPath(t *testing.T) {
 		{
 			name:      "security forbidden: ~root",
 			input:     "~root",
-			wantErrIs: ErrUserExpansionForbidden,
+			wantErrIs: errUserExpansionForbidden,
 		},
 		{
 			name:      "security forbidden: ~root/sensitive.docx",
 			input:     "~root/sensitive.docx",
-			wantErrIs: ErrUserExpansionForbidden,
+			wantErrIs: errUserExpansionForbidden,
 		},
 		{
 			name:      "security forbidden: ~admin",
 			input:     "~admin",
-			wantErrIs: ErrUserExpansionForbidden,
+			wantErrIs: errUserExpansionForbidden,
 		},
 		{
 			name:      "security forbidden: ~alice/docs/a.docx",
 			input:     "~alice/docs/a.docx",
-			wantErrIs: ErrUserExpansionForbidden,
+			wantErrIs: errUserExpansionForbidden,
 		},
 		{
 			name:      "security forbidden: ~../../etc/passwd",
 			input:     "~../../etc/passwd",
-			wantErrIs: ErrUserExpansionForbidden,
+			wantErrIs: errUserExpansionForbidden,
 		},
 		{
 			name:      "security forbidden: ~tempfile.docx",
 			input:     "~tempfile.docx",
-			wantErrIs: ErrUserExpansionForbidden,
+			wantErrIs: errUserExpansionForbidden,
 			wantErr:   "use ./~tempfile.docx for a relative path",
 		},
 		{

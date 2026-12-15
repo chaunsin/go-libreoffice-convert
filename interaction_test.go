@@ -150,6 +150,7 @@ func TestInteractionChoiceMapping(t *testing.T) {
 	publicChoices := []InteractionChoice{
 		InteractionDefault, InteractionApprove, InteractionDisapprove,
 		InteractionAbort, InteractionRetry, InteractionPassword,
+		InteractionAuthenticate,
 	}
 	for i, choice := range publicChoices {
 		if uint8(choice) != uint8(i) {
@@ -168,6 +169,7 @@ func TestInteractionChoiceMapping(t *testing.T) {
 		{"abort", InteractionAbort, interaction.ChoiceAbort},
 		{"retry", InteractionRetry, interaction.ChoiceRetry},
 		{"password", InteractionPassword, interaction.ChoicePassword},
+		{"authenticate", InteractionAuthenticate, interaction.ChoiceAuthenticate},
 	}
 
 	for _, tc := range tests {

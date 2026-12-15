@@ -276,7 +276,7 @@ func requireWindowsSmoke(t *testing.T) string {
 func windowsConvert(t *testing.T, c *Converter, src, dst string, overwrite *bool) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 
 	res, err := c.Convert(ctx, &Request{
@@ -297,30 +297,7 @@ func windowsConvert(t *testing.T, c *Converter, src, dst string, overwrite *bool
 		t.Errorf("convert %s: OutputValidated = false, want true", src)
 	}
 
-	info, err := os.Stat(dst)
-	if err != nil {
-		t.Fatalf("stat %s: %v", dst, err)
-	}
-
-	if info.Size() == 0 {
-		t.Fatalf("output %s is empty", dst)
-	}
-
-	head := make([]byte, len("%PDF-"))
-
-	f, err := os.Open(dst) //nolint:gosec // path is a t.TempDir output of this test.
-	if err != nil {
-		t.Fatalf("open %s: %v", dst, err)
-	}
-	defer func() { _ = f.Close() }()
-
-	if _, err := f.Read(head); err != nil {
-		t.Fatalf("read %s: %v", dst, err)
-	}
-
-	if string(head) != "%PDF-" {
-		t.Fatalf("output %s does not start with the PDF signature (got %q)", dst, head)
-	}
+	assertPDFOutput(t, dst)
 }
 
 // assertNoExportTemp proves the destination directory holds no export temp

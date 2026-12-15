@@ -129,7 +129,7 @@ func (u *URL) SocketAddr() (string, error) {
 	if err != nil || n < 1 || n > 65535 {
 		return "", fmt.Errorf("uno: invalid port %q", port)
 	}
-	return net.JoinHostPort(host, port), nil
+	return net.JoinHostPort(host, strconv.Itoa(n)), nil
 }
 
 func parseDescriptor(s string) (Descriptor, error) {

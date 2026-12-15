@@ -27,8 +27,7 @@ func scenePasswords(ctx context.Context, args []string) error {
 			"  each file carries its own password; use \"\" for an unencrypted file",
 			"  e.g. go run ./examples passwords enc-a.odt alpha enc-b.docx beta plain.docx \"\"",
 		}
-		_, _ = fmt.Fprintln(os.Stdout, strings.Join(guide, "\n"))
-		return nil
+		return errors.New(strings.Join(guide, "\n"))
 	}
 
 	dir, err := outputDir()
