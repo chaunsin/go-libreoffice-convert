@@ -73,7 +73,7 @@ func cmdVersion(ctx context.Context, args []string, cfg func() []loconvert.Optio
 	if err != nil {
 		return exitOK // Runtime probe is optional here
 	}
-	defer func() { _ = c.Close() }()
+	defer closeConverter(c)
 
 	rt, err := c.Runtime(probeCtx)
 	if err != nil {

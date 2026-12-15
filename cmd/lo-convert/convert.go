@@ -93,12 +93,14 @@ type parsedCommonConvert struct {
 }
 
 func (f *commonConvertFlags) validate(cmd string) (parsedCommonConvert, error) {
-	if strings.TrimSpace(f.format) == "" && strings.TrimSpace(f.filterName) == "" {
+	f.format = strings.TrimSpace(f.format)
+
+	if f.format == "" && strings.TrimSpace(f.filterName) == "" {
 		return parsedCommonConvert{}, fmt.Errorf("%s requires --format or --filter", cmd)
 	}
 
 	if strings.ContainsAny(f.format, "/\\") || strings.Contains(f.format, "..") {
-		return parsedCommonConvert{}, fmt.Errorf("invalid format %q: format cannot contain path separators", f.format)
+		return parsedCommonConvert{}, fmt.Errorf("invalid format %q: format cannot contain path separators or \"..\"", f.format)
 	}
 
 	fdata, err := parseOptionMap(f.filterData)
@@ -116,7 +118,7 @@ func (f *commonConvertFlags) validate(cmd string) (parsedCommonConvert, error) {
 		return parsedCommonConvert{}, fmt.Errorf("--store-options: %w", err)
 	}
 
-	if _, err := interactionPolicy(f.interactionPolicy, ""); err != nil {
+	if _, err := parseInteractionPolicy(f.interactionPolicy); err != nil {
 		return parsedCommonConvert{}, err
 	}
 
@@ -145,7 +147,7 @@ func (f *commonConvertFlags) validate(cmd string) (parsedCommonConvert, error) {
 // writes any requested interaction log. Log write failures upgrade exitOK to
 // exitFailed so callers never silently lose audit output.
 func finishConvertCommand(c cmdConverter, cancel context.CancelFunc, logPath string, observer loconvert.InteractionHandler, code *int) {
-	_ = c.Close()
+	closeConverter(c)
 
 	cancel()
 

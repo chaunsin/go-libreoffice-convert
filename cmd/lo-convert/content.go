@@ -69,7 +69,7 @@ func cmdContent(ctx context.Context, command string, args []string, options func
 		return contentFailure(err)
 	}
 
-	defer func() { _ = client.Close() }()
+	defer closeConverter(client)
 
 	converter, ok := client.(contentConverter)
 	if !ok {

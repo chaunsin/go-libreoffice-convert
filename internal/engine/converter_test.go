@@ -183,30 +183,6 @@ func TestFailedResult(t *testing.T) {
 	}
 }
 
-func TestRunTaskQueueFull(t *testing.T) {
-	c := &Converter{
-		sem:   make(chan struct{}, 1),
-		queue: make(chan struct{}, 1),
-		opts:  defaultOptions(),
-	}
-
-	// Fill the running slot and the queue slot
-	c.sem <- struct{}{}
-
-	c.queue <- struct{}{}
-
-	req := Request{Source: "doc.docx", Destination: "doc.pdf", Format: "pdf"}
-	res := c.runTask(context.Background(), req)
-
-	if !errors.Is(res.Err, ErrQueueFull) {
-		t.Fatalf("res.Err = %v, want ErrQueueFull", res.Err)
-	}
-
-	if res.Status != StatusFailed {
-		t.Fatalf("res.Status = %s, want failed", res.Status)
-	}
-}
-
 func TestRunTaskContextCanceledInQueue(t *testing.T) {
 	c := &Converter{
 		sem:   make(chan struct{}, 1),
@@ -382,6 +358,10 @@ func TestQueueFull(t *testing.T) {
 
 		if !errors.Is(res.Err, ErrQueueFull) {
 			t.Fatalf("err = %v, want ErrQueueFull in chain", res.Err)
+		}
+
+		if res.Status != StatusFailed {
+			t.Fatalf("res.Status = %s, want failed", res.Status)
 		}
 
 		cancel()

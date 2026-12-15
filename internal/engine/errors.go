@@ -285,10 +285,10 @@ func codeOf(op string, err error) (Code, error) {
 	return CodeInternal, nil
 }
 
-// isPasswordRequest reports whether err is a UNO remote exception from the six
-// registered com.sun.star.task password exception types (uno/interfaces.go).
-// Loading an encrypted document without an InteractionHandler raises one of
-// them as a plain UNO exception (MediaDescriptor.idl:232); the converter reports
+// isPasswordRequest reports whether err is a UNO remote exception from the seven
+// registered com.sun.star.task password exception types (internal/uno). Loading
+// an encrypted document without an InteractionHandler raises one of them as a
+// plain UNO exception (MediaDescriptor.idl:232); the converter reports
 // ErrEncryptedDocument instead of hanging for headless interaction.
 func isPasswordRequest(err error) bool {
 	remote, ok := errors.AsType[*urp.RemoteError](err)
@@ -302,7 +302,8 @@ func isPasswordRequest(err error) bool {
 		"com.sun.star.task.DocumentPasswordRequest",
 		"com.sun.star.task.DocumentPasswordRequest2",
 		"com.sun.star.task.DocumentMSPasswordRequest",
-		"com.sun.star.task.DocumentMSPasswordRequest2":
+		"com.sun.star.task.DocumentMSPasswordRequest2",
+		"com.sun.star.task.MasterPasswordRequest":
 		return true
 	default:
 		return false

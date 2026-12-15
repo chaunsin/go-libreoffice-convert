@@ -229,6 +229,19 @@ func failUsage(format string, args ...any) int {
 	return exitUsage
 }
 
+// closeConverter closes c and reports a Close failure to stderr instead of
+// discarding it. A nil converter is ignored so callers can defer it
+// unconditionally.
+func closeConverter(c cmdConverter) {
+	if c == nil {
+		return
+	}
+
+	if err := c.Close(); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+	}
+}
+
 // errorCode extracts the stable public SDK code from a conversion error. The
 // CLI reports the public SDK ErrorCode vocabulary, never internal engine codes.
 func errorCode(err error) string {

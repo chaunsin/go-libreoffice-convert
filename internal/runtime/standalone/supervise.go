@@ -88,8 +88,10 @@ func (r *Runtime) restartWorker(ctx context.Context, w *worker) error {
 
 	restarted, err := startProcess(r.exe, w.port, w.dirs)
 	if err != nil {
-		r.cfg.Logger.ErrorContext(ctx, "standalone: restart failed, worker stays down",
-			"worker", w.id, "endpoint", endpoint(w.port), "error", err)
+		if ctx.Err() == nil {
+			r.cfg.Logger.ErrorContext(ctx, "standalone: restart failed, worker stays down",
+				"worker", w.id, "endpoint", endpoint(w.port), "error", err)
+		}
 		return err
 	}
 
@@ -99,8 +101,10 @@ func (r *Runtime) restartWorker(ctx context.Context, w *worker) error {
 				"worker", w.id, "endpoint", endpoint(w.port), "error", stopErr)
 		}
 
-		r.cfg.Logger.ErrorContext(ctx, "standalone: restarted worker not ready, worker stays down",
-			"worker", w.id, "endpoint", endpoint(w.port), "error", err)
+		if ctx.Err() == nil {
+			r.cfg.Logger.ErrorContext(ctx, "standalone: restarted worker not ready, worker stays down",
+				"worker", w.id, "endpoint", endpoint(w.port), "error", err)
+		}
 		return err
 	}
 

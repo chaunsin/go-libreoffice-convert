@@ -46,7 +46,7 @@ func cmdFilters(ctx context.Context, args []string, cfg func() []loconvert.Optio
 	if err != nil {
 		return failUsage("configuration error: %v", err)
 	}
-	defer func() { _ = c.Close() }()
+	defer closeConverter(c)
 
 	caps, err := c.Capabilities(cmdCtx)
 	if err != nil {

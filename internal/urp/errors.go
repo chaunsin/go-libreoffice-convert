@@ -74,7 +74,7 @@ func (e *RemoteError) Error() string {
 func remoteException(v any) error {
 	a, ok := v.(unotype.Any)
 	if !ok {
-		return fmt.Errorf("urp: exception reply carries %T, want any", v)
+		return MarkProtocol(fmt.Errorf("urp: exception reply carries %T, want any", v))
 	}
 
 	e := &RemoteError{Type: a.Type}

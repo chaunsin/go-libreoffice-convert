@@ -8,6 +8,8 @@
 > **后续状态补记（2026-12-11）** 本文为 2026-11-20 交付快照。2026-12-10 GitHub Actions 运行 `48538321165`（commit `529b847`，Ubuntu 26.04 x86_64）已在 LibreOffice `26.2.7.2` 上通过 `TestIntegrationInteractionPasswordPath`、`TestIntegrationInteractionWrongPassword`、`TestIntegrationEncryptedLegacyDocViaInteraction`、`TestIntegrationCorruptLegacyDocIsIO` 与 `TestIntegrationProbeRealLOContainers`，R4 未实测区间收窄为 26.2 之前的分支，CI 已将 26.2.7.2 升级为硬门禁，详见 [兼容性记录](../compatibility.md)。
 >
 > **状态注记（v1.0 发布收口，2026-12-11）** AC-040 已由「有条件通过」收口为 **「通过（范围外版本不承诺）」**；R4 固化为 **「24.x / 25.x 不在支持矩阵内，不承诺导出对象协商，也不承诺降级兜底可用」**（沿用 PRD A3）。下文 §1/§7/§8 的原文保留为历史快照，结论以本注记为准。
+>
+> **状态注记（2026-12-15，二次复核）** §9 表格中「`serve()` 满时尝试回 void Reply」与 `docs/decisions-and-open-questions.md` §6.16 的「合成 void 方法副本」描述已过时：`serve()` 入站队列满和 `dispatch()` handler 失败/panic 现统一回带 `RuntimeException` 的异常 Reply（URP 异常回复只编码 `Any`，与回调方法签名无关），不再发送合成的 void 成功回复——后者对非 void 回调会按错误签名编码并触发 LO 拆桥。§9 原文保留为历史记录。
 
 ## 1. 结论摘要
 
@@ -114,14 +116,20 @@ MUSTREPLY 语义：`handle` 由 LO 同步等待回复。实现采用**延迟回�
 
 ### 5.3 回调分派延迟（SPEC §8.1 目标 p99 < 10 ms）
 
-命令：`go test ./internal/urp -run TestCallbackDispatchLatencyPercentiles -v -count=1`
-口径：本地 `net.Pipe` 回环；`serve()` 完成解码时打 `IncomingCall.ReceivedAt`，导出对象在 dispatcher 执行时采样 `time.Since`，不含 LO 加载时间。n=200：
+**口径更新**：原测试对本地 `net.Pipe` 的 200 次往返做墙钟 `p99 < 10 ms` 硬断言，在 CI / `-race` / 高负载下易抖动，且旧索引 `samples[n*99/100]`（n=200 时为第 199 个样本，即 99.5 分位）并非严格 p99。该硬断言已移除，改为**确定性正确性断言 + 观测性日志**，稳定数字改由 benchmark 提供：
+
+- 观测性测试：`go test ./internal/urp -run TestCallbackDispatchLatencyPercentiles -v -count=1`
+  仍验证 200 次回调全部被分派且顺序 / TID / 返回内容正确、`ReplyFailed` 与 `InboundDropped` 为 0；延迟样本仅通过 `t.Logf` 输出 p50 / p99 / max（最近秩 `ceil(p*n)-1`，n=200 时 p99 为排序后第 198 个样本），不因墙钟抖动失败。
+- 稳定基准：`go test ./internal/urp -run '^$' -bench BenchmarkCallbackDispatch -benchmem -benchtime=1s -count=3`
+  复用 `negotiatedExportPair`（本地 `net.Pipe`），每轮一次完整回调请求/回复；框架 `ns/op` 含请求编码、管道传输、`serve()` 解码入队、dispatcher 唤醒、回复编码与对端解码，`dispatch-ns/op` 为 `Handle` 入口 `time.Since(ReceivedAt)` 的进程内调度延迟平均值（非分位数，不累积样本）。
+
+历史实测快照（原测试口径，n=200，本地 `net.Pipe` 回环；`serve()` 完成解码时打 `IncomingCall.ReceivedAt`，导出对象在 dispatcher 执行时采样 `time.Since`，不含 LO 加载时间；旧测试以排序后第 199 个样本作为 p99 并硬断言 < 10 ms，已不再复现为门禁，数字仅作历史参考）：
 
 | p50 | p99 | max |
 | --- | --- | --- |
 | **791 ns** | **20.458 µs** | 38.208 µs |
 
-p99 约为目标的 1/500，pass。`TestExportTableBounded` 另验证 256 次 Export 后表长 256、全部 Unexport 后归零（按并发 Worker 数线性、有上界、无泄漏）。
+`TestExportTableBounded` 另验证 256 次 Export 后表长 256、全部 Unexport 后归零（按并发 Worker 数线性、有上界、无泄漏）。
 
 ### 5.4 零交互请求时的劣化
 

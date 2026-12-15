@@ -1465,3 +1465,10 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 - `.github/workflows/ci.yml` 的 `cross` 作业更名为 `cross compile (CGO_ENABLED=0)`，仅运行 `make cross`，移除纯 Go 结果摘要与交叉编译产物上传；`.github/workflows/release.yml` 对应步骤名称同步调整，作业名正则仍匹配。
 - 文档同步：`AGENTS.md`、`.github/CONTRIBUTING.md`、`README.md`、`CHANGELOG.md`、`.gitignore`（注释）、`docs/architecture.md`、`docs/deployment.md`、`docs/release.md`、`docs/design-landing.md`（状态注记）、`docs/compatibility.md`（状态注记）、`docs/reports/ac-012-purego.md`（状态注记）、`docs/prd/prd-001-go-libreoffice-uno-urp-converter.md`（A5）、`docs/prd/prd-003-v1.0-release-readiness.md`、`docs/spec/spec-004-m5-release.md` 与 `docs/spec/spec-006-v1.0-release-readiness.md`（状态注记）。历史规格、报告与决策记录中的旧条目保留为决策时基线。
 - 验证：`make build`、`make cross`、`make check` 通过；workflow YAML 语法校验通过。
+
+<a id="second-review-2026-12-15"></a>
+
+### 6.33 二次复核修复（2026-12-15）
+
+- **URP 回调降级回复**　`serve()` 入站队列满与 `dispatch()` handler 返回错误/panic 不再发送合成 void 方法的成功回复。LibreOffice 按挂起请求的真实方法签名解码非异常回复，非 void 回调会因字节不足拆桥；现统一回带 `RuntimeException` 的异常 Reply（异常回复只编码 `Any`，与签名无关，`bridge.cxx` 交给回调调用方）。§6.16 的旧方案以本节为准，原条目保留为历史记录；新增非 void 回调的异常回复解码与连接存活测试。
+- **`MasterPasswordRequest` 分类**　`engine.isPasswordRequest` 补齐 `com.sun.star.task.MasterPasswordRequest`，与 `uno` 注册表及 `interaction.IsPasswordEvent` 一致；无交互处理器时该异常映射为 `ENCRYPTED_DOCUMENT` 并保持显式加载故障语义，不再落为 `UNO_PROTOCOL_ERROR`。

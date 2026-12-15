@@ -8,7 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
+	stdruntime "runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -75,7 +75,7 @@ func TestNewExecutableNotFound(t *testing.T) {
 }
 
 func TestNewForcesBaseDirPrivate(t *testing.T) {
-	if runtime.GOOS == "windows" {
+	if stdruntime.GOOS == "windows" {
 		t.Skip("POSIX permission bits are not meaningful on Windows")
 	}
 
@@ -104,6 +104,10 @@ func TestNewForcesBaseDirPrivate(t *testing.T) {
 }
 
 func TestStartCascadeCleanupOnWaitReadyExit(t *testing.T) {
+	if stdruntime.GOOS == "windows" {
+		t.Skip("fakeExecutable is a POSIX shell script and cannot run on Windows")
+	}
+
 	exe := fakeExecutable(t)
 
 	r, err := New(Config{
@@ -273,9 +277,9 @@ func TestSecureBaseDirNotExist(t *testing.T) {
 }
 
 func TestRuntimeStartRejectsRepeatAndClosed(t *testing.T) {
-	r, err := New(Config{Executable: fakeExecutable(t), RuntimeDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("New: %v", err)
+	r, newErr := New(Config{Executable: fakeExecutable(t), RuntimeDir: t.TempDir()})
+	if newErr != nil {
+		t.Fatalf("New: %v", newErr)
 	}
 
 	r.mu.Lock()
@@ -291,8 +295,117 @@ func TestRuntimeStartRejectsRepeatAndClosed(t *testing.T) {
 	wg.Go(func() { _ = r.Close() })
 	wg.Wait()
 
-	if err := r.Start(context.Background()); err == nil {
-		t.Fatal("expected Start after Close to fail")
+	if err := r.Start(context.Background()); !errors.Is(err, errRuntimeClosed) {
+		t.Fatalf("Start after Close error = %v, want %v", err, errRuntimeClosed)
+	}
+}
+
+func TestStartWhileClosingReturnsClosedError(t *testing.T) {
+	base := t.TempDir()
+
+	r, newErr := New(Config{Executable: fakeExecutable(t), RuntimeDir: base})
+	if newErr != nil {
+		t.Fatalf("New: %v", newErr)
+	}
+
+	r.mu.Lock()
+	r.closing = true
+	r.mu.Unlock()
+
+	if err := r.Start(context.Background()); !errors.Is(err, errRuntimeClosed) {
+		t.Fatalf("Start while closing error = %v, want %v", err, errRuntimeClosed)
+	}
+
+	if err := r.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if got := r.Endpoints(); len(got) != 0 {
+		t.Fatalf("Endpoints after Close = %v, want empty", got)
+	}
+
+	entries, err := os.ReadDir(base)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("base dir entries after Close = %d (%v), want empty", len(entries), err)
+	}
+}
+
+// TestStartCloseConcurrentCleanup races Start against Close and verifies that
+// Close always cleans up the session directory and worker list without leaving
+// a recreated directory behind. Skips Windows because the fake listener relies
+// on POSIX process-group shutdown.
+func TestStartCloseConcurrentCleanup(t *testing.T) {
+	if stdruntime.GOOS == "windows" {
+		t.Skip("relies on POSIX process-group shutdown of the fake LibreOffice listener")
+	}
+
+	exe := buildFakeLO(t)
+
+	for i := range 8 {
+		base := t.TempDir()
+
+		r, err := New(Config{
+			Executable:      exe,
+			RuntimeDir:      base,
+			WorkerCount:     1,
+			StartupTimeout:  5 * time.Second,
+			ShutdownTimeout: 2 * time.Second,
+			RestartBackoff:  10 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("iteration %d: New: %v", i, err)
+		}
+
+		begin := make(chan struct{})
+		startErrCh := make(chan error, 1)
+
+		var closeErr error
+
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			<-begin
+
+			startErrCh <- r.Start(context.Background())
+		})
+		wg.Go(func() {
+			<-begin
+
+			closeErr = r.Close()
+		})
+		close(begin)
+		wg.Wait()
+
+		startErr := <-startErrCh
+
+		if closeErr != nil {
+			t.Fatalf("iteration %d: Close: %v", i, closeErr)
+		}
+
+		if startErr != nil && !errors.Is(startErr, errRuntimeClosed) {
+			if isSandboxNetworkErr(startErr) {
+				t.Skipf("skipping: Start failed due to sandbox restriction: %v", startErr)
+			}
+
+			t.Fatalf("iteration %d: Start error = %v, want nil or %v", i, startErr, errRuntimeClosed)
+		}
+
+		r.mu.Lock()
+		workers := len(r.workers)
+		sessionDir := r.sessionDir
+		r.mu.Unlock()
+
+		if workers != 0 || sessionDir != "" {
+			t.Fatalf("iteration %d: after Close workers=%d sessionDir=%q, want 0 and empty", i, workers, sessionDir)
+		}
+
+		if got := r.Endpoints(); len(got) != 0 {
+			t.Fatalf("iteration %d: Endpoints after Close = %v, want empty", i, got)
+		}
+
+		entries, err := os.ReadDir(base)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("iteration %d: base dir entries after Close = %d (%v), want empty", i, len(entries), err)
+		}
 	}
 }
 
@@ -306,8 +419,10 @@ func TestWithTempEnv(t *testing.T) {
 	}
 }
 
-// fakeExecutable writes a stand-in soffice so New's discovery and directory
-// setup can be tested without launching LibreOffice (Start is not called).
+// fakeExecutable writes a stand-in POSIX shell script so New's discovery and
+// directory setup can be tested without launching LibreOffice. Tests that only
+// exercise New or Close work on any platform; tests that run it through Start
+// or restartWorker must skip Windows because the script cannot execute there.
 func fakeExecutable(t *testing.T) string {
 	t.Helper()
 

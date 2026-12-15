@@ -236,7 +236,7 @@ CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--pas
 | `INTERNAL_ERROR` | `ErrInternal` | 兜底：非引擎错误 / 未识别的引擎内部码 |
 | `SDK_CLOSED` | `ErrClosed` | `Close()` 后调用 |
 
-引擎内部 `internal/engine.Error{Op, Code, Source, Err}` 用 16 个 `Code` / 15 个哨兵细分（`ENCRYPTED_DOCUMENT`/`WRONG_PASSWORD`/`IO`/`CONNECTION` 等，`INTERNAL` 为仅日志兜底、无业务哨兵），根包按固定优先级映射为上表 22 个公共码；`Op` 标识失败阶段（`stage/acquire/load/filter/export/close/validate/finalize/cleanup/reconnect/capabilities`）。`CodeIO` 在 `load` → `DOCUMENT_LOAD_FAILED`、`export`/`finalize` → `DOCUMENT_EXPORT_FAILED`，其余阶段 → `EXECUTION_UNKNOWN`；非引擎错误与未识别引擎码兜底为 `INTERNAL_ERROR`（Op 由调用方给出：convert/batch/capabilities/health/runtime）。映射实现见根包 `errors.go`。**CLI 与外部调用方只应匹配这 22 个公共码**，引擎内部码不是公共契约。
+引擎内部 `internal/engine.Error{Op, Code, Source, Err}` 用 16 个 `Code` / 15 个哨兵细分（`ENCRYPTED_DOCUMENT`/`WRONG_PASSWORD`/`IO`/`CONNECTION` 等，`INTERNAL` 为仅日志兜底、无业务哨兵），根包按固定优先级映射为上表 22 个公共码；`Op` 标识失败阶段（`stage/acquire/load/filter/export/close/validate/finalize/cleanup/reconnect/capabilities`）。`CodeIO` 在 `load` → `DOCUMENT_LOAD_FAILED`、`export`/`finalize` → `DOCUMENT_EXPORT_FAILED`，其余阶段 → `EXECUTION_UNKNOWN`；非引擎错误与未识别引擎码兜底为 `INTERNAL_ERROR`（Op 由调用方给出：config/validate/convert/batch/stream/capabilities/health/runtime/preview/extract）。映射实现见根包 `errors.go`。**CLI 与外部调用方只应匹配这 22 个公共码**，引擎内部码不是公共契约。
 
 共享目录不存在时，`New` 返回 `INVALID_CONFIG`，同时可用 `errors.Is(err, os.ErrNotExist)` 检查文件系统原因。重连期间，等待中的任务可先因自身截止时间到期而失败。如果所有 Worker 先耗尽恢复预算，则返回 `WORKER_UNHEALTHY`，错误链保留最后的恢复失败。即使该原因含有 `context.DeadlineExceeded` 或 `context.Canceled`，也应按公共错误码判断本次任务的结果。
 
@@ -264,7 +264,7 @@ LO_TEST_ENDPOINT=127.0.0.1:2002 LO_TEST_ENDPOINTS=127.0.0.1:2008,127.0.0.1:2009 
   LO_TEST_BENCH_N=50 go test ./internal/engine -run TestBenchChannels -v
 ```
 
-环境变量：`LO_TEST_ENDPOINT`（scratch 实例）、`LO_TEST_ENDPOINTS`（双实例多 Worker）、`LO_TEST_SOFFICE`（respawn 用二进制）、`LO_TEST_STABILITY_N`（默认 1000）、`LO_TEST_BENCH_N`（默认 50）。
+环境变量：`LO_TEST_ENDPOINT`（scratch 实例）、`LO_TEST_ENDPOINTS`（双实例多 Worker）、`LO_TEST_SOFFICE`（respawn 与 Windows 冒烟用二进制）、`LO_TEST_STABILITY_N`（默认 1000）、`LO_TEST_BENCH_N`（默认 50）。根包端到端测试还使用 `LO_TEST_WINDOWS_SMOKE`、`LO_TEST_SSH_E2E`（配 `LO_TEST_SSH_ADDR`/`LO_TEST_SSH_USER`/`LO_TEST_SSH_KEY`/`LO_TEST_SSH_KNOWN_HOSTS`/`LO_TEST_REMOTE_ENDPOINT`；可选 `LO_TEST_SSH_ISOLATED_ENDPOINT`，设置时须同时设 `LO_TEST_SSH_ISOLATED_DIR`），完整契约见 [SPEC-006](spec/spec-006-v1.0-release-readiness.md)。`LO_TEST_SKIP_PROCESS=1` 可跳过需要构建 fake LO 的 Standalone 进程测试。
 
 ⚠️ `TestIntegrationReconnectLifecycle` 与 `TestStabilityMidFlightDisconnect` **会 kill 端口上的进程**，必须指向一次性 scratch 实例、最后单独运行。多个 Converter 的 pool 并存连同一 LO 实例时组件探针可能互相看到对方文档，测试需拉长 `HealthCheckInterval` 或用不同端口。
 
@@ -289,5 +289,7 @@ LO_TEST_ENDPOINT=127.0.0.1:2002 LO_TEST_ENDPOINTS=127.0.0.1:2008,127.0.0.1:2009 
 `Converter.Preview` 使用现有输入、输出与加载配置导出第一页 PDF，并关闭 Calc 整页工作表和 Impress 附加备注页。其 CLI 对应 `lo-convert preview SOURCE PREVIEW.pdf`。
 
 `Converter.ExtractText` 只需要输入。CLI `lo-convert extract SOURCE` 输出 `TextSection` 的 JSON 数组。Writer 每个正文段落返回一项，`Name` 为 `Body`，保留空段、段内手动换行和表格单元格中的段落。Calc 每张表返回一项，列用制表符、行用换行符分隔。Impress 每张幻灯片返回一项，按形状顺序读取组合中的文本。名称和文本合计最多 16 MiB，设定更小的 `MaxOutputSize` 时按较小值限制。
+
+已关闭的 Converter 调用 `Preview` / `ExtractText` 优先返回 `SDK_CLOSED`，其 `Error.Op` 分别为 `preview` / `extract`。
 
 `lo-convert serve` 默认启动一个本地 Worker，可用 `--workers N` 调整。服务仅监听 loopback，输入和输出各限 64 MiB。`POST /v1/convert?format=pdf` 的请求体为文档字节，`GET /healthz` 检查可用性，`GET /metrics` 返回 Prometheus 格式的聚合指标。排队和慢下载限制见[部署契约](deployment.md)。

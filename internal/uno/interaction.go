@@ -166,6 +166,30 @@ var (
 			{Name: "DialogMask", Type: unotype.TypeShort},
 		},
 	}
+	// BrokenPackageRequest follows offapi/com/sun/star/document/BrokenPackageRequest.idl.
+	BrokenPackageRequest = &unotype.Type{
+		Class:  unotype.ClassException,
+		Name:   "com.sun.star.document.BrokenPackageRequest",
+		Base:   Exception,
+		Fields: []unotype.Field{{Name: "aName", Type: unotype.TypeString}},
+	}
+	// ExoticFileLoadException follows offapi/com/sun/star/document/ExoticFileLoadException.idl.
+	ExoticFileLoadException = &unotype.Type{
+		Class: unotype.ClassException,
+		Name:  "com.sun.star.document.ExoticFileLoadException",
+		Base:  Exception,
+		Fields: []unotype.Field{
+			{Name: "URL", Type: unotype.TypeString},
+			{Name: "FilterUIName", Type: unotype.TypeString},
+		},
+	}
+	// MasterPasswordRequest follows offapi/com/sun/star/task/MasterPasswordRequest.idl:
+	// it adds no members over PasswordRequest.
+	MasterPasswordRequest = &unotype.Type{
+		Class: unotype.ClassException,
+		Name:  "com.sun.star.task.MasterPasswordRequest",
+		Base:  PasswordRequest,
+	}
 
 	// XStorage, XCertificate, XGraphic, DocumentSignatureInformation and
 	// IOErrorCode are helper types referenced by the request exceptions below.
@@ -232,11 +256,20 @@ var (
 // in its any. All must be in the Registry before NewConn so an unrecognized
 // request degrades to "unhandled" instead of killing the bridge (AC-033).
 var requestExceptionTypes = []*unotype.Type{
+	AuthenticationRequest,
+	URLAuthenticationRequest,
+	CertificateValidationRequest,
+	NameClashResolveRequest,
+	InteractiveNetworkException,
+	InteractiveNetworkGeneralException,
 	ErrorCodeRequest,
 	ErrorCodeRequest2,
 	DocumentMacroConfirmationRequest,
 	InteractiveIOException,
 	InteractiveAugmentedIOException,
+	BrokenPackageRequest,
+	ExoticFileLoadException,
+	MasterPasswordRequest,
 }
 
 // registerInteractionTypes adds interaction interfaces and their method tables
@@ -254,24 +287,22 @@ func registerInteractionTypes(reg *unotype.Registry) {
 		XInteractionPassword,
 		SupplyAuthentication,
 		ReplaceExisting,
-		AuthenticationRequest,
-		URLAuthenticationRequest,
-		InteractiveNetworkGeneralException,
-		CertificateValidationRequest,
-		NameClashResolveRequest,
-		// Exception/struct/enum types carried by getRequest() and their
-		// dependencies. Without them a single callback tears down the bridge.
+		// Helper types referenced by the request exceptions. Base exceptions
+		// (Exception, PasswordRequest, ClassifiedInteractionRequest) come from
+		// NewRegistry, and Register follows each Base recursively.
 		XStorage,
 		XCertificate,
 		XGraphic,
 		DocumentSignatureInformation,
 		IOErrorCode,
-		ErrorCodeRequest,
-		ErrorCodeRequest2,
-		DocumentMacroConfirmationRequest,
-		InteractiveIOException,
-		InteractiveAugmentedIOException,
 	} {
+		reg.Register(t)
+	}
+
+	// Every exception in requestExceptionTypes is registered from that single
+	// list so an unrecognized request degrades to "unhandled" instead of
+	// killing the bridge (AC-033).
+	for _, t := range requestExceptionTypes {
 		reg.Register(t)
 	}
 

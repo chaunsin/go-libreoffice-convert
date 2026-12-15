@@ -12,7 +12,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -43,102 +42,6 @@ func TestNewRemoteDialFailure(t *testing.T) {
 
 	if e.Code != ErrUNOConnect {
 		t.Fatalf("New code = %s, want %s", e.Code, ErrUNOConnect)
-	}
-}
-
-func TestIntegrationTextContent(t *testing.T) {
-	endpoint := os.Getenv("LO_TEST_ENDPOINT")
-	if endpoint == "" {
-		t.Skip("set LO_TEST_ENDPOINT to a disposable LibreOffice instance")
-	}
-
-	cfg := Config{Mode: ModeRemote, Remote: RemoteConfig{
-		Endpoints: []Endpoint{{Address: endpoint, Metadata: RuntimeMetadata{BuildID: "tested-build", Platform: "tested-platform"}}},
-		Transport: transport.NewTCP(),
-	}}
-
-	client, err := NewWithContext(t.Context(), WithConfig(cfg))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { _ = client.Close() })
-
-	info, err := client.Runtime(t.Context())
-	if err != nil || info.BuildID != "tested-build" || info.Platform != "tested-platform" {
-		t.Fatalf("runtime metadata: %+v, %v", info, err)
-	}
-
-	for _, ext := range []string{"docx", "xlsx", "pptx"} {
-		t.Run(ext, func(t *testing.T) {
-			req := &Request{InputPath: filepath.Join("testdata", "sample."+ext)}
-
-			sections, extractErr := client.ExtractText(t.Context(), req)
-			if extractErr != nil || len(sections) == 0 || strings.TrimSpace(sections[0].Text) == "" {
-				t.Fatalf("text extraction result: %+v, %v", sections, extractErr)
-			}
-
-			req.OutputPath = filepath.Join(t.TempDir(), "preview.pdf")
-
-			res, previewErr := client.Preview(t.Context(), req)
-			if previewErr != nil || !res.OutputValidated {
-				t.Fatalf("preview result: %+v, %v", res, previewErr)
-			}
-		})
-	}
-}
-
-func TestIntegrationPreviewOnePage(t *testing.T) {
-	endpoint := os.Getenv("LO_TEST_ENDPOINT")
-	if endpoint == "" {
-		t.Skip("set LO_TEST_ENDPOINT to a disposable LibreOffice instance")
-	}
-
-	client, err := NewWithContext(t.Context(), WithConfig(Config{Mode: ModeRemote, Remote: RemoteConfig{
-		Endpoints: []Endpoint{{Address: endpoint}}, Transport: transport.NewTCP(),
-	}}))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { _ = client.Close() })
-
-	page := regexp.MustCompile(`/Type\s*/Page\b`)
-
-	for file, property := range map[string]string{
-		"preview.fods": "SinglePageSheets",
-		"sample.pptx":  "ExportNotesPages",
-	} {
-		t.Run(file, func(t *testing.T) {
-			var pdf bytes.Buffer
-
-			opts := map[string]any{property: true, "PageRange": "1"}
-
-			req := &Request{
-				InputPath: filepath.Join("testdata", file), DestinationWriter: &pdf, OutputFormat: "pdf", FilterData: opts,
-			}
-			if _, err := client.Convert(t.Context(), req); err != nil {
-				t.Fatal(err)
-			}
-
-			if pages := len(page.FindAll(pdf.Bytes(), -1)); pages != 2 {
-				t.Fatalf("ordinary PDF export has %d pages, want 2", pages)
-			}
-
-			pdf.Reset()
-
-			if _, err := client.Preview(t.Context(), req); err != nil {
-				t.Fatal(err)
-			}
-
-			if pages := len(page.FindAll(pdf.Bytes(), -1)); pages != 1 {
-				t.Fatalf("preview PDF has %d pages, want 1", pages)
-			}
-
-			if opts[property] != true {
-				t.Fatalf("preview mutated %s in the original request", property)
-			}
-		})
 	}
 }
 
@@ -320,6 +223,32 @@ func TestNewWithContextCanceled(t *testing.T) {
 	_, err := NewWithContext(ctx, WithConfig(cfg))
 	if !errors.Is(err, &Error{Code: ErrCanceled}) {
 		t.Fatalf("NewWithContext error = %v, want CONVERSION_CANCELED", err)
+	}
+
+	if e, ok := errors.AsType[*Error](err); !ok || e.Op != "runtime" {
+		t.Fatalf("NewWithContext error = %v, want op runtime", err)
+	}
+}
+
+func TestNewWithContextDeadlineExceeded(t *testing.T) {
+	cfg := Config{
+		Mode: ModeRemote,
+		Remote: RemoteConfig{
+			Endpoints: []Endpoint{{ID: "w1", Address: "127.0.0.1:1"}},
+			Transport: contextTransport{},
+		},
+	}
+
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+
+	_, err := NewWithContext(ctx, WithConfig(cfg))
+	if !errors.Is(err, &Error{Code: ErrTimeout}) {
+		t.Fatalf("NewWithContext error = %v, want CONVERSION_TIMEOUT", err)
+	}
+
+	if e, ok := errors.AsType[*Error](err); !ok || e.Op != "runtime" {
+		t.Fatalf("NewWithContext error = %v, want op runtime", err)
 	}
 }
 

@@ -6,6 +6,7 @@ package loconvert
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"testing"
 
@@ -124,26 +125,36 @@ func TestMapConverterErrorFallback(t *testing.T) {
 
 func TestMapRuntimeError(t *testing.T) {
 	cases := []struct {
+		name string
 		mode Mode
 		err  error
 		want ErrorCode
+		op   string
 	}{
-		{ModeStandalone, platform.ErrNotFound, ErrLibreOfficeNotFound},
-		{ModeStandalone, standalone.ErrProcessExited, ErrProcessExit},
-		{ModeRemote, transport.ErrSSHAuth, ErrSSHAuthentication},
-		{ModeRemote, transport.ErrConfig, ErrInvalidConfig},
-		{ModeStandalone, errors.New("start soffice: boom"), ErrProcessStart},
-		{ModeRemote, errors.New("dial: boom"), ErrUNOConnect},
+		{"canceled", ModeStandalone, context.Canceled, ErrCanceled, "runtime"},
+		{"deadline exceeded", ModeRemote, context.DeadlineExceeded, ErrTimeout, "runtime"},
+		{"wrapped deadline exceeded", ModeRemote, fmt.Errorf("dial: %w", context.DeadlineExceeded), ErrTimeout, "runtime"},
+		{"engine invalid config", ModeStandalone, engine.ErrInvalidConfig, ErrInvalidConfig, "config"},
+		{"standalone not found", ModeStandalone, platform.ErrNotFound, ErrLibreOfficeNotFound, "runtime"},
+		{"standalone process exited", ModeStandalone, standalone.ErrProcessExited, ErrProcessExit, "runtime"},
+		{"ssh auth", ModeRemote, transport.ErrSSHAuth, ErrSSHAuthentication, "runtime"},
+		{"ssh host key", ModeRemote, transport.ErrSSHHostKey, ErrSSHHostKey, "runtime"},
+		{"ssh forward", ModeRemote, transport.ErrSSHForward, ErrSSHForward, "runtime"},
+		{"transport config", ModeRemote, transport.ErrConfig, ErrInvalidConfig, "runtime"},
+		{"standalone fallback", ModeStandalone, errors.New("start soffice: boom"), ErrProcessStart, "runtime"},
+		{"remote fallback", ModeRemote, errors.New("dial: boom"), ErrUNOConnect, "runtime"},
 	}
 	for _, tc := range cases {
-		got := mapRuntimeError(tc.mode, tc.err)
-		if got.Code != tc.want {
-			t.Errorf("mapRuntimeError(%d, %v) = %s, want %s", tc.mode, tc.err, got.Code, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			got := mapRuntimeError(tc.mode, tc.err)
+			if got.Code != tc.want || got.Op != tc.op {
+				t.Errorf("mapRuntimeError(%d, %v) = (%s, op %q), want (%s, op %q)", tc.mode, tc.err, got.Code, got.Op, tc.want, tc.op)
+			}
 
-		if !errors.Is(got, tc.err) {
-			t.Errorf("mapRuntimeError lost cause %v", tc.err)
-		}
+			if !errors.Is(got, tc.err) {
+				t.Errorf("mapRuntimeError lost cause %v", tc.err)
+			}
+		})
 	}
 }
 

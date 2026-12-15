@@ -48,6 +48,7 @@ func TestClassifyFullTable(t *testing.T) {
 		{"password document2", remote("com.sun.star.task.DocumentPasswordRequest2"), CodeEncryptedDocument},
 		{"password ms", remote("com.sun.star.task.DocumentMSPasswordRequest"), CodeEncryptedDocument},
 		{"password ms2", remote("com.sun.star.task.DocumentMSPasswordRequest2"), CodeEncryptedDocument},
+		{"password master", remote("com.sun.star.task.MasterPasswordRequest"), CodeEncryptedDocument},
 		{"password classified", remote("com.sun.star.task.ClassifiedInteractionRequest"), CodeEncryptedDocument},
 		{"net error", fmt.Errorf("urp: write message: %w", netErr), CodeConnection},
 		{"unexpected eof", fmt.Errorf("urp: read block body: %w", io.ErrUnexpectedEOF), CodeConnection},

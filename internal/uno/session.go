@@ -218,6 +218,15 @@ func (s *Session) ComponentCount(ctx context.Context, desktop *Object) (int, err
 		return 0, errors.New("uno: nil desktop")
 	}
 
+	sess := s
+	if sess == nil {
+		sess = desktop.session
+	}
+
+	if sess == nil {
+		return 0, errors.New("uno: nil session")
+	}
+
 	ret, _, err := desktop.Call(ctx, GetComponents)
 	if err != nil {
 		return 0, fmt.Errorf("uno: desktop getComponents: %w", err)
@@ -226,11 +235,6 @@ func (s *Session) ComponentCount(ctx context.Context, desktop *Object) (int, err
 	ref, ok := ret.(unotype.Interface)
 	if !ok || ref.OID == "" {
 		return 0, urp.MarkProtocol(fmt.Errorf("uno: getComponents returned %T, want an interface", ret))
-	}
-
-	sess := s
-	if sess == nil {
-		sess = desktop.session
 	}
 
 	access := sess.track(&Object{session: sess, oid: ref.OID, iface: XEnumerationAccess})

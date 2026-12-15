@@ -283,12 +283,12 @@ func decodePropertyValues(value any) (map[string]any, error) {
 	properties := make(map[string]any, len(sequence))
 	for _, element := range sequence {
 		property, ok := element.(*unotype.Struct)
-		if !ok || property.Type.Name != PropertyValue.Name {
+		if !ok || property == nil || property.Type == nil || property.Type.Name != PropertyValue.Name {
 			return nil, fmt.Errorf("uno: sequence element is %T, want PropertyValue", element)
 		}
 
-		if len(property.Values) != len(PropertyValue.MemberTypes()) {
-			return nil, fmt.Errorf("uno: PropertyValue has %d fields, want 4", len(property.Values))
+		if want := len(PropertyValue.MemberTypes()); len(property.Values) != want {
+			return nil, fmt.Errorf("uno: PropertyValue has %d fields, want %d", len(property.Values), want)
 		}
 
 		name, ok := property.Values[0].(string)

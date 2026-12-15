@@ -442,6 +442,7 @@ func TestCmdConvertValidations(t *testing.T) {
 		{"same source and dest", []string{"--format", "pdf", src, src}, exitUsage, "would overwrite source file"},
 		{"missing format and filter", []string{src, dst}, exitUsage, "requires --format or --filter"},
 		{"format traversal", []string{"--format", "../pdf", src, dst}, exitUsage, "path separators"},
+		{"format dotdot", []string{"--format", "..", src, dst}, exitUsage, `or ".."`},
 		{"mutually exclusive passwords", []string{"--format", "pdf", "-p", "secret", "-P", pwFile, src, dst}, exitUsage, "mutually exclusive"},
 		{"missing password file", []string{"--format", "pdf", "--password-file", filepath.Join(dir, "no-pw"), src, dst}, exitUsage, "open password file"},
 		{"invalid filter-data json", []string{"--format", "pdf", "--filter-data", "null", src, dst}, exitUsage, "--filter-data"},
@@ -552,6 +553,57 @@ func TestCmdConvertExecutionAndExitCodes(t *testing.T) {
 
 		if !strings.Contains(stderr, "status=unknown") {
 			t.Fatalf("stderr = %q, want status=unknown", stderr)
+		}
+	})
+
+	t.Run("trims padded format before forwarding", func(t *testing.T) {
+		var gotReq *loconvert.Request
+
+		withMockConverter(t, &fakeConverterClient{
+			convertFn: func(_ context.Context, req *loconvert.Request) (*loconvert.Result, error) {
+				gotReq = req
+				return &loconvert.Result{
+					InputPath:  req.InputPath,
+					OutputPath: req.OutputPath,
+					FilterName: "writer_pdf_Export",
+					Status:     loconvert.TaskSucceeded,
+				}, nil
+			},
+		})
+
+		if code := cmdConvert(t.Context(), []string{"--format", "  pdf  ", src, dst}, invalidConfig); code != exitOK {
+			t.Fatalf("exit = %d, want %d", code, exitOK)
+		}
+
+		if gotReq == nil || gotReq.OutputFormat != "pdf" {
+			t.Fatalf("captured request = %+v, want trimmed OutputFormat", gotReq)
+		}
+	})
+
+	t.Run("close failure is reported without changing exit code", func(t *testing.T) {
+		withMockConverter(t, &fakeConverterClient{
+			closeErr: errors.New("close failed"),
+			convertFn: func(_ context.Context, req *loconvert.Request) (*loconvert.Result, error) {
+				return &loconvert.Result{
+					InputPath:  req.InputPath,
+					OutputPath: req.OutputPath,
+					FilterName: "writer_pdf_Export",
+					Status:     loconvert.TaskSucceeded,
+				}, nil
+			},
+		})
+
+		var code int
+
+		stderr := captureStderr(t, func() {
+			code = cmdConvert(t.Context(), []string{"--format", "pdf", src, dst}, invalidConfig)
+		})
+		if code != exitOK {
+			t.Fatalf("exit = %d, want %d", code, exitOK)
+		}
+
+		if !strings.Contains(stderr, "close failed") {
+			t.Fatalf("stderr = %q, want close failure", stderr)
 		}
 	})
 

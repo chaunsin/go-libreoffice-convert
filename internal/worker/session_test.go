@@ -120,19 +120,6 @@ func TestUnoSessionRefreshCapabilitiesFailure(t *testing.T) {
 	}
 }
 
-func TestPoolCapabilitiesWithoutSnapshot(t *testing.T) {
-	p, err := New(context.Background(), []string{"127.0.0.1:1"}, WithDial(dialer(&fakeSession{})))
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	defer func() { _ = p.Close() }()
-
-	w, caps := p.Capabilities()
-	if w == nil || caps == nil {
-		t.Fatalf("Capabilities = %v, %v; want the fake session snapshot", w, caps)
-	}
-}
-
 func TestNewUnoSessionWithCapabilitiesNilSession(t *testing.T) {
 	us := NewUnoSessionWithCapabilities(nil, nil)
 	if us.Capabilities() != nil {

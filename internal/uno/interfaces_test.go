@@ -44,6 +44,44 @@ func TestFunctionIDs(t *testing.T) {
 		{NextElement, 4},
 		{Handle, 3},
 		{HandleInteractionRequest, 4},
+		{GetRequest, 3},
+		{GetContinuations, 4},
+		{Select, 3},
+		{SetPassword, 4},
+		{CanSetUser, 6},
+		{SetAuthUser, 7},
+		{CanSetAuthPassword, 8},
+		{SetAuthPassword, 9},
+		{readBytesXInputStream, 3},
+		{readSomeBytesXInputStream, 4},
+		{skipBytesXInputStream, 5},
+		{availableXInputStream, 6},
+		{closeInputXInputStream, 7},
+		{writeBytesXOutputStream, 3},
+		{flushXOutputStream, 4},
+		{closeOutputXOutputStream, 5},
+		{seekXSeekable, 3},
+		{getPositionXSeekable, 4},
+		{getLengthXSeekable, 5},
+		{getText, 17},
+		{getString, 6},
+		{getTextTables, 3},
+		{hasElements, 4},
+		{getCellByName, 11},
+		{getCellNames, 12},
+		{createSearchDescriptor, 3},
+		{setSearchString, 11},
+		{findFirst, 5},
+		{getSheets, 3},
+		{createCursor, 7},
+		{gotoStartOfUsedArea, 3},
+		{gotoEndOfUsedArea, 4},
+		{getRangeAddress, 3},
+		{getDataArray, 3},
+		{getDrawPages, 3},
+		{getCount, 5},
+		{getByIndex, 6},
+		{getName, 3},
 	}
 	for _, c := range cases {
 		if c.m.FunctionID != c.want {
@@ -59,11 +97,20 @@ func TestInteractionRequestTypesRegistered(t *testing.T) {
 	reg := NewRegistry()
 
 	wantMembers := map[string]int{
-		ErrorCodeRequest.Name:                 3, // Message, Context, ErrCode
-		ErrorCodeRequest2.Name:                6, // + Arg1, Arg2, DialogMask
-		DocumentMacroConfirmationRequest.Name: 7, // + URL, Storage, Version, Signature seq
-		InteractiveIOException.Name:           4, // + Code
-		InteractiveAugmentedIOException.Name:  5, // + Arguments
+		AuthenticationRequest.Name:              13, // Message, Context, Classification + 10 auth fields
+		URLAuthenticationRequest.Name:           14, // + URL
+		CertificateValidationRequest.Name:       6,  // Message, Context, Classification + 3
+		NameClashResolveRequest.Name:            6,  // Message, Context, Classification + 3
+		InteractiveNetworkException.Name:        3,  // Message, Context, Classification
+		InteractiveNetworkGeneralException.Name: 3,  // inherits base only
+		ErrorCodeRequest.Name:                   3,  // Message, Context, ErrCode
+		ErrorCodeRequest2.Name:                  6,  // + Arg1, Arg2, DialogMask
+		DocumentMacroConfirmationRequest.Name:   7,  // + URL, Storage, Version, Signature seq
+		InteractiveIOException.Name:             4,  // + Code
+		InteractiveAugmentedIOException.Name:    5,  // + Arguments
+		BrokenPackageRequest.Name:               3,  // Message, Context, aName
+		ExoticFileLoadException.Name:            4,  // Message, Context, URL, FilterUIName
+		MasterPasswordRequest.Name:              4,  // Message, Context, Classification, Mode
 	}
 	for _, typ := range requestExceptionTypes {
 		got, err := reg.Lookup(typ.Name)
@@ -74,6 +121,28 @@ func TestInteractionRequestTypesRegistered(t *testing.T) {
 
 		if n := len(typ.MemberTypes()); n != wantMembers[typ.Name] {
 			t.Errorf("%s: %d members, want %d", typ.Name, n, wantMembers[typ.Name])
+		}
+	}
+
+	for _, tc := range []struct {
+		typ    *unotype.Type
+		base   *unotype.Type
+		fields []string
+	}{
+		{BrokenPackageRequest, Exception, []string{"aName"}},
+		{ExoticFileLoadException, Exception, []string{"URL", "FilterUIName"}},
+		{MasterPasswordRequest, PasswordRequest, nil},
+	} {
+		if tc.typ.Base != tc.base || len(tc.typ.Fields) != len(tc.fields) {
+			t.Errorf("%s: base=%v own fields=%d, want base %s and %d fields",
+				tc.typ.Name, tc.typ.Base, len(tc.typ.Fields), tc.base.Name, len(tc.fields))
+			continue
+		}
+
+		for i, name := range tc.fields {
+			if tc.typ.Fields[i].Name != name || tc.typ.Fields[i].Type != unotype.TypeString {
+				t.Errorf("%s: field %d = %+v, want string %q", tc.typ.Name, i, tc.typ.Fields[i], name)
+			}
 		}
 	}
 
@@ -121,6 +190,46 @@ func TestInteractionHandlerTypesRegistered(t *testing.T) {
 	}
 }
 
+func TestRegisteredMethods(t *testing.T) {
+	reg := NewRegistry()
+
+	cases := []struct {
+		iface *unotype.Type
+		fid   uint16
+		want  *unotype.Method
+	}{
+		{XInteractionHandler, 3, Handle},
+		{XInteractionHandler2, 3, Handle},
+		{XInteractionHandler2, 4, HandleInteractionRequest},
+		{XInteractionRequest, 3, GetRequest},
+		{XInteractionRequest, 4, GetContinuations},
+		{XInteractionContinuation, 3, Select},
+		{XInteractionApprove, 3, Select},
+		{XInteractionDisapprove, 3, Select},
+		{XInteractionAbort, 3, Select},
+		{XInteractionRetry, 3, Select},
+		{XInteractionPassword, 3, Select},
+		{XInteractionPassword, 4, SetPassword},
+		{XInputStream, 3, readBytesXInputStream},
+		{XInputStream, 4, readSomeBytesXInputStream},
+		{XInputStream, 5, skipBytesXInputStream},
+		{XInputStream, 6, availableXInputStream},
+		{XInputStream, 7, closeInputXInputStream},
+		{XOutputStream, 3, writeBytesXOutputStream},
+		{XOutputStream, 4, flushXOutputStream},
+		{XOutputStream, 5, closeOutputXOutputStream},
+		{XSeekable, 3, seekXSeekable},
+		{XSeekable, 4, getPositionXSeekable},
+		{XSeekable, 5, getLengthXSeekable},
+	}
+	for _, tc := range cases {
+		m, ok := reg.LookupMethod(tc.iface.Name, tc.fid)
+		if !ok || m != tc.want {
+			t.Errorf("LookupMethod(%s, %d) = %v, %v, want %v", tc.iface.Name, tc.fid, m, ok, tc.want)
+		}
+	}
+}
+
 func TestRegistryResolvesEveryMethodType(t *testing.T) {
 	reg := NewRegistry()
 	methods := []*unotype.Method{
@@ -142,6 +251,46 @@ func TestRegistryResolvesEveryMethodType(t *testing.T) {
 		CreateEnumeration,
 		HasMoreElements,
 		NextElement,
+		Handle,
+		HandleInteractionRequest,
+		GetRequest,
+		GetContinuations,
+		Select,
+		SetPassword,
+		CanSetUser,
+		SetAuthUser,
+		CanSetAuthPassword,
+		SetAuthPassword,
+		readBytesXInputStream,
+		readSomeBytesXInputStream,
+		skipBytesXInputStream,
+		availableXInputStream,
+		closeInputXInputStream,
+		writeBytesXOutputStream,
+		flushXOutputStream,
+		closeOutputXOutputStream,
+		seekXSeekable,
+		getPositionXSeekable,
+		getLengthXSeekable,
+		getText,
+		getString,
+		getTextTables,
+		hasElements,
+		getCellByName,
+		getCellNames,
+		createSearchDescriptor,
+		setSearchString,
+		findFirst,
+		getSheets,
+		createCursor,
+		gotoStartOfUsedArea,
+		gotoEndOfUsedArea,
+		getRangeAddress,
+		getDataArray,
+		getDrawPages,
+		getCount,
+		getByIndex,
+		getName,
 	}
 
 	var check func(*unotype.Type)
@@ -184,7 +333,13 @@ func TestRegistryResolvesEveryMethodType(t *testing.T) {
 		check(m.Return)
 	}
 
-	for _, ty := range []*unotype.Type{XInterface, XComponentContext, XMultiComponentFactory, XComponentLoader, XComponent, XEventListener} {
+	for _, ty := range []*unotype.Type{
+		XInterface, XComponentContext, XMultiComponentFactory, XComponentLoader, XComponent, XEventListener,
+		XInputStream, XOutputStream, XSeekable, xStream,
+		xTextDocument, xText, xTextRange, xTextContent, xTextTablesSupplier, xTextTable, xCell, xSearchable, xSearchDescriptor,
+		xSpreadsheetDocument, xSpreadsheets, xSpreadsheet, xSheetCellCursor, xUsedAreaCursor, xRangeAddressable, xRangeData,
+		xDrawPagesSupplier, xDrawPages, xDrawPage, xShape, xShapes, xIndexAccess, xNamed, rangeAddress,
+	} {
 		check(ty)
 	}
 }

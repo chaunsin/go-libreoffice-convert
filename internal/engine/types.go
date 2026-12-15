@@ -45,8 +45,8 @@ type Request struct {
 	// Password is the per-request password for an encrypted document. It is
 	// passed to LibreOffice as the MediaDescriptor.Password load property;
 	// decryption happens inside the office process, never in the SDK. The
-	// property is built per task, so ConvertBatch / ConvertStream /
-	// ConvertIter support a different password for every request. An empty
+	// property is built per task, so each batch item or streamed request can
+	// use a different password. An empty
 	// password leaves the property out (encrypted inputs then fail with
 	// ErrEncryptedDocument). The SDK does not log, persist or cache it.
 	Password string

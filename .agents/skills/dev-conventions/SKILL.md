@@ -220,8 +220,8 @@ func BenchmarkParse(b *testing.B) {
 
 - **Bubble 隔离**：`synctest.Test(t, fn)` 在独立 bubble 中运行 fn，其中启动的 goroutine 同属 bubble。测试必须自包含：不跨 bubble 交互、不用网络（用 fake）、不起外部进程、不留后台 goroutine。
 - **Fake 时钟**：bubble 内 `time` 用虚拟时钟（起点 2000-01-01 UTC），仅当所有 goroutine 都 durably blocked 时才推进；测试瞬间完成，杜绝 `Sleep` 拖慢与竞态。
-- **同步原语**：`synctest.Wait()` 等到 bubble 内除自己外所有 goroutine 都 durably blocked（channel 收发、`sync.Cond.Wait`、`WaitGroup.Wait`、`time.Sleep` 属于 durable block；mutex、I/O、系统调用不算）。`synctest.Sleep(d)`（1.27+）等价于 `time.Sleep(d)` + `Wait()`，通常优于单独 `Sleep`。
-- **约束**：bubble 内创建的 channel/Timer/Ticker 不能在 bubble 外操作；`WaitGroup` 首次 `Add`/`Go` 后绑定 bubble（包级值变量 `var wg sync.WaitGroup` 有已知限制，用 `new(sync.WaitGroup)` 规避）；`T.Cleanup` 在 bubble 内执行，`T.Run/Parallel/Deadline` 禁用；`synctest.Test` 不可嵌套调用。
+- **同步原语**：`synctest.Wait()` 等到 bubble 内除自己外所有 goroutine 都 durably blocked（channel 收发、`sync.Cond.Wait`、`WaitGroup.Wait`、`time.Sleep` 属于 durable block；mutex、I/O、系统调用不算）。`synctest.Sleep(d)` 是 Go 1.27+ API；本项目需保持 Go 1.26 兼容时，用 `time.Sleep(d)` + `synctest.Wait()`（下方示例即如此），不要使用 `synctest.Sleep`。
+- **约束**：`synctest.Wait()` 只能在 bubble 内调用，且同一 bubble 内不得由多个 goroutine 并发调用（否则会 panic）；bubble 内创建的 channel/Timer/Ticker 不能在 bubble 外操作；`WaitGroup` 首次 `Add`/`Go` 后绑定 bubble（包级值变量 `var wg sync.WaitGroup` 有已知限制，用 `new(sync.WaitGroup)` 规避）；`T.Cleanup` 在 bubble 内执行，`T.Run/Parallel/Deadline` 禁用；`synctest.Test` 不可嵌套调用。
 - **适用场景**：超时/取消、定时重试、`context.AfterFunc`/`WithTimeout`、竞态窗口等"等一会儿再看状态"的测试。用 `synctest.Wait()` 替代 sleep 后再断言，结果确定且零等待。
 
 ```go

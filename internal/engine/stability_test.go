@@ -20,7 +20,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -33,7 +32,6 @@ import (
 func TestStabilityConversions(t *testing.T) {
 	var (
 		loFailures int
-		mu         sync.Mutex
 		n          = stabilityN(t)
 		c          = newConverterForTest(t)
 		outDir     = t.TempDir()
@@ -59,9 +57,7 @@ func TestStabilityConversions(t *testing.T) {
 			// LO-side failures are classified and counted separately
 			// (AC-020); SDK-side failures (panic, protocol, leaks) are
 			// hard failures of the gate.
-			mu.Lock()
 			loFailures++
-			mu.Unlock()
 
 			t.Errorf("iteration %d: %v / %v", i, convErr, res.Err)
 			continue

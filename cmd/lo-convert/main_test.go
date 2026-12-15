@@ -531,6 +531,24 @@ func TestHelpUsage(t *testing.T) {
 	}
 }
 
+func TestCloseConverter(t *testing.T) {
+	closeConverter(nil)
+
+	stderr := captureStderr(t, func() {
+		closeConverter(&fakeConverterClient{closeErr: errors.New("close failed")})
+	})
+	if !strings.Contains(stderr, "close failed") {
+		t.Fatalf("stderr = %q, want close failure", stderr)
+	}
+
+	stderr = captureStderr(t, func() {
+		closeConverter(&fakeConverterClient{})
+	})
+	if stderr != "" {
+		t.Fatalf("stderr = %q, want empty for successful close", stderr)
+	}
+}
+
 // invalidConfig is a config function that fails in loconvert.New before any
 // runtime is started, letting the command error paths run without LibreOffice.
 func invalidConfig() []loconvert.Option {

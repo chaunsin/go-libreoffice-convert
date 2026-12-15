@@ -262,6 +262,8 @@ flowchart TD
 | `LO_TEST_SSH_KEY` | `TestSSHE2E` | 是 | 私钥路径（仅公钥认证） |
 | `LO_TEST_SSH_KNOWN_HOSTS` | `TestSSHE2E` | 是 | known_hosts 路径（强制校验） |
 | `LO_TEST_REMOTE_ENDPOINT` | `TestSSHE2E` | 是 | SSH 服务端可达的 UNO 端点，如 `127.0.0.1:2004` |
+| `LO_TEST_SSH_ISOLATED_ENDPOINT` | `TestSSHE2E`（「transfer document and export over UNO streams」子用例） | 否 | 非空时该子用例改用隔离端点，其 LibreOffice 文件系统看不到 SDK 本地路径，用于验证 UNO 流传输；设置时必须同时设 `LO_TEST_SSH_ISOLATED_DIR`，CI 两变量一起写入 `GITHUB_ENV` |
+| `LO_TEST_SSH_ISOLATED_DIR` | `TestSSHE2E`（同上子用例） | 条件 | SDK 侧目录，提供 `input.docx` 并接收 `transferred.pdf`；隔离端点的 LibreOffice 通过 bind mount 看不到其内容；`LO_TEST_SSH_ISOLATED_ENDPOINT` 非空时必填 |
 | `LO_TEST_ENDPOINT` / `LO_TEST_STABILITY_N` / `LO_TEST_BENCH_N` | 既有 | — | 语义不变；CI 小值冒烟设 `20` / `5` |
 
 **Windows 冒烟输出契约（W3）**：三类文档（`testdata/sample.docx|xlsx|pptx`）各产出一个 `%PDF-` 开头、非空的 PDF；关闭后目标目录无 `*.tmp-*`、SDK 私有 staging 目录已删除、`Metrics().TempFilesLive == 0 && TempBytesLive == 0`。
@@ -269,7 +271,7 @@ flowchart TD
 ### 4.3 错误契约
 
 - 公共错误码保持 22 个；`errors.Is` / `errors.As` 语义不变。
-- `TestSSHE2E` 失败路径必须命中既有分类（经 SDK 全链路）：host key 不匹配 → `SSH_HOST_KEY_INVALID`；认证失败 → `SSH_AUTH_FAILED`；转发被拒 → `SSH_FORWARD_FAILED`。分类由 `New()` 路径的 `mapEngineBuildError` → `startupCode` → `transportCode` 产生（`errors.go:186-198`、`168-181`），本轮不改动。
+- `TestSSHE2E` 失败路径必须命中既有分类（经 SDK 全链路）：host key 不匹配 → `SSH_HOST_KEY_INVALID`；认证失败 → `SSH_AUTH_FAILED`；转发被拒 → `SSH_FORWARD_FAILED`。分类由 `New()` / `NewWithContext()` 路径的 `mapRuntimeError` → `transportCode` 产生（`errors.go:185-211`、`168-181`），本轮不改动。
 - CI 作业失败语义：**全部阻断**，不设 `continue-on-error`、不设「非阻断」降级。
 
 ### 4.4 兼容性变化

@@ -202,6 +202,7 @@ func TestIsExplicitLoadFault(t *testing.T) {
 		context.Canceled, context.DeadlineExceeded,
 		worker.ErrClosed, urp.ErrClosed, io.EOF, io.ErrUnexpectedEOF,
 		sampleNetError(), samplePasswordRemote(),
+		&urp.RemoteError{Type: uno.MasterPasswordRequest},
 	}
 	for _, err := range explicit {
 		if !isExplicitLoadFault(err) {

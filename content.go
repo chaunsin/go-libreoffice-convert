@@ -18,6 +18,10 @@ type TextSection = engine.TextSection
 // Preview exports the first page as PDF using the request's input, destination
 // and load options. Other PDF filter properties are kept where applicable.
 func (c *Converter) Preview(ctx context.Context, req *Request) (*Result, error) {
+	if c.closed.Load() {
+		return nil, newError(ErrClosed, "preview", "", engine.ErrClosed)
+	}
+
 	if req == nil {
 		return nil, newError(ErrInvalidConfig, "preview", "", errors.New("request is required"))
 	}
@@ -39,12 +43,12 @@ func (c *Converter) Preview(ctx context.Context, req *Request) (*Result, error) 
 // sections. It uses the request's source, load, password and deadline options.
 // The document is loaded read-only and no output destination is opened.
 func (c *Converter) ExtractText(ctx context.Context, req *Request) ([]TextSection, error) {
-	if req == nil {
-		return nil, newError(ErrInvalidConfig, "extract", "", errors.New("request is required"))
-	}
-
 	if c.closed.Load() {
 		return nil, newError(ErrClosed, "extract", "", engine.ErrClosed)
+	}
+
+	if req == nil {
+		return nil, newError(ErrInvalidConfig, "extract", "", errors.New("request is required"))
 	}
 
 	input := Request{

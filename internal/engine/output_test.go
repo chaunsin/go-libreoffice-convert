@@ -98,8 +98,10 @@ func TestValidateOutput(t *testing.T) {
 		dir := t.TempDir()
 		path := write(t, dir, "big.pdf", "%PDF-too big")
 
-		c.opts.Limits.MaxOutputSize = 5
-		if _, _, err := c.validateOutput(path, "pdf"); err == nil {
+		lc := &Converter{opts: defaultOptions()}
+		lc.opts.Limits.MaxOutputSize = 5
+
+		if _, _, err := lc.validateOutput(path, "pdf"); err == nil {
 			t.Fatal("oversized export accepted")
 		}
 	})
@@ -704,6 +706,62 @@ func TestNextExportWatchInterval(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestNextExportWatchErrorInterval(t *testing.T) {
+	base := 10 * time.Millisecond
+	notExist := &os.PathError{Op: "stat", Path: "export.pdf", Err: os.ErrNotExist}
+	other := &os.PathError{Op: "stat", Path: "export.pdf", Err: os.ErrPermission}
+
+	if got := nextExportWatchErrorInterval(base, base, notExist); got != base {
+		t.Fatalf("not-exist interval = %v, want %v", got, base)
+	}
+
+	if got := nextExportWatchErrorInterval(base, base, other); got != 2*base {
+		t.Fatalf("stat-error interval = %v, want %v", got, 2*base)
+	}
+
+	if got := nextExportWatchErrorInterval(exportWatchMaxInterval, DefaultExportWatchInterval, other); got != exportWatchMaxInterval {
+		t.Fatalf("stat-error interval at cap = %v, want %v", got, exportWatchMaxInterval)
+	}
+}
+
+// TestWatchExportKeepsWatchingOnStatError verifies a non-NotExist Stat error
+// neither aborts the watchdog nor cancels the export.
+func TestWatchExportKeepsWatchingOnStatError(t *testing.T) {
+	dir := t.TempDir()
+	c := watchConv(dir, 1<<20, 0)
+	WithExportWatchInterval(5 * time.Millisecond)(&c.opts)
+
+	// A NUL byte makes os.Stat fail with a non-ErrNotExist error on every
+	// platform, so the test does not depend on permissions or root.
+	path := "bad\x00export.pdf"
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	watch := c.watchExport(ctx, cancel, path, 0)
+
+	select {
+	case res := <-watch:
+		t.Fatalf("watchdog returned on stat error: %+v", res)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	if ctx.Err() != nil {
+		t.Fatal("stat error canceled the export context")
+	}
+
+	cancel()
+
+	select {
+	case res := <-watch:
+		if res.err != nil || res.held != 0 {
+			t.Fatalf("result after cancel = %+v, want no error and no charge", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("watchdog did not stop after cancel")
 	}
 }
 

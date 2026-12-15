@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	stdruntime "runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -21,6 +22,10 @@ import (
 )
 
 func TestSuperviseRestartsExitedProcess(t *testing.T) {
+	if stdruntime.GOOS == "windows" {
+		t.Skip("fake LibreOffice relies on POSIX process-group signals for restart supervision")
+	}
+
 	exe := buildFakeLO(t)
 
 	r, err := New(Config{
@@ -78,6 +83,10 @@ func TestSuperviseRestartsExitedProcess(t *testing.T) {
 }
 
 func TestSuperviseHonorsRestartLimit(t *testing.T) {
+	if stdruntime.GOOS == "windows" {
+		t.Skip("fake LibreOffice relies on POSIX process-group signals for restart supervision")
+	}
+
 	exe := buildFakeLO(t)
 	records := make(chan slog.Record, 16)
 
@@ -146,6 +155,10 @@ func TestSuperviseHonorsRestartLimit(t *testing.T) {
 }
 
 func TestSuperviseLogsRestartStartFailure(t *testing.T) {
+	if stdruntime.GOOS == "windows" {
+		t.Skip("removing a running executable and shell-based restarts are POSIX-only")
+	}
+
 	exe := buildFakeLO(t)
 	records := make(chan slog.Record, 16)
 
@@ -189,6 +202,10 @@ func TestSuperviseLogsRestartStartFailure(t *testing.T) {
 }
 
 func TestSuperviseLogsRestartNotReady(t *testing.T) {
+	if stdruntime.GOOS == "windows" {
+		t.Skip("replacing the executable with a POSIX shell script is not supported on Windows")
+	}
+
 	exe := buildFakeLO(t)
 	records := make(chan slog.Record, 16)
 
@@ -342,6 +359,10 @@ func TestSuperviseRestartFailureWithoutLoopback(t *testing.T) {
 }
 
 func TestSuperviseRestartNotReadyWithoutLoopback(t *testing.T) {
+	if stdruntime.GOOS == "windows" {
+		t.Skip("fakeExecutable is a POSIX shell script and cannot run on Windows")
+	}
+
 	records := make(chan slog.Record, 16)
 
 	r, err := New(Config{
@@ -372,6 +393,82 @@ func TestSuperviseRestartNotReadyWithoutLoopback(t *testing.T) {
 	if w.restarts != 1 {
 		t.Fatalf("restarts = %d, want 1 after not-ready restart", w.restarts)
 	}
+}
+
+func TestRestartWorkerCanceledLogsNoError(t *testing.T) {
+	t.Run("start failure", func(t *testing.T) {
+		records := make(chan slog.Record, 16)
+
+		r, err := New(Config{
+			Executable:     fakeExecutable(t),
+			RuntimeDir:     t.TempDir(),
+			RestartLimit:   2,
+			RestartBackoff: time.Nanosecond,
+			Logger:         slog.New(recordHandler{records: records}),
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer func() { _ = r.Close() }()
+
+		r.exe = t.TempDir() // invalid exe causes startProcess to fail
+
+		w := &worker{
+			id:   "w1",
+			dirs: workerDirs{profile: t.TempDir(), tmp: t.TempDir(), logs: t.TempDir()},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		if err := r.restartWorker(ctx, w); err == nil {
+			t.Fatal("restartWorker with canceled context succeeded")
+		}
+
+		assertNoErrorLogs(t, records)
+	})
+
+	t.Run("not ready", func(t *testing.T) {
+		if stdruntime.GOOS == "windows" {
+			t.Skip("relies on POSIX process-group shutdown of the fake LibreOffice listener")
+		}
+
+		exe := buildFakeLO(t)
+		records := make(chan slog.Record, 16)
+
+		r, err := New(Config{
+			Executable:      exe,
+			RuntimeDir:      t.TempDir(),
+			RestartLimit:    2,
+			RestartBackoff:  time.Nanosecond,
+			ShutdownTimeout: 2 * time.Second,
+			Logger:          slog.New(recordHandler{records: records}),
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer func() { _ = r.Close() }()
+
+		port, err := allocPort()
+		if err != nil {
+			t.Fatalf("allocPort: %v", err)
+		}
+
+		w := &worker{
+			id:   "w1",
+			port: port,
+			dirs: workerDirs{profile: t.TempDir(), tmp: t.TempDir(), logs: t.TempDir()},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		if err := r.restartWorker(ctx, w); !errors.Is(err, context.Canceled) {
+			t.Fatalf("restartWorker error = %v, want context.Canceled", err)
+		}
+
+		assertNoErrorLogs(t, records)
+	})
 }
 
 func TestSuperviseStopChInterruptsProcWait(t *testing.T) {
@@ -415,6 +512,21 @@ func TestSuperviseStopChInterruptsBackoff(t *testing.T) {
 			t.Fatalf("Close waited %v for restart backoff", elapsed)
 		}
 	})
+}
+
+func assertNoErrorLogs(t *testing.T, records <-chan slog.Record) {
+	t.Helper()
+
+	for {
+		select {
+		case rec := <-records:
+			if rec.Level >= slog.LevelError {
+				t.Fatalf("unexpected error log during canceled restart: %q", rec.Message)
+			}
+		default:
+			return
+		}
+	}
 }
 
 // recordHandler forwards log records to a channel so tests can assert on
@@ -487,7 +599,12 @@ func buildFakeLO(t *testing.T) string {
 
 	checkLoopbackAccess(t)
 
-	bin := filepath.Join(t.TempDir(), "fakelo")
+	name := "fakelo"
+	if stdruntime.GOOS == "windows" {
+		name += ".exe"
+	}
+
+	bin := filepath.Join(t.TempDir(), name)
 	cmd := exec.Command("go", "build", "-o", bin, "./testdata/fakelo") //nolint:gosec // G204: building the test-only fake LO helper with the go toolchain.
 
 	out, err := cmd.CombinedOutput()

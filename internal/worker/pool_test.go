@@ -510,6 +510,60 @@ func TestCapabilitiesDoesNotHoldPoolLock(t *testing.T) {
 	}
 }
 
+func TestPoolCapabilities(t *testing.T) {
+	p, err := New(context.Background(), []string{"127.0.0.1:1"}, WithDial(dialer(&fakeSession{})))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	w, caps := p.Capabilities()
+	if w == nil || caps == nil {
+		t.Fatalf("Capabilities = %v, %v; want the fake session snapshot", w, caps)
+	}
+}
+
+// nilCapabilitiesSession reproduces a session whose capability cache has not
+// been populated yet.
+type nilCapabilitiesSession struct {
+	fakeSession
+}
+
+func (*nilCapabilitiesSession) Capabilities() *uno.Capabilities { return nil }
+
+func TestPoolCapabilitiesNilSnapshot(t *testing.T) {
+	p, err := New(context.Background(), []string{"127.0.0.1:1"}, WithDial(dialer(&nilCapabilitiesSession{})))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	w, caps := p.Capabilities()
+	if w == nil {
+		t.Fatal("Capabilities returned a nil worker")
+	}
+
+	if caps != nil {
+		t.Fatalf("Capabilities snapshot = %v, want nil passthrough", caps)
+	}
+}
+
+func TestPoolCapabilitiesNoAvailableWorker(t *testing.T) {
+	p, err := New(context.Background(), []string{"127.0.0.1:1"}, WithDial(dialer(&fakeSession{})))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	w, caps := p.Capabilities()
+	if w != nil || caps != nil {
+		t.Fatalf("Capabilities after Close = %v, %v; want nil, nil", w, caps)
+	}
+}
+
 // gatedSession blocks inside Probe until gate closes, so a reconnect can be
 // held mid-flight while the pool is closed (m10).
 type gatedSession struct {

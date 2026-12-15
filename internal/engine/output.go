@@ -113,6 +113,16 @@ func nextExportWatchInterval(current, base time.Duration) time.Duration {
 	return min(2*current, limit)
 }
 
+// nextExportWatchErrorInterval keeps the current interval while the export
+// file has not been created yet and backs off on any other Stat failure
+// (permissions, I/O) so it does not poll at the base interval forever.
+func nextExportWatchErrorInterval(current, base time.Duration, err error) time.Duration {
+	if errors.Is(err, os.ErrNotExist) {
+		return current
+	}
+	return nextExportWatchInterval(current, base)
+}
+
 // exportWatchResult is the watchdog outcome. err is non-nil when the watchdog
 // aborted the export; held is the byte count charged to the staging quota that
 // the caller must release when the export temp file's lifecycle ends.
@@ -129,6 +139,8 @@ type exportWatchResult struct {
 // disk. Polls start at the configured base
 // interval and back off exponentially while the file is stable, so a batch of
 // long exports does not hammer a remote filesystem at the short interval.
+// A missing file keeps the current interval, while other Stat failures back
+// off like a stable file.
 // The returned channel receives exactly one result once ctx is done or a
 // violation fired.
 func (c *Converter) watchExport(ctx context.Context, cancel context.CancelFunc, path string, reserved int64) <-chan exportWatchResult {
@@ -153,7 +165,10 @@ func (c *Converter) watchExport(ctx context.Context, cancel context.CancelFunc, 
 
 			info, err := os.Stat(path)
 			if err != nil {
-				// File not created yet: keep the short interval until it exists.
+				// A not-yet-created file keeps the current interval; any other
+				// Stat failure backs off so permission or I/O errors do not
+				// poll at the base interval forever.
+				interval = nextExportWatchErrorInterval(interval, base, err)
 				timer.Reset(interval)
 				continue
 			}

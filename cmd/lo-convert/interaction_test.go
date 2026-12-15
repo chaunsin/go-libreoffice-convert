@@ -43,6 +43,24 @@ func TestInteractionPolicyValues(t *testing.T) {
 	}
 }
 
+func TestParseInteractionPolicy(t *testing.T) {
+	for _, tc := range []struct{ name, want string }{
+		{"", "password"},
+		{"password", "password"},
+		{"abort", "abort"},
+		{"observe", "observe"},
+	} {
+		got, err := parseInteractionPolicy(tc.name)
+		if err != nil || got != tc.want {
+			t.Fatalf("parseInteractionPolicy(%q) = %q, %v; want %q", tc.name, got, err, tc.want)
+		}
+	}
+
+	if _, err := parseInteractionPolicy("unknown"); err == nil || !strings.Contains(err.Error(), "unknown interaction policy") {
+		t.Fatalf("parseInteractionPolicy(unknown) error = %v", err)
+	}
+}
+
 func TestWriteInteractionLogRedactsPasswords(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "interaction.log")
 

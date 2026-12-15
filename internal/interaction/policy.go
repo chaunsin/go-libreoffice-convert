@@ -13,8 +13,8 @@ import (
 
 // IsPasswordEvent reports whether a UNO exception type is a password-family
 // request (offapi/com/sun/star/task/*.idl). These are the requests that carry a
-// PasswordRequestMode member and drive the encryption evidence state machine.
-// Exported so capability tests can assert event classification.
+// PasswordRequestMode member and drive the encryption evidence state machine;
+// evidenceTracker.observe and PasswordAwareHandler use this classification.
 func IsPasswordEvent(t string) bool {
 	switch t {
 	case uno.PasswordRequest.Name,
@@ -22,8 +22,7 @@ func IsPasswordEvent(t string) bool {
 		uno.DocumentPasswordRequest2.Name,
 		uno.DocumentMSPasswordRequest.Name,
 		uno.DocumentMSPasswordRequest2.Name,
-		// internal/uno defines no constant for this type.
-		"com.sun.star.task.MasterPasswordRequest":
+		uno.MasterPasswordRequest.Name:
 		return true
 	default:
 		return false
@@ -70,7 +69,7 @@ type PasswordAwareHandler struct {
 
 func (h PasswordAwareHandler) Handle(_ context.Context, ev Event) Response {
 	if IsPasswordEvent(ev.Type) {
-		if ev.Mode == "PASSWORD_REENTER" {
+		if ev.Mode == passwordReenterMode {
 			// Re-entry means the supplied password was rejected; no point
 			// answering again. Abort so the evidence becomes WrongPassword.
 			return Response{Choice: ChoiceAbort}

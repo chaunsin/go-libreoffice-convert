@@ -98,7 +98,7 @@ Config 校验（校验 ModeRemote 端点/传输与 MaxWorkers 上限；WithConfi
 
 - `workerLimit` 来自 `Options.MaxWorkers`（默认 endpoint 数）；手工构造的测试 Converter 回退到 `cap(sem)`。
 - `prefetch` 不再校验 `<= MaxWorkers`：它是执行并发度之外的预取队列深度，与 `MaxWorkers` 解耦；零值使用默认 2。
-- `engine.RunStream` 统一调度 SDK 与引擎的流式请求。调度器按输入顺序编号，只有发出下一个结果才释放一个名额。排队、执行中和等待前序结果的请求合计最多 `workerLimit + prefetch` 项。根包校验失败也占一个名额，跳过转换、计数和日志。
+- `engine.RunStream` 统一调度根 SDK 的 `ConvertStream` / `ConvertIter` 流式请求。调度器按输入顺序编号，只有发出下一个结果才释放一个名额。排队、执行中和等待前序结果的请求合计最多 `workerLimit + prefetch` 项。根包校验失败也占一个名额，跳过转换、计数和日志。
 - 取消时调度器停止读取和派发，执行 goroutine 可以放弃投递并退出。调度器等待它们结束后关闭结果通道。
 
 ## 5. Worker 状态机与重连（FR-08/FR-09）

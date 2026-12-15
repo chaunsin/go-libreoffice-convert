@@ -89,8 +89,8 @@ func NewInteraction(ctx context.Context, c Caller, policy Policy, log *slog.Logg
 
 // Handle implements urp.ExportedObject. It only enqueues; the reply is written
 // later by the worker via SendReplyAsync. Returning nil means "no inline reply".
-// A closed interaction, an unknown method, or a full queue gets an immediate void
-// reply so the peer's MUSTREPLY never hangs (SPEC §5.4).
+// A non-handle method, a closed interaction, or a full queue gets an immediate
+// fallback reply so the peer's MUSTREPLY never hangs (SPEC §5.4).
 func (i *Interaction) Handle(call *urp.IncomingCall) (*urp.Reply, error) {
 	if call.Method != uno.Handle {
 		i.reply(call)
@@ -149,8 +149,8 @@ func (i *Interaction) SupportsInterface(iface *unotype.Type) bool {
 }
 
 // Close stops the worker and cancels any in-flight reverse call or policy
-// callback. Pending callbacks receive void replies from drain, so cancellation
-// never leaves a peer waiting on a MUSTREPLY (SPEC §5.4).
+// callback. Pending callbacks receive fallback replies from drain, so
+// cancellation never leaves a peer waiting on a MUSTREPLY (SPEC §5.4).
 func (i *Interaction) Close() {
 	i.closeOnce.Do(func() {
 		i.cancel()
@@ -162,6 +162,9 @@ func (i *Interaction) Close() {
 func (i *Interaction) Evidence() (Evidence, string) { return i.tracker.get() }
 
 // reply also owns the request argument for callbacks dropped before process.
+// handle() and handleInteractionRequest() share the XInteractionRequest
+// argument, but only the former returns void: XInteractionHandler2's FID4
+// returns boolean, so a deferred reply must encode false rather than nil.
 func (i *Interaction) reply(call *urp.IncomingCall) {
 	if call.Method == uno.Handle || call.Method == uno.HandleInteractionRequest {
 		if req, ok := argInterface(call, 0); ok {
@@ -169,7 +172,12 @@ func (i *Interaction) reply(call *urp.IncomingCall) {
 		}
 	}
 
-	if err := i.caller.SendReplyAsync(call.TID, call.Method, nil, false); err != nil && i.log != nil {
+	var ret any
+	if call.Method == uno.HandleInteractionRequest {
+		ret = false
+	}
+
+	if err := i.caller.SendReplyAsync(call.TID, call.Method, ret, false); err != nil && i.log != nil {
 		i.log.WarnContext(context.Background(), "interaction: deferred reply failed", "error", err)
 	}
 }
@@ -234,7 +242,8 @@ func (i *Interaction) drain() {
 }
 
 // process translates one handle() call, runs the policy and selects a
-// continuation. Every failure degrades to a void reply so LO never hangs.
+// continuation. Every failure degrades to an immediate fallback reply so LO
+// never hangs.
 func (i *Interaction) process(call *urp.IncomingCall) {
 	ctx, cancel := context.WithTimeout(i.ctx, callbackTimeout)
 	defer cancel()
@@ -248,7 +257,7 @@ func (i *Interaction) process(call *urp.IncomingCall) {
 	ev, conts := i.translate(ctx, reqRef)
 	logObserver(i.log, ev)
 
-	resp := i.policy.Handle(ctx, ev)
+	resp := i.callPolicy(ctx, ev)
 	i.tracker.observe(ev, resp)
 
 	switch ev.Type {
@@ -268,6 +277,29 @@ func (i *Interaction) process(call *urp.IncomingCall) {
 	}
 
 	i.reply(call)
+}
+
+func (i *Interaction) callPolicy(ctx context.Context, ev Event) Response {
+	var resp Response
+
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				// A panicking policy must not kill the worker or strand the peer's
+				// MUSTREPLY (SPEC §5.4 / §9.3): degrade to abort. Log only the
+				// event type and panic value, never credentials or document data.
+				resp = Response{Choice: ChoiceAbort}
+
+				if i.log != nil {
+					i.log.WarnContext(ctx, "interaction: policy panicked; aborting", "type", ev.Type, "panic", r)
+				}
+			}
+		}()
+
+		resp = i.policy.Handle(ctx, ev)
+	}()
+
+	return resp
 }
 
 // argInterface extracts an unotype.Interface from a decoded call argument.
@@ -379,9 +411,13 @@ func (i *Interaction) releaseSignatures(signatures []any) {
 	}
 }
 
+// passwordReenterMode is the PasswordRequestMode name LO sends when a
+// previously supplied password was rejected.
+const passwordReenterMode = "PASSWORD_REENTER"
+
 // passwordModeNames maps com.sun.star.task.PasswordRequestMode values to names
 // (interfaces.go:101-105: PASSWORD_CREATE/ENTER/REENTER).
-var passwordModeNames = []string{"PASSWORD_CREATE", "PASSWORD_ENTER", "PASSWORD_REENTER"}
+var passwordModeNames = []string{"PASSWORD_CREATE", "PASSWORD_ENTER", passwordReenterMode}
 
 // flattenFields returns own fields of a struct plus its bases, base first,
 // matching Type.MemberTypes() wire order.
@@ -418,8 +454,10 @@ func continuationNames(v any) []string {
 	return names
 }
 
-// selectContinuation chooses the requested interface or falls back to the
-// first continuation for generic requests.
+// selectContinuation chooses the requested interface for generic requests and
+// never falls back to seq[0]: real LO continuation orders often put Approve
+// first (e.g. {Approve, Disapprove} for RequestPackageReparation), so a
+// positional fallback would approve an abort.
 func (i *Interaction) selectContinuation(ctx context.Context, seq []any, resp Response) {
 	if len(seq) == 0 {
 		return
@@ -437,19 +475,24 @@ func (i *Interaction) selectContinuation(ctx context.Context, seq []any, resp Re
 	case ChoiceRetry:
 		want = uno.XInteractionRetry
 	case ChoiceDefault, ChoiceAbort, ChoiceAuthenticate:
-		// No specific interface for this request.
+		// No specific interface for this request; fall through to the safe
+		// Abort/Disapprove fallback below.
 	}
 
 	if want != nil && i.selectMatching(ctx, seq, want, resp) {
 		return
 	}
 
-	// Default: abort via the first continuation's select(). This matches the
-	// built-in default and ChoiceAbort; if a specific continuation was not
-	// offered, degrade to the first one rather than leave the request open.
-	if ref, ok := seq[0].(unotype.Interface); ok {
-		_, _, _ = i.caller.Call(ctx, ref.OID, ref.Type, uno.Select, nil)
-	}
+	// Default and failed specific matches both degrade to Abort, then
+	// Disapprove; never Approve.
+	i.selectSafeFallback(ctx, seq)
+}
+
+// selectSafeFallback selects Abort if offered, else Disapprove. It never picks
+// a continuation by position or approves implicitly.
+func (i *Interaction) selectSafeFallback(ctx context.Context, refs []any) bool {
+	return i.selectMatching(ctx, refs, uno.XInteractionAbort, Response{}) ||
+		i.selectMatching(ctx, refs, uno.XInteractionDisapprove, Response{})
 }
 
 func (i *Interaction) selectExplicitContinuation(ctx context.Context, event Event, refs []any, response Response) bool {
@@ -477,8 +520,7 @@ func (i *Interaction) selectExplicitContinuation(ctx context.Context, event Even
 	if want != nil && i.selectMatching(ctx, refs, want, response) {
 		return true
 	}
-	return i.selectMatching(ctx, refs, uno.XInteractionAbort, Response{}) ||
-		i.selectMatching(ctx, refs, uno.XInteractionDisapprove, Response{})
+	return i.selectSafeFallback(ctx, refs)
 }
 
 func (i *Interaction) selectMatching(ctx context.Context, refs []any, want *unotype.Type, response Response) bool {
@@ -580,7 +622,7 @@ func (t *evidenceTracker) observe(ev Event, resp Response) {
 		return
 	}
 
-	if ev.Mode == "PASSWORD_REENTER" || (t.passwordGiven && ev.Mode == "PASSWORD_ENTER") {
+	if ev.Mode == passwordReenterMode || (t.passwordGiven && ev.Mode == "PASSWORD_ENTER") {
 		t.state = EvidenceWrongPassword
 		t.source = ev.Type + "/reenter"
 		return

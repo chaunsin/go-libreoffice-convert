@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -67,59 +68,59 @@ func (p *fakePeer) loop() {
 	}
 }
 
-func (p *fakePeer) next(t *testing.T) any {
-	t.Helper()
+func (p *fakePeer) next(tb testing.TB) any {
+	tb.Helper()
 
 	select {
 	case msg := <-p.incoming:
 		return msg
 	case err := <-p.failed:
-		t.Fatalf("peer read failed: %v", err)
+		tb.Fatalf("peer read failed: %v", err)
 	case <-time.After(testWaitTimeout):
-		t.Fatal("timed out waiting for a message")
+		tb.Fatal("timed out waiting for a message")
 	}
 
 	return nil
 }
 
-func (p *fakePeer) nextRequest(t *testing.T) *incomingRequest {
-	t.Helper()
+func (p *fakePeer) nextRequest(tb testing.TB) *incomingRequest {
+	tb.Helper()
 
-	msg := p.next(t)
+	msg := p.next(tb)
 
 	req, ok := msg.(*incomingRequest)
 	if !ok {
-		t.Fatalf("message = %T, want *incomingRequest", msg)
+		tb.Fatalf("message = %T, want *incomingRequest", msg)
 	}
 
 	return req
 }
 
-func (p *fakePeer) reply(t *testing.T, r *Reply) {
-	t.Helper()
+func (p *fakePeer) reply(tb testing.TB, r *Reply) {
+	tb.Helper()
 
 	p.mu.Lock()
 
 	p.w.enc.buf = p.w.enc.buf[:0]
 	if err := p.w.writeReply(r); err != nil {
 		p.mu.Unlock()
-		t.Fatalf("peer writeReply: %v", err)
+		tb.Fatalf("peer writeReply: %v", err)
 	}
 
 	msg, err := frame(p.w.enc.buf)
 	p.mu.Unlock()
 
 	if err != nil {
-		t.Fatalf("peer frame: %v", err)
+		tb.Fatalf("peer frame: %v", err)
 	}
 
 	if _, err := p.nc.Write(msg.data); err != nil {
-		t.Fatalf("peer write: %v", err)
+		tb.Fatalf("peer write: %v", err)
 	}
 }
 
-func (p *fakePeer) request(t *testing.T, r *Request) {
-	t.Helper()
+func (p *fakePeer) request(tb testing.TB, r *Request) {
+	tb.Helper()
 
 	p.mu.Lock()
 	p.pending[r.TID] = r
@@ -127,18 +128,18 @@ func (p *fakePeer) request(t *testing.T, r *Request) {
 	p.w.enc.buf = p.w.enc.buf[:0]
 	if err := p.w.writeRequest(r); err != nil {
 		p.mu.Unlock()
-		t.Fatalf("peer writeRequest: %v", err)
+		tb.Fatalf("peer writeRequest: %v", err)
 	}
 
 	msg, err := frame(p.w.enc.buf)
 	p.mu.Unlock()
 
 	if err != nil {
-		t.Fatalf("peer frame: %v", err)
+		tb.Fatalf("peer frame: %v", err)
 	}
 
 	if _, err := p.nc.Write(msg.data); err != nil {
-		t.Fatalf("peer write: %v", err)
+		tb.Fatalf("peer write: %v", err)
 	}
 }
 
@@ -427,6 +428,10 @@ func TestCallContextCancel(t *testing.T) {
 
 		synctest.Wait()
 
+		if err := c.TerminalError(); err != nil {
+			t.Fatalf("late reply killed the connection: %v", err)
+		}
+
 		c.mu.Lock()
 		waiters := len(c.waiters)
 		expired := len(c.expired)
@@ -571,8 +576,100 @@ func TestPeerCloseFailsPendingCall(t *testing.T) {
 		t.Fatal("Call survived a peer disconnect")
 	}
 
+	if errors.Is(err, ErrProtocol) {
+		t.Fatalf("peer close error = %v, must not be marked protocol", err)
+	}
+
 	if _, _, err := c.Call(context.Background(), "o", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface}); err == nil {
 		t.Fatal("Call on a dead connection accepted, want error")
+	}
+}
+
+// TestCallMalformedReplyMarkedProtocol sends a syntactically framed reply whose
+// any carries an unregistered type name. The decode failure must surface from
+// Conn.Call as ErrProtocol (not ErrClosed), matching the Session.resolveInitial
+// path that calls Conn.Call directly.
+func TestCallMalformedReplyMarkedProtocol(t *testing.T) {
+	c, p := negotiatedPair(t)
+	ch := make(chan error, 1)
+
+	go func() {
+		_, _, err := c.Call(context.Background(), "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
+		ch <- err
+	}()
+
+	req := p.nextRequest(t)
+
+	unknown := &unotype.Type{Class: unotype.ClassInterface, Name: "com.example.UnregisteredType"}
+
+	w := newWriter()
+	if err := w.writeReply(&Reply{
+		TID:    req.TID,
+		Method: unotype.MethodQueryInterface,
+		Return: unotype.Any{Type: unknown, Value: unotype.Interface{}},
+	}); err != nil {
+		t.Fatalf("writeReply: %v", err)
+	}
+
+	f, err := frame(w.enc.buf)
+	if err != nil {
+		t.Fatalf("frame: %v", err)
+	}
+
+	if _, writeErr := p.nc.Write(f.data); writeErr != nil {
+		t.Fatalf("write malformed reply: %v", writeErr)
+	}
+
+	f.release()
+
+	err = waitValue(t, ch, "Call")
+	if err == nil {
+		t.Fatal("Call succeeded on a malformed reply")
+	}
+
+	if !errors.Is(err, ErrProtocol) {
+		t.Fatalf("error = %v, want ErrProtocol in chain", err)
+	}
+
+	if errors.Is(err, ErrClosed) {
+		t.Fatalf("error = %v, must not be ErrClosed", err)
+	}
+
+	if !strings.Contains(err.Error(), "unknown type") {
+		t.Fatalf("error = %v, want original decode error text preserved", err)
+	}
+}
+
+// TestTruncatedBlockNotMarkedProtocol closes the peer after a partial block
+// header: a truncated frame is a connection error, not a protocol violation.
+func TestTruncatedBlockNotMarkedProtocol(t *testing.T) {
+	c, p := negotiatedPair(t)
+	ch := make(chan error, 1)
+
+	go func() {
+		_, _, err := c.Call(context.Background(), "oid-1", unotype.TypeXInterface, unotype.MethodQueryInterface, []any{unotype.TypeXInterface})
+		ch <- err
+	}()
+
+	p.nextRequest(t)
+
+	if _, err := p.nc.Write([]byte{0, 0, 0}); err != nil {
+		t.Fatalf("write partial header: %v", err)
+	}
+
+	_ = p.nc.Close()
+
+	err := waitValue(t, ch, "Call")
+	if err == nil {
+		t.Fatal("Call succeeded on a truncated frame")
+	}
+
+	if errors.Is(err, ErrProtocol) {
+		t.Fatalf("error = %v, truncated frame must not be ErrProtocol", err)
+	}
+
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("error = %v, want io.ErrUnexpectedEOF in chain", err)
 	}
 }
 
@@ -611,8 +708,30 @@ func TestZeroMessageCountRejected(t *testing.T) {
 
 	waitValue(t, c.done, "zero-count block to terminate the connection")
 
-	if err := c.failure(); err == nil || errors.Is(err, ErrClosed) {
-		t.Fatalf("error = %v, want a protocol error", err)
+	err := c.failure()
+	if err == nil || errors.Is(err, ErrClosed) || !errors.Is(err, ErrProtocol) {
+		t.Fatalf("error = %v, want a protocol error carrying ErrProtocol", err)
+	}
+}
+
+func TestOversizedBlockRejected(t *testing.T) {
+	client, server := net.Pipe()
+
+	c := NewConn(client, NewRegistry())
+	defer func() { _ = c.Close() }()
+	defer func() { _ = server.Close() }()
+
+	var hdr [8]byte
+	binary.BigEndian.PutUint32(hdr[0:4], maxBlockSize+1)
+	binary.BigEndian.PutUint32(hdr[4:8], 1)
+
+	go func() { _, _ = server.Write(hdr[:]) }()
+
+	waitValue(t, c.done, "oversized block to terminate the connection")
+
+	err := c.failure()
+	if err == nil || errors.Is(err, ErrClosed) || !errors.Is(err, ErrProtocol) {
+		t.Fatalf("error = %v, want a protocol error carrying ErrProtocol", err)
 	}
 }
 
@@ -815,27 +934,37 @@ func TestReplyFailedCounter(t *testing.T) {
 
 func TestDialConnHandshake(t *testing.T) {
 	client, server := net.Pipe()
+
+	t.Cleanup(func() { _ = server.Close() })
+
 	p := newFakePeer(server)
 
-	done := make(chan struct{})
+	type dialResult struct {
+		c   *Conn
+		err error
+	}
+
+	dial := make(chan dialResult, 1)
 
 	go func() {
-		defer close(done)
-
-		req := p.nextRequest(t)
-		p.reply(t, &Reply{TID: req.TID, Method: MethodRequestChange, Return: int32(1)})
-
-		commit := p.nextRequest(t)
-		p.reply(t, &Reply{TID: commit.TID, Method: MethodCommitChange})
+		c, err := DialConn(context.Background(), client, NewRegistry())
+		dial <- dialResult{c: c, err: err}
 	}()
 
-	c, err := DialConn(context.Background(), client, NewRegistry())
-	if err != nil {
-		t.Fatalf("DialConn: %v", err)
-	}
-	defer func() { _ = c.Close() }()
+	// Serve the peer side on the test goroutine: fakePeer helpers call t.Fatal,
+	// which must not run from another goroutine.
+	req := p.nextRequest(t)
+	p.reply(t, &Reply{TID: req.TID, Method: MethodRequestChange, Return: int32(1)})
 
-	<-done
+	commit := p.nextRequest(t)
+	p.reply(t, &Reply{TID: commit.TID, Method: MethodCommitChange})
+
+	got := waitValue(t, dial, "DialConn")
+	if got.err != nil {
+		t.Fatalf("DialConn: %v", got.err)
+	}
+
+	t.Cleanup(func() { _ = got.c.Close() })
 	p.setCurrentContext()
 }
 
@@ -1284,11 +1413,15 @@ func checkLoopbackAccess(t *testing.T) {
 }
 
 func newFakePeer(nc net.Conn) *fakePeer {
+	return newFakePeerWithRegistry(nc, testRegistry())
+}
+
+func newFakePeerWithRegistry(nc net.Conn, reg *unotype.Registry) *fakePeer {
 	p := &fakePeer{
 		nc:       nc,
 		w:        newWriter(),
 		pending:  make(map[string]*Request),
-		rd:       newReader(testRegistry()),
+		rd:       newReader(reg),
 		incoming: make(chan any, 32),
 		failed:   make(chan error, 1),
 	}
@@ -1320,11 +1453,11 @@ func handshakeAsync(c *Conn) <-chan error {
 	return done
 }
 
-func waitHandshake(t *testing.T, done <-chan error) {
-	t.Helper()
+func waitHandshake(tb testing.TB, done <-chan error) {
+	tb.Helper()
 
-	if err := waitValue(t, done, "handshake"); err != nil {
-		t.Fatalf("handshake: %v", err)
+	if err := waitValue(tb, done, "handshake"); err != nil {
+		tb.Fatalf("handshake: %v", err)
 	}
 }
 
@@ -1345,14 +1478,14 @@ func negotiatedPair(t *testing.T) (*Conn, *fakePeer) {
 }
 
 // waitValue waits for one value from ch or fails the test after testWaitTimeout.
-func waitValue[T any](t *testing.T, ch <-chan T, what string) T {
-	t.Helper()
+func waitValue[T any](tb testing.TB, ch <-chan T, what string) T {
+	tb.Helper()
 
 	select {
 	case v := <-ch:
 		return v
 	case <-time.After(testWaitTimeout):
-		t.Fatalf("timed out waiting for %s", what)
+		tb.Fatalf("timed out waiting for %s", what)
 	}
 
 	var zero T

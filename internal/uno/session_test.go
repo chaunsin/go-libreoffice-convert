@@ -573,6 +573,35 @@ func TestLoadComponentRefsBounded(t *testing.T) {
 	}
 }
 
+func TestComponentCountRejectsNilSession(t *testing.T) {
+	var s *Session
+
+	if _, err := s.ComponentCount(context.Background(), &Object{session: nil}); err == nil || !strings.Contains(err.Error(), "nil session") {
+		t.Fatalf("ComponentCount error = %v, want nil session error", err)
+	}
+}
+
+func TestComponentCountFallsBackToDesktopSession(t *testing.T) {
+	tr := newFakeTransport()
+	tr.handle = desktopHandle(1)
+
+	owner := testSession(t, tr)
+	defer func() { _ = owner.Close() }()
+
+	desktop, err := owner.DesktopAccess(context.Background())
+	if err != nil {
+		t.Fatalf("DesktopAccess: %v", err)
+	}
+	defer func() { _ = desktop.Release() }()
+
+	var s *Session
+
+	count, err := s.ComponentCount(context.Background(), desktop)
+	if err != nil || count != 1 {
+		t.Fatalf("ComponentCount = (%d, %v), want (1, nil)", count, err)
+	}
+}
+
 func TestDesktopAccessAndComponentCount(t *testing.T) {
 	tr := newFakeTransport()
 	tr.handle = desktopHandle(2)

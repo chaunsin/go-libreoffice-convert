@@ -454,11 +454,13 @@ func (c *Conn) readBlocks() error {
 
 		count := binary.BigEndian.Uint32(hdr[4:8])
 		if count == 0 {
-			return errors.New("urp: block with zero message count")
+			// Frame-header validation failures are protocol violations; I/O
+			// failures while reading the header or body stay connection errors.
+			return MarkProtocol(errors.New("urp: block with zero message count"))
 		}
 
 		if size > maxBlockSize {
-			return fmt.Errorf("urp: block size %d exceeds %d", size, maxBlockSize)
+			return MarkProtocol(fmt.Errorf("urp: block size %d exceeds %d", size, maxBlockSize))
 		}
 
 		body := make([]byte, size)
@@ -499,7 +501,11 @@ func (c *Conn) handleBlock(body []byte, count uint32) error {
 			}
 		}
 	}
-	return c.rd.dec.done()
+
+	if err := c.rd.dec.done(); err != nil {
+		return MarkProtocol(err)
+	}
+	return nil
 }
 
 func (c *Conn) deliver(r *incomingReply) {
@@ -519,8 +525,9 @@ func (c *Conn) deliver(r *incomingReply) {
 // inline (it is part of the handshake state machine). Calls to exported
 // objects are decoded by readRequestArgs and enqueued for the dispatcher: serve
 // runs under c.mu, so it must never execute a strategy inline (SPEC R1). A full
-// inbound queue drops the task rather than block the read loop; the peer's
-// MUSTREPLY then times out at the connection level instead of deadlocking us.
+// inbound queue drops the task rather than block the read loop and best-effort
+// answers a MUSTREPLY caller with a RuntimeException so the peer does not hang
+// until the connection timeout.
 func (c *Conn) serve(req *incomingRequest) error {
 	if req.OID == ProtocolPropertiesOID && req.Iface.Name == TypeXProtocolProps.Name {
 		return c.hs.handleRequest(c, req)
@@ -533,7 +540,9 @@ func (c *Conn) serve(req *incomingRequest) error {
 			// ignored, matching the pre-M6 behavior.
 			return nil
 		}
-		return fmt.Errorf("urp: no exported object for OID %q", req.OID)
+		// A callback for an OID we never exported (or already unexported) is a
+		// wire-contract violation, not a connection error.
+		return MarkProtocol(fmt.Errorf("urp: no exported object for OID %q", req.OID))
 	}
 
 	// Release (unotype.FuncRelease) drops a peer reference; URP release is one-way
@@ -583,22 +592,18 @@ func (c *Conn) serve(req *incomingRequest) error {
 		return nil
 	default:
 		// Queue full: never block the read loop. The event is observable via
-		// Conn.InboundDropped(); try a void reply so a MUSTREPLY peer does not
-		// hang to the connection timeout (SPEC §5.4). serve() holds c.mu here,
-		// as sendReply requires; a full outbound queue degrades to no reply.
+		// Conn.InboundDropped(); answer with a RuntimeException so a MUSTREPLY
+		// peer is released instead of hanging to the connection timeout (SPEC
+		// §5.4). URP exception replies encode a single Any value rather than the
+		// method's return/out signature (binaryurp/source/reader.cxx
+		// readReplyMessage), so this reply is valid for void and non-void
+		// callbacks alike. serve() holds c.mu here, as sendReply requires; a
+		// full outbound queue degrades to no reply and is counted in
+		// ReplyFailed.
 		c.inboundDropped.Add(1)
 
-		if req.Method != nil {
-			// A degraded reply must be encoded with a void return type: using
-			// the real method fails for non-void returns, so nothing is queued
-			// and a MUSTREPLY peer hangs to the connection timeout.
-			voidMethod := *req.Method
-			voidMethod.Return = unotype.TypeVoid
-
-			voidMethod.Out = nil
-			if err := c.sendReply(&Reply{TID: req.TID, Method: &voidMethod}); err != nil {
-				c.replyFailed.Add(1)
-			}
+		if err := c.sendReply(exceptionReply(req.TID, "urp: callback queue full")); err != nil {
+			c.replyFailed.Add(1)
 		}
 		return nil
 	}
@@ -624,9 +629,21 @@ func (c *Conn) dispatchLoop() {
 	}
 }
 
+// dispatch executes an exported-object strategy off the read loop. Handle runs
+// without c.mu so a slow or blocking strategy cannot stall message decoding; a
+// panic is recovered and treated like a returned error so a faulty strategy
+// cannot kill the dispatcher goroutine (SPEC §5.4 / PRD FR-08). Either failure
+// answers with a best-effort RuntimeException exception reply so a MUSTREPLY
+// peer is released instead of hanging; returning nil, nil keeps the
+// deferred/one-way contract and writes nothing.
 func (c *Conn) dispatch(task *incomingCallTask) {
-	reply, err := task.obj.Handle(task.call)
-	if err != nil || reply == nil {
+	reply, err := handleExported(task)
+	if err != nil {
+		c.sendDegradedReply(task.call)
+		return
+	}
+
+	if reply == nil {
 		return
 	}
 
@@ -639,6 +656,62 @@ func (c *Conn) dispatch(task *incomingCallTask) {
 		// Best effort: surface the failure (ErrQueueFull / ErrClosed) so a
 		// MUSTREPLY drop is observable instead of silent.
 		c.replyFailed.Add(1)
+	}
+}
+
+// handleExported invokes the exported object's Handle and turns a panic into an
+// error. It runs on the dispatcher goroutine, so letting a panic escape would
+// terminate the whole process.
+func handleExported(task *incomingCallTask) (*Reply, error) {
+	var (
+		reply *Reply
+		err   error
+	)
+
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				reply = nil
+				err = fmt.Errorf("urp: exported object Handle panic: %v", r)
+			}
+		}()
+
+		reply, err = task.obj.Handle(task.call)
+	}()
+
+	return reply, err
+}
+
+// sendDegradedReply answers a failed or panicked strategy with a best-effort
+// RuntimeException exception reply (bounded retry via sendReplyWithRetry). A
+// reply that still cannot be written is counted in ReplyFailed.
+func (c *Conn) sendDegradedReply(call *IncomingCall) {
+	if call.Method == nil {
+		return
+	}
+
+	if err := c.sendReplyWithRetry(exceptionReply(call.TID, "urp: callback handler failed")); err != nil {
+		c.replyFailed.Add(1)
+	}
+}
+
+// exceptionReply builds an exception reply carrying a RuntimeException, the
+// one degraded MUSTREPLY shape valid regardless of the callback method's
+// signature: URP exception replies encode a single Any value instead of the
+// method's declared return and out parameters (binaryurp/source/reader.cxx
+// readReplyMessage), and LO delivers RuntimeException to the callback caller
+// without terminating the bridge (binaryurp/source/bridge.cxx makeCall).
+func exceptionReply(tid, message string) *Reply {
+	return &Reply{
+		TID:       tid,
+		Exception: true,
+		Return: unotype.Any{
+			Type: unotype.TypeRuntimeException,
+			Value: &unotype.Struct{
+				Type:   unotype.TypeRuntimeException,
+				Values: []any{message, unotype.Interface{}},
+			},
+		},
 	}
 }
 

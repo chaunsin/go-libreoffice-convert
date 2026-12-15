@@ -40,6 +40,14 @@ func TestDecodePropertyValuesRejectsMalformedData(t *testing.T) {
 		Type:   PropertyValue,
 		Values: []any{"Name", int32(0), writerPDFExport, int32(0)},
 	})
+	nilProperty := propertySequenceValue(nil)
+	nilType := propertySequenceValue(&unotype.Struct{
+		Values: []any{"Name", int32(0), unotype.Any{Type: unotype.TypeString, Value: "value"}, int32(0)},
+	})
+	wrongFieldCount := propertySequenceValue(&unotype.Struct{
+		Type:   PropertyValue,
+		Values: []any{"Name"},
+	})
 
 	tests := []struct {
 		name  string
@@ -50,6 +58,9 @@ func TestDecodePropertyValuesRejectsMalformedData(t *testing.T) {
 		{name: "sequence does not contain structs", value: unotype.Any{Type: unotype.SequenceOf(unotype.TypeString), Value: []any{"value"}}},
 		{name: "duplicate property", value: duplicate},
 		{name: "property value is not any", value: missingAny},
+		{name: "nil PropertyValue struct", value: nilProperty},
+		{name: "nil PropertyValue type", value: nilType},
+		{name: "wrong PropertyValue field count", value: wrongFieldCount},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

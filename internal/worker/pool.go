@@ -319,10 +319,11 @@ func (p *Pool) RefreshCapabilities(ctx context.Context) error {
 // cannot stall Acquire/Release. The order follows endpoint order.
 func (p *Pool) WorkerStats() []WorkerStat {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	workers := slices.Clone(p.workers)
+	p.mu.Unlock()
 
-	out := make([]WorkerStat, 0, len(p.workers))
-	for _, w := range p.workers {
+	out := make([]WorkerStat, 0, len(workers))
+	for _, w := range workers {
 		out = append(out, WorkerStat{
 			Endpoint:    w.endpoint,
 			State:       w.State(),
@@ -493,11 +494,11 @@ func (p *Pool) arbitrate() {
 func (p *Pool) probe(w *Worker) {
 	if p.cfg.RecycleProcess != nil {
 		sampleCtx, cancelSample := context.WithTimeout(p.stopContext(), p.cfg.HealthCheckTimeout)
-		recycling := p.checkProcessMemory(sampleCtx, w)
+		handled := p.checkProcessMemory(sampleCtx, w)
 
 		cancelSample()
 
-		if recycling {
+		if handled {
 			return
 		}
 	}
@@ -542,6 +543,11 @@ func (p *Pool) probe(w *Worker) {
 	}
 }
 
+// checkProcessMemory reserves a probeable worker (Idle or Unhealthy) and asks
+// RecycleProcess whether it needs a restart. It reports whether this probe is
+// already handled: true means the worker was outside Idle/Unhealthy (skipped
+// here) or a restart was started; false means the worker was probeable and no
+// restart was requested, so probe should continue with its normal check.
 func (p *Pool) checkProcessMemory(ctx context.Context, w *Worker) bool {
 	p.mu.Lock()
 	if state := w.State(); state != StateIdle && state != StateUnhealthy {

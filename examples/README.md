@@ -15,7 +15,7 @@ go run ./examples basic
 go run ./examples scenes      # 列出全部场景
 ```
 
-转换产物写入系统临时目录（`lo-example-*`），打印路径，不污染仓库。
+转换产物写入系统临时目录（`lo-example-*`），不污染仓库；`basic`、`filter-data`、`interaction`、`standalone`、`remote` 等场景会打印输出文件路径，`passwords` 打印输出目录，其余场景打印结果摘要、状态或指标。
 
 ## 场景一览
 

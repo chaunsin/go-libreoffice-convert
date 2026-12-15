@@ -49,3 +49,18 @@ func TestRemoteErrorNilGuards(t *testing.T) {
 		t.Fatalf("(&RemoteError{}).Error() = %q", got)
 	}
 }
+
+func TestRemoteExceptionNonAnyMarkedProtocol(t *testing.T) {
+	err := remoteException("not-an-any")
+	if err == nil || !errors.Is(err, ErrProtocol) {
+		t.Fatalf("remoteException(non-any) = %v, want ErrProtocol", err)
+	}
+
+	if got, want := err.Error(), "urp: exception reply carries string, want any"; got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
+	}
+
+	if _, ok := errors.AsType[*RemoteError](err); ok {
+		t.Fatalf("non-any exception = %T, must not be *RemoteError", err)
+	}
+}

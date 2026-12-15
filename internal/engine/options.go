@@ -158,8 +158,8 @@ func WithEndpoints(addrs []string) Option {
 	}
 }
 
-// WithMaxWorkers caps concurrent conversions (>=1, at most the endpoint
-// count). Defaults to the endpoint count.
+// WithMaxWorkers caps concurrent conversions (>=0; 0 uses the endpoint count,
+// which is also the default). Values above the endpoint count are rejected.
 func WithMaxWorkers(n int) Option {
 	return func(o *Options) { o.MaxWorkers = n }
 }
@@ -192,7 +192,8 @@ func WithExportWatchInterval(d time.Duration) Option {
 }
 
 // WithReconnectPolicy configures FR-09 reconnection (A7). Leaving it zero
-// selects worker.DefaultReconnectPolicy; otherwise MaxAttempts must be >= 1.
+// selects worker.DefaultReconnectPolicy; otherwise the complete policy must
+// pass worker.ReconnectPolicy.Validate.
 func WithReconnectPolicy(p worker.ReconnectPolicy) Option {
 	return func(o *Options) { o.ReconnectPolicy = p }
 }
@@ -348,7 +349,7 @@ func (o *Options) validate(workerCount int) error {
 	}
 
 	if o.MaxWorkers < 0 || o.MaxWorkers > workerCount {
-		return fmt.Errorf("converter: MaxWorkers must be between 1 and %d, got %d", workerCount, o.MaxWorkers)
+		return fmt.Errorf("converter: MaxWorkers must be between 0 and %d, got %d", workerCount, o.MaxWorkers)
 	}
 
 	if o.QueueSize < 1 {

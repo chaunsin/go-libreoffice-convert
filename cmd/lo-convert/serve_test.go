@@ -37,14 +37,16 @@ func TestServeWorkerOptions(t *testing.T) {
 		name           string
 		args           []string
 		workers, queue int
+		wantErr        string
 	}{
-		{"default", []string{"serve"}, 1, 1},
-		{"local pool", []string{"serve", "--workers=3"}, 3, 3},
-		{"remote endpoint", []string{"--remote", "serve"}, 0, 1},
-		{"remote process count", []string{"--remote", "serve", "--workers=2"}, 0, 0},
-		{"zero", []string{"serve", "--workers=0"}, 0, 0},
-		{"negative", []string{"serve", "--workers=-1"}, 0, 0},
-		{"overflow", []string{"serve", "--workers=9223372036854775807"}, 0, 0},
+		{"default", []string{"serve"}, 1, 1, ""},
+		{"local pool", []string{"serve", "--workers=3"}, 3, 3, ""},
+		{"remote endpoint", []string{"--remote", "serve"}, 0, 1, ""},
+		{"remote process count", []string{"--remote", "serve", "--workers=2"}, 0, 0, "--workers is only valid in standalone mode"},
+		{"remote explicit default count", []string{"--remote", "serve", "--workers=1"}, 0, 0, "--workers is only valid in standalone mode"},
+		{"zero", []string{"serve", "--workers=0"}, 0, 0, ""},
+		{"negative", []string{"serve", "--workers=-1"}, 0, 0, ""},
+		{"overflow", []string{"serve", "--workers=9223372036854775807"}, 0, 0, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var got loconvert.Config
@@ -56,10 +58,17 @@ func TestServeWorkerOptions(t *testing.T) {
 				return nil, errors.New("stop after configuration")
 			}
 
-			code := run(test.args)
+			var code int
+
+			stderr := captureStderr(t, func() { code = run(test.args) })
+
 			if test.queue == 0 {
 				if code != exitUsage || got.Limits.MaxInputSize != 0 {
 					t.Fatalf("invalid command reached startup or returned wrong exit code %d", code)
+				}
+
+				if test.wantErr != "" && !strings.Contains(stderr, test.wantErr) {
+					t.Fatalf("stderr = %q, want substring %q", stderr, test.wantErr)
 				}
 				return
 			}

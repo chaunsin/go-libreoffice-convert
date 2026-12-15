@@ -47,15 +47,26 @@ func cmdServe(ctx context.Context, args []string, cfg *loconvert.Config) int {
 	flags.Usage = serveUsage
 
 	address := flags.String("listen", defaultHTTPListen, "loopback listener")
-	if cfg.Mode == loconvert.ModeStandalone {
-		flags.IntVar(&cfg.Standalone.WorkerCount, "workers", max(1, cfg.Standalone.WorkerCount), "local LibreOffice processes")
-	}
+	workerCount := max(1, cfg.Standalone.WorkerCount)
+	flags.IntVar(&workerCount, "workers", workerCount, "local LibreOffice processes (standalone only)")
 
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitOK
 		}
 		return exitUsage
+	}
+
+	workersSet := false
+
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "workers" {
+			workersSet = true
+		}
+	})
+
+	if cfg.Mode != loconvert.ModeStandalone && workersSet {
+		return failUsage("--workers is only valid in standalone mode")
 	}
 
 	host, _, err := net.SplitHostPort(*address)
@@ -65,16 +76,17 @@ func cmdServe(ctx context.Context, args []string, cfg *loconvert.Config) int {
 		return exitUsage
 	}
 
-	workers := len(cfg.Remote.Endpoints)
 	if cfg.Mode == loconvert.ModeStandalone {
-		workers = cfg.Standalone.WorkerCount
+		cfg.Standalone.WorkerCount = workerCount
+	} else {
+		workerCount = len(cfg.Remote.Endpoints)
 	}
 
-	if workers < 1 || workers > math.MaxInt/httpRequestsPerWorker {
-		return failUsage("invalid worker count %d", workers)
+	if workerCount < 1 || workerCount > math.MaxInt/httpRequestsPerWorker {
+		return failUsage("invalid worker count %d", workerCount)
 	}
 
-	cfg.Pool.QueueSize = workers
+	cfg.Pool.QueueSize = workerCount
 
 	converter, err := newConverter(ctx, loconvert.WithConfig(*cfg), loconvert.WithLimits(httpDocumentLimit, httpDocumentLimit))
 	if err != nil {
@@ -82,11 +94,7 @@ func cmdServe(ctx context.Context, args []string, cfg *loconvert.Config) int {
 		return exitFailed
 	}
 
-	defer func() {
-		if closeErr := converter.Close(); closeErr != nil {
-			fmt.Fprintln(os.Stderr, closeErr)
-		}
-	}()
+	defer closeConverter(converter)
 
 	client, ok := converter.(serveConverter)
 	if !ok {
@@ -95,7 +103,7 @@ func cmdServe(ctx context.Context, args []string, cfg *loconvert.Config) int {
 	}
 
 	server := &http.Server{
-		Addr: *address, Handler: conversionHandler(client, workers),
+		Addr: *address, Handler: conversionHandler(client, workerCount),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 2 * time.Minute,
 		WriteTimeout: 2 * time.Minute, IdleTimeout: 30 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },

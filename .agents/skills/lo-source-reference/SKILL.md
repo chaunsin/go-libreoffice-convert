@@ -5,7 +5,7 @@ description: 纯 Go LibreOffice 文档转换 SDK 的官方源码导航与开发�
 
 # LibreOffice Go 转换 SDK — 官方源码参考与开发规范
 
-> **权威基线**：本 Skill 只负责"源码研究方法与协议依据定位"。产品决策、硬约束、里程碑、CI 兼容矩阵一律以 `AGENTS.md` 和 `docs/prd/`（PRD 定稿）为准；如有冲突以 PRD 为准并上报，不得自行取舍。
+> **权威基线**：本 Skill 只负责"源码研究方法与协议依据定位"。产品决策、硬约束、里程碑、CI 兼容矩阵以 `AGENTS.md` 与 `docs/design.md`（v1.0 技术设计基线，含 D14/D16/D19 决议及 `docs/decisions-and-open-questions.md` 记录的 PRD 修订）为准；如有冲突以 `AGENTS.md` / `docs/design.md` 当前基线为准并上报，不得自行取舍。
 
 ## 1. 项目定位
 
@@ -188,7 +188,7 @@ TCP 读取必须按协议长度完整读取，**不能假定一次 socket read �
 
 ## 7. 多版本兼容基线
 
-> ⚠️ **与 PRD 的边界**：本节版本基线仅用于**源码差异研究**。CI 矩阵与对外兼容宣称一律以 PRD（A3 / §5.3）为准：v1.0 仅 26.8.x（主）+ 26.2.x（兼容下限）；24.x/25.x 不纳入 CI 矩阵、不得宣称兼容。
+> ⚠️ **与 PRD 的边界**：本节版本基线仅用于**源码差异研究**。CI 矩阵与对外兼容宣称以 `AGENTS.md` 当前基线（继承 PRD A3 / §5.3）为准：v1.0 仅 26.8.x（主）+ 26.2.x（兼容下限）；24.x/25.x 不纳入 CI 矩阵、不得宣称兼容。
 
 本地源码不能只跟随 master。建议维护的版本基线（以实际可部署测试的发行版为准）：
 
@@ -222,8 +222,11 @@ git diff "$OLD_TAG" "$NEW_TAG" -- udkapi/ offapi/  # 接口变化
 1. **单元/golden 测试**：参考 `binaryurp/qa/test-cache.cxx` 和 `test-unmarshal.cxx`，
    覆盖大端整数、压缩长度、UTF-8、Any、sequence、struct 继承、缓存、
    短/长头、异常响应、短读和畸形长度。
-2. 使用独立 profile 和端口启动每个 LibreOffice 版本（**仅测试环境准备，由测试脚本/人工执行；
-   SDK 代码严禁启动 LO 进程**，见 AGENTS.md H3），例如：
+2. 使用独立 profile 和端口启动每个 LibreOffice 版本（测试环境准备可由人工/脚本执行，
+   或由 Standalone runtime 管理；转换路径必须走 UNO/URP，严禁 shell out 到
+   `soffice --convert-to` 或语言桥接。边界见 AGENTS.md 与 docs/design.md D14：
+   Standalone 由 `internal/runtime/standalone` 在本机回环端口发现、启动并管理进程，
+   Remote 连接独立部署的实例或 SSH 隧道），例如：
    ```bash
    soffice --headless --norestore --nodefault --nofirststartwizard \
      '-env:UserInstallation=file:///tmp/lo-go-sdk-test-profile' \

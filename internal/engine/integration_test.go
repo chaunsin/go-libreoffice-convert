@@ -487,7 +487,7 @@ func TestIntegrationStreamSlowConsumer(t *testing.T) {
 	ctx, cancel := convertCtx()
 	defer cancel()
 
-	for res := range c.ConvertStream(ctx, requests) {
+	for res := range streamResults(ctx, c, requests) {
 		time.Sleep(25 * time.Millisecond) // slow consumer drives the backpressure
 
 		if res.Err != nil {
@@ -514,9 +514,10 @@ func TestIntegrationStreamSlowConsumer(t *testing.T) {
 	assertPDF(t, want[0])
 }
 
-// TestIntegrationConvertIterBreak verifies that breaking out of the range
-// loop releases the production without leaking the runtime.
-func TestIntegrationConvertIterBreak(t *testing.T) {
+// TestIntegrationStreamCancelAfterPrefix verifies that canceling after a
+// prefix of results stops the input stream and releases the production
+// without leaking the runtime.
+func TestIntegrationStreamCancelAfterPrefix(t *testing.T) {
 	// outdir must be registered before the converter so that the LIFO cleanup
 	// order closes the converter (and its LO session) before RemoveAll runs;
 	// otherwise LO still holds file handles on the PDFs and RemoveAll fails.
@@ -524,34 +525,50 @@ func TestIntegrationConvertIterBreak(t *testing.T) {
 
 	c := newConverterForTest(t)
 
-	in := func(yield func(Request) bool) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	requests := make(chan Request)
+	producerDone := make(chan struct{})
+
+	go func() {
+		defer close(producerDone)
+		defer close(requests)
+
 		for i := range 10 {
-			if !yield(Request{
+			select {
+			case requests <- Request{
 				Source:      "testdata/sample.docx",
 				Destination: filepath.Join(outdir, fmt.Sprintf("out-%d.pdf", i)),
 				Format:      "pdf", AutoDetectFilter: true, ReadOnly: true,
-			}) {
+			}:
+			case <-ctx.Done():
 				return
 			}
 		}
-	}
+	}()
+
+	out := streamResults(ctx, c, requests)
 
 	n := 0
 
-	ctx, cancel := convertCtx()
-	defer cancel()
-
-	for _, err := range c.ConvertIter(ctx, in) {
-		if err != nil {
-			t.Fatalf("item %d: %v", n, err)
+	for res := range out {
+		if res.Err != nil {
+			t.Fatalf("item %d: %v", n, res.Err)
 		}
 
 		n++
-
 		if n == 3 {
+			cancel()
 			break
 		}
 	}
+
+	// Drain until RunStream closes out so workers exit before cleanup runs.
+	for range out {
+	}
+
+	<-producerDone
 
 	if n != 3 {
 		t.Fatalf("consumed %d, want 3", n)
@@ -890,7 +907,7 @@ func TestIntegrationDifferentPasswordsStream(t *testing.T) {
 
 	seen := 0
 
-	for res := range c.ConvertStream(ctx, requests) {
+	for res := range streamResults(ctx, c, requests) {
 		if res.Err != nil {
 			t.Fatalf("stream item %d failed: %v", seen, res.Err)
 		}

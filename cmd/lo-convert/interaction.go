@@ -11,20 +11,38 @@ import (
 	loconvert "github.com/chaunsin/go-libreoffice-convert"
 )
 
+// parseInteractionPolicy validates and normalizes a --interaction-policy
+// value. The empty string maps to "password" (the default).
+func parseInteractionPolicy(name string) (string, error) {
+	switch name {
+	case "", "password":
+		return "password", nil
+	case "abort":
+		return "abort", nil
+	case "observe":
+		return "observe", nil
+	default:
+		return "", fmt.Errorf("unknown interaction policy %q (want observe|abort|password)", name)
+	}
+}
+
 // interactionPolicy maps a --interaction-policy value to a built-in policy.
 // "password" (the default) supplies the requested password to LO and detects
 // PASSWORD_REENTER; "observe" records events (written by writeInteractionLog)
 // and aborts; "abort" always aborts. An unknown value is a usage error.
 func interactionPolicy(name, password string) (loconvert.InteractionHandler, error) {
-	switch name {
-	case "", "password":
-		return loconvert.NewPasswordAwareInteractionHandler(password), nil
+	policy, err := parseInteractionPolicy(name)
+	if err != nil {
+		return nil, err
+	}
+
+	switch policy {
 	case "abort":
 		return loconvert.AbortAllInteractionHandler{}, nil
 	case "observe":
 		return loconvert.NewObserveInteractionHandler(), nil
 	default:
-		return nil, fmt.Errorf("unknown interaction policy %q (want observe|abort|password)", name)
+		return loconvert.NewPasswordAwareInteractionHandler(password), nil
 	}
 }
 

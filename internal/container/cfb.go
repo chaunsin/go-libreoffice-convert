@@ -113,9 +113,6 @@ func nextCFBSector(f *os.File, hdr []byte, size int64, sectorSize int, sec uint3
 }
 
 const (
-	// maxCFBSectorSize is the largest sector this bounded walk accepts. It is
-	// the CFB mini-stream cutoff (MS-CFB §2.2); sectorShift 12 yields 4096.
-	maxCFBSectorSize = 4096
 	// maxCFBDirSectors bounds the directory-chain walk so a hostile FAT loop
 	// cannot spin forever. 8 MiB of directory sectors is not a conversion
 	// artifact (8<<20 / cfbDirEntrySize / 4).
@@ -145,11 +142,12 @@ func walkCFBDirectory(f *os.File, visit func(name string) bool) {
 	}
 
 	sectorShift := binary.LittleEndian.Uint16(hdr[cfbSectorSizeOff:])
-
-	sectorSize := 1 << sectorShift
-	if sectorShift < 9 || sectorShift > 12 || int64(sectorSize) > maxCFBSectorSize {
+	if sectorShift < 9 || sectorShift > 12 {
 		return
 	}
+	// Constraining the shift to 9..12 caps sectors at 4096 bytes, the CFB
+	// mini-stream cutoff (MS-CFB §2.2), before computing the size.
+	sectorSize := 1 << sectorShift
 
 	dirSector := binary.LittleEndian.Uint32(hdr[cfbDirSectorOff:])
 

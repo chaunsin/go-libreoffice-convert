@@ -45,7 +45,7 @@ func cmdHealth(ctx context.Context, args []string, cfg func() []loconvert.Option
 		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: health: %v\n", err)
 		return exitUnhealth
 	}
-	defer func() { _ = c.Close() }()
+	defer closeConverter(c)
 
 	caps, err := c.Capabilities(cmdCtx)
 	if err != nil {

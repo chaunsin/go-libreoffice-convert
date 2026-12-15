@@ -26,11 +26,20 @@ const exportedOIDPrefix = ".loconvert-export-"
 // a strategy that issues Conn.Call while waiting for a reply cannot service
 // subsequent MUSTREPLY callbacks on the same queue. Handle only computes the
 // Reply; the connection writes it back under Conn.mu.
+//
+// A panic inside Handle is recovered so it cannot kill the dispatcher or the
+// process. A panic or a returned error both degrade to a best-effort
+// RuntimeException exception reply with the original TID (valid for any method
+// signature, so the peer does not hang; write failures after bounded retries
+// increment Conn.ReplyFailed). Returning a nil reply with a nil error writes
+// nothing back, which is the one-way/deferred contract (e.g. release, or a
+// reply sent later with Conn.SendReplyAsync).
 type ExportedObject interface {
 	// Handle processes one decoded incoming call and returns the reply. The
 	// connection overrides Reply.TID and Reply.Method from the decoded request
 	// before encoding. Returning a nil reply with nil error writes nothing
-	// back (one-way, e.g. release).
+	// back (one-way/deferred); a panic or non-nil error produces a best-effort
+	// RuntimeException exception reply.
 	Handle(call *IncomingCall) (*Reply, error)
 }
 

@@ -6,7 +6,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"iter"
 	"sync"
 )
 
@@ -145,17 +144,7 @@ func (c *Converter) ConvertBatch(ctx context.Context, requests []Request) ([]Res
 	return results, overallUnavailable(results)
 }
 
-// ConvertStream consumes requests in input order and buffers up to Prefetch
-// delivered results. Each failure belongs to one result (FR-19).
-func (c *Converter) ConvertStream(ctx context.Context, requests <-chan Request) <-chan Result {
-	out := make(chan Result, c.prefetch())
-	go RunStream(ctx, c, requests, out, func(ctx context.Context, req Request, exec Executor) Result {
-		return exec(ctx, req)
-	})
-	return out
-}
-
-// RunStream schedules both engine and SDK streams. A single window covers
+// RunStream schedules the SDK stream adapters. A single window covers
 // queued inputs, running conversions and results waiting for an earlier item,
 // including SDK validation failures. It closes out after the workers exit.
 func RunStream[In, Out any](ctx context.Context, c *Converter, in <-chan In, out chan<- Out, convert func(context.Context, In, Executor) Out) {
@@ -240,42 +229,6 @@ func RunStream[In, Out any](ctx context.Context, c *Converter, in <-chan In, out
 		case write <- res:
 			delete(pending, next)
 			next++
-		}
-	}
-}
-
-// ConvertIter is the iter.Seq2 form of the stream (Q8): a thin adapter over
-// ConvertStream yielding (Result, error) pairs. Breaking out of the range
-// loop cancels the underlying production, which stops the input pump and the
-// in-flight tasks, releasing workers and temporary files.
-func (c *Converter) ConvertIter(ctx context.Context, in iter.Seq[Request]) iter.Seq2[Result, error] {
-	return func(yield func(Result, error) bool) {
-		iterCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-
-		requests := make(chan Request)
-		go func() {
-			defer close(requests)
-
-			in(func(r Request) bool {
-				select {
-				case requests <- r:
-					return true
-				case <-iterCtx.Done():
-					return false
-				}
-			})
-		}()
-
-		out := c.ConvertStream(iterCtx, requests)
-		for res := range out {
-			if !yield(res, res.Err) {
-				cancel()
-
-				for range out {
-				}
-				return
-			}
 		}
 	}
 }

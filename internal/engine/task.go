@@ -32,6 +32,9 @@ const (
 	// cleanupTimeout bounds every cleanup step; cleanups run even after the
 	// task deadline expired and must not hang on a dead connection.
 	cleanupTimeout = 10 * time.Second
+	// maxExtractTextBytes caps the text ExtractText returns at 16MiB
+	// (docs/sdk-guide.md §11). A smaller Limits.MaxOutputSize lowers it.
+	maxExtractTextBytes int64 = 16 << 20
 )
 
 // A conversion owns the files and output of one attempt. It never outlives
@@ -292,7 +295,7 @@ func (t *conversion) exportInteraction(ctx context.Context, session *uno.Session
 }
 
 func (t *conversion) extractText(ctx context.Context, doc *uno.Object) error {
-	limit := int64(16 << 20)
+	limit := maxExtractTextBytes
 	if outputCap := t.converter.opts.Limits.MaxOutputSize; outputCap > 0 {
 		limit = min(limit, outputCap)
 	}

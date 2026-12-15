@@ -118,9 +118,11 @@ func NewWithContext(ctx context.Context, opts ...Option) (*Converter, error) {
 	client.version = parseVersion(caps.Version, caps.BuildID)
 
 	if cfg.CapabilityRefreshInterval > 0 {
-		var refreshCtx context.Context
-
-		refreshCtx, client.stopRefresh = context.WithCancel(context.Background())
+		// The refresh loop must outlive this call's startup ctx; Close cancels
+		// it through stopRefresh and waits for refreshDone (like the runtime's
+		// supervision goroutine).
+		refreshCtx, stopRefresh := context.WithCancel(context.Background())
+		client.stopRefresh = stopRefresh
 
 		client.refreshDone = make(chan struct{})
 		go client.refreshCapabilitiesPeriodically(refreshCtx)

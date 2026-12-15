@@ -55,16 +55,24 @@ func (r *reader) startBlock(buf []byte) {
 func (r *reader) readMessage(pending map[string]*Request, currentContextOn bool) (any, error) {
 	flags, err := r.dec.read8()
 	if err != nil {
-		return nil, err
+		return nil, MarkProtocol(err)
 	}
 
-	if flags&flagLongHeader != 0 {
-		if flags&flagRequest == 0 {
-			return r.readReply(flags, pending)
-		}
-		return r.readRequest(flags, currentContextOn)
+	var msg any
+	if flags&flagLongHeader != 0 && flags&flagRequest == 0 {
+		msg, err = r.readReply(flags, pending)
+	} else {
+		msg, err = r.readRequest(flags, currentContextOn)
 	}
-	return r.readRequest(flags, currentContextOn)
+
+	if err != nil {
+		// All failures in this path decode an in-memory block, so they are
+		// wire-contract violations (bad flags, cache indices, unknown types,
+		// malformed requests/replies), never connection I/O errors. Marking here
+		// keeps the original error text and cause chain intact.
+		return nil, MarkProtocol(err)
+	}
+	return msg, nil
 }
 
 func (r *reader) readRequest(flags uint8, currentContextOn bool) (*incomingRequest, error) {

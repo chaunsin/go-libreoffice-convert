@@ -33,12 +33,12 @@ func (w *writer) writeRequest(r *Request) error {
 
 	if err := w.encodeRequest(r); err != nil {
 		w.enc.rollback()
-		return err
+		return MarkProtocol(err)
 	}
 
 	if len(w.enc.buf) > maxBlockSize {
 		w.enc.rollback()
-		return fmt.Errorf("urp: message size %d exceeds %d", len(w.enc.buf), maxBlockSize)
+		return MarkProtocol(fmt.Errorf("urp: message size %d exceeds %d", len(w.enc.buf), maxBlockSize))
 	}
 
 	w.enc.commit()
@@ -155,12 +155,12 @@ func (w *writer) writeReply(r *Reply) error {
 
 	if err := w.encodeReply(r); err != nil {
 		w.enc.rollback()
-		return err
+		return MarkProtocol(err)
 	}
 
 	if len(w.enc.buf) > maxBlockSize {
 		w.enc.rollback()
-		return fmt.Errorf("urp: message size %d exceeds %d", len(w.enc.buf), maxBlockSize)
+		return MarkProtocol(fmt.Errorf("urp: message size %d exceeds %d", len(w.enc.buf), maxBlockSize))
 	}
 
 	w.enc.commit()
@@ -250,7 +250,7 @@ var frameBufPool = sync.Pool{
 // written; it must not be retained past that point.
 func frame(body []byte) (*frameBuf, error) {
 	if len(body) > maxBlockSize {
-		return nil, fmt.Errorf("urp: message size %d exceeds %d", len(body), maxBlockSize)
+		return nil, MarkProtocol(fmt.Errorf("urp: message size %d exceeds %d", len(body), maxBlockSize))
 	}
 
 	b, ok := frameBufPool.Get().(*frameBuf)

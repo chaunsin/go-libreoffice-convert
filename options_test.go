@@ -168,6 +168,22 @@ func TestWithLimitsExplicitZero(t *testing.T) {
 	}
 }
 
+// TestWithLimitsClonesAllowedDirs checks that mutating the caller's slice after
+// WithLimits does not change the configured whitelist.
+func TestWithLimitsClonesAllowedDirs(t *testing.T) {
+	dirs := []string{"/tmp/first"}
+
+	var cfg Config
+
+	WithLimits(1<<20, 2<<20, dirs...)(&cfg)
+
+	dirs[0] = "/tmp/mutated"
+
+	if got := cfg.Limits.AllowedDirs; len(got) != 1 || got[0] != "/tmp/first" {
+		t.Fatalf("AllowedDirs = %v, want caller slice isolated", got)
+	}
+}
+
 // TestWithTuningOptions checks the remaining tuning options mutate Config.
 func TestWithTuningOptions(t *testing.T) {
 	var cfg Config

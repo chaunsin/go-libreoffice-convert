@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,10 +62,15 @@ type Config struct {
 }
 
 // StandaloneConfig configures the local-process runtime (design.md §8.4).
-// RestartLimit bounds how many times a worker process is restarted after an
-// unexpected exit (<=0 defaults to 3); RestartBackoff spaces those restarts
-// (<=0 defaults to 1s). Restarts reuse the same loopback port so the engine's
-// reconnect re-establishes the UNO session (design.md §6.1, §18.4).
+// RuntimeDir and ProfileDir select the private base directory (created and
+// forced to 0700): ProfileDir wins when both are set, otherwise RuntimeDir is
+// used, and os.TempDir()/go-libreoffice-convert is the fallback. Each runtime
+// creates its session-* directory under that base, with per-worker profile,
+// tmp and logs directories below it. RestartLimit bounds how many times a
+// worker process is restarted after an unexpected exit (<=0 defaults to 3);
+// RestartBackoff spaces those restarts (<=0 defaults to 1s). Restarts reuse
+// the same loopback port so the engine's reconnect re-establishes the UNO
+// session (design.md §6.1, §18.4).
 type StandaloneConfig struct {
 	Executable      string
 	WorkerCount     int
@@ -163,8 +169,8 @@ type HealthConfig struct {
 // ReconnectPolicy configures FR-09 reconnection after a connection failure.
 // The zero value keeps the engine default (3 attempts, 200ms initial interval,
 // factor 2, 5s max interval, 30s total window). When set, MaxAttempts must be
-// >= 1, intervals positive, BackoffFactor finite and >= 1, and MaxInterval >=
-// InitialInterval.
+// >= 1, InitialInterval > 0, BackoffFactor finite and >= 1, MaxInterval >=
+// InitialInterval, and TotalWindow > 0.
 type ReconnectPolicy struct {
 	MaxAttempts     int
 	InitialInterval time.Duration
@@ -201,10 +207,10 @@ func WithLogger(log *slog.Logger) Option {
 // WithLimits sets the security caps (FR-12 / AC-018). maxInput 0 means
 // unlimited; maxOutput 0 disables the export cap explicitly (a Config built
 // without WithLimits keeps the 512MiB default instead). AllowedDirs entries
-// must be non-empty.
+// must be non-empty; the slice is cloned.
 func WithLimits(maxInput, maxOutput int64, allowedDirs ...string) Option {
 	return func(c *Config) {
-		c.Limits = Limits{MaxInputSize: maxInput, MaxOutputSize: maxOutput, AllowedDirs: allowedDirs}
+		c.Limits = Limits{MaxInputSize: maxInput, MaxOutputSize: maxOutput, AllowedDirs: slices.Clone(allowedDirs)}
 		c.limitsSet = true
 	}
 }

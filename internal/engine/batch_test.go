@@ -241,7 +241,7 @@ func TestConvertStreamOrderAndSingleFailure(t *testing.T) {
 	close(in)
 
 	var got []string
-	for res := range c.ConvertStream(context.Background(), in) {
+	for res := range streamResults(context.Background(), c, in) {
 		got = append(got, res.Source)
 		switch res.Source {
 		case "c":
@@ -281,7 +281,7 @@ func TestConvertStreamSlowFirstRequest(t *testing.T) {
 
 		close(in)
 
-		out := c.ConvertStream(t.Context(), in)
+		out := streamResults(t.Context(), c, in)
 
 		synctest.Wait()
 
@@ -323,7 +323,7 @@ func TestConvertStreamSlowConsumerBackpressure(t *testing.T) {
 			}
 		}()
 
-		results := c.ConvertStream(context.Background(), in)
+		results := streamResults(context.Background(), c, in)
 
 		consumed := 0
 		for range results {
@@ -350,7 +350,7 @@ func TestConvertStreamCanceledBeforeRead(t *testing.T) {
 	in <- Request{Source: "untouched"}
 
 	c := fakeConverter(1, (&scriptedExec{}).run)
-	if _, ok := <-c.ConvertStream(ctx, in); ok || len(in) != 1 {
+	if _, ok := <-streamResults(ctx, c, in); ok || len(in) != 1 {
 		t.Fatal("a pre-canceled stream consumed input or produced a result")
 	}
 }
@@ -382,7 +382,7 @@ func TestConvertStreamCancelStopsInput(t *testing.T) {
 		}()
 
 		consumed := 0
-		for res := range c.ConvertStream(ctx, in) {
+		for res := range streamResults(ctx, c, in) {
 			consumed++
 			if res.Err == nil && consumed > 2 {
 				t.Fatalf("task %s finished after cancellation", res.Source)
@@ -403,38 +403,6 @@ func TestConvertStreamCancelStopsInput(t *testing.T) {
 
 		if got := produced.Load(); got > int64(consumed+c.workerLimit()+c.prefetch()) {
 			t.Fatalf("produced %d inputs for %d results, exceeded the stream window", got, consumed)
-		}
-	})
-}
-
-func TestConvertIterBreakCancelsProduction(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		script := &scriptedExec{delay: 50 * time.Millisecond}
-		c := fakeConverter(1, script.run)
-
-		in := func(yield func(Request) bool) {
-			for i := range 1000 {
-				if !yield(Request{Source: fmt.Sprintf("i-%d", i), Format: "pdf", AutoDetectFilter: true}) {
-					return
-				}
-			}
-		}
-
-		seen := 0
-
-		for _, err := range c.ConvertIter(context.Background(), in) {
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-
-			seen++
-			if seen == 3 {
-				break // must cancel the production below
-			}
-		}
-
-		if seen != 3 {
-			t.Fatalf("seen = %d", seen)
 		}
 	})
 }
@@ -488,43 +456,14 @@ func TestConvertBatchSkipsInvalidTaskContexts(t *testing.T) {
 	}
 }
 
-func TestConvertIterBreakDrainsAndCancels(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var inStopped atomic.Bool
-
-		c := fakeConverter(1, func(ctx context.Context, req Request) Result {
-			return Result{Source: req.Source, Status: StatusSucceeded}
-		})
-
-		in := func(yield func(Request) bool) {
-			defer inStopped.Store(true)
-
-			for i := range 100 {
-				if !yield(Request{Source: fmt.Sprintf("doc-%d", i), Format: "pdf", AutoDetectFilter: true}) {
-					return
-				}
-			}
-		}
-
-		seen := 0
-
-		for _, err := range c.ConvertIter(context.Background(), in) {
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-
-			seen++
-			if seen == 1 {
-				break
-			}
-		}
-
-		synctest.Wait()
-
-		if !inStopped.Load() {
-			t.Fatal("producer did not stop after ConvertIter early break")
-		}
+// streamResults adapts RunStream to a result channel, mirroring how the root
+// SDK consumes the engine stream (the engine itself exposes only RunStream).
+func streamResults(ctx context.Context, c *Converter, in <-chan Request) <-chan Result {
+	out := make(chan Result, c.prefetch())
+	go RunStream(ctx, c, in, out, func(ctx context.Context, req Request, exec Executor) Result {
+		return exec(ctx, req)
 	})
+	return out
 }
 
 // fakeConverter builds a Converter whose executor is scripted, so batch and

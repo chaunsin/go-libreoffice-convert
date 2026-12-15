@@ -22,13 +22,22 @@ import (
 	"github.com/chaunsin/go-libreoffice-convert/transport"
 )
 
-var _ runtime.Runtime = (*Runtime)(nil)
+var (
+	_ runtime.Runtime = (*Runtime)(nil)
+
+	errRuntimeClosed = errors.New("standalone: runtime closed")
+)
 
 // Config mirrors the public loconvert.StandaloneConfig (design.md §8.4).
 type Config struct {
-	Executable      string
-	WorkerCount     int
-	RuntimeDir      string
+	Executable  string
+	WorkerCount int
+	// RuntimeDir is the base directory for the per-runtime session-* directory
+	// holding every worker's profile, tmp and logs. When empty (and ProfileDir
+	// is empty) it defaults to filepath.Join(os.TempDir(), "go-libreoffice-convert").
+	RuntimeDir string
+	// ProfileDir takes precedence over RuntimeDir as the base directory for the
+	// per-runtime session-* directory when non-empty.
 	ProfileDir      string
 	StartupTimeout  time.Duration
 	ShutdownTimeout time.Duration
@@ -48,7 +57,7 @@ type Runtime struct {
 	tr         transport.Transport
 
 	stopCh    chan struct{} // closed by Close to stop supervision
-	mu        sync.Mutex    // guards started, closing, workers, sessionDir and each worker's proc/restarts
+	mu        sync.Mutex    // guards started, closing, workers, sessionDir and each worker's proc/restarts/recycling
 	started   bool
 	closing   bool
 	closeOnce sync.Once
@@ -70,7 +79,7 @@ type worker struct {
 	dirs      workerDirs
 	proc      *process   // guarded by Runtime.mu
 	restarts  int        // guarded by Runtime.mu
-	recycling chan error // reports completion of an RSS-driven restart
+	recycling chan error // reports completion of an RSS-driven restart; guarded by Runtime.mu
 }
 
 // New validates the configuration and discovers the executable. It does not
@@ -143,7 +152,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 	r.mu.Lock()
 	if r.closing {
 		r.mu.Unlock()
-		return errors.New("standalone: runtime closed")
+		return errRuntimeClosed
 	}
 
 	if r.started {
@@ -152,44 +161,59 @@ func (r *Runtime) Start(ctx context.Context) error {
 	}
 
 	r.started = true
-	sessionDir := r.sessionDir
 	r.mu.Unlock()
 
 	for i := range r.cfg.WorkerCount {
 		id := fmt.Sprintf("worker-%03d", i+1)
 
-		dirs, err := makeWorkerDirs(sessionDir, id)
+		// Hold the lock across creation and publication so Close cannot finish
+		// its cleanup between starting a process and recording it. Otherwise
+		// Close could miss the process, remove the session directory, and this
+		// loop would recreate it afterwards while losing the stop error.
+		r.mu.Lock()
+		if r.closing {
+			r.mu.Unlock()
+			return errRuntimeClosed
+		}
+
+		dirs, err := makeWorkerDirs(r.sessionDir, id)
 		if err != nil {
+			r.mu.Unlock()
 			_ = r.Close()
 			return err
 		}
 
 		port, err := allocPort()
 		if err != nil {
+			r.mu.Unlock()
 			_ = r.Close()
 			return err
 		}
 
 		proc, err := startProcess(r.exe, port, dirs)
 		if err != nil {
+			r.mu.Unlock()
 			_ = r.Close()
 			return err
 		}
 
 		w := &worker{id: id, port: port, dirs: dirs, proc: proc}
-
-		r.mu.Lock()
-		if r.closing {
-			r.mu.Unlock()
-			_ = proc.stop(r.cfg.ShutdownTimeout)
-			return errors.New("standalone: runtime closed")
-		}
-
 		r.workers = append(r.workers, w)
 		r.mu.Unlock()
 
 		if err := waitReady(ctx, proc, port, r.cfg.StartupTimeout); err != nil {
+			// Close may have stopped the process while waitReady was polling.
+			// Wait for that cleanup and report the close instead of a
+			// misleading readiness error.
+			r.mu.Lock()
+			closing := r.closing
+			r.mu.Unlock()
+
 			_ = r.Close()
+
+			if closing {
+				return errRuntimeClosed
+			}
 			return err
 		}
 
@@ -197,7 +221,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 		if r.closing {
 			r.mu.Unlock()
 			_ = r.Close()
-			return errors.New("standalone: runtime closed")
+			return errRuntimeClosed
 		}
 
 		r.wg.Go(func() {
@@ -334,7 +358,9 @@ func (r *Runtime) Close() error {
 		}
 
 		if sessionDir != "" {
-			_ = os.RemoveAll(sessionDir)
+			if err := os.RemoveAll(sessionDir); err != nil {
+				errs = append(errs, fmt.Errorf("standalone: remove session dir: %w", err))
+			}
 		}
 
 		r.closeErr = errors.Join(errs...)
