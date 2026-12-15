@@ -24,6 +24,8 @@
 | 7 | 外部 import 冒烟 | 见 §4 |
 | 8 | 扩展范围与产物 | [SPEC-006 §12](spec/spec-006-v1.0-release-readiness.md#12-首次发布验收清单2026-12-12) 全部通过，下载候选 dry-run 产物并核验六平台归档与 SHA256SUMS |
 
+> **发布前警告（tag 门禁）**：`.github/workflows/release.yml` 的 `Verify release commit passed the required CI matrix` 步骤只在 `push` tag 时执行，要求默认分支同一提交存在成功的 `ci.yml`（push 事件）运行，且其中同时包含成功的 `quality (go 1.26.x)`、`quality (go stable)`、`cross compile…`、`LO 26.8.x… (gate)`、`LO 27.2.x… (gate)`、`windows smoke…`、`ssh e2e…` 作业。当前 `ci.yml` 的 LibreOffice 矩阵只有 26.8.3.1 与 26.2.7.2（均为 gate），**尚无 27.2.x gate**；在 `ci.yml` 增加 27.2.x gate 并在默认分支跑出成功 CI 前，直接 `git push` tag 会在该步骤失败。`workflow_dispatch` 干跑会跳过此核验，干跑通过不代表 tag 推送可通过。
+
 ## 3. 发布步骤
 
 ```sh
@@ -35,7 +37,7 @@ git tag -s v1.0.0 -m "v1.0.0"
 git push origin v1.0.0
 ```
 
-tag push 触发 `.github/workflows/release.yml`。该工作流先核验 tag 解引用后的提交与默认分支成功 CI 的 SHA 一致，且所有硬门禁已成功，再执行以下检查：
+tag push 触发 `.github/workflows/release.yml`。该工作流先核验 tag 解引用后的提交与默认分支成功 CI 的 SHA 一致，且所有硬门禁已成功，再执行以下检查。其中 CI 矩阵核验要求默认分支 CI 同时存在 `LO 26.8.x (gate)` 与 `LO 27.2.x (gate)` 成功作业，且只在 `push` 事件执行（`workflow_dispatch` 干跑跳过）；当前矩阵缺口与警告见 §2。
 
 1. `make check` + `make cross` 复核；
 2. 六平台 `CGO_ENABLED=0` CLI 构建（`-trimpath -ldflags "-s -w -X main.version=$TAG -X main.buildTime=$build_time -X main.commitHash=$commit_hash"`）；
@@ -81,6 +83,8 @@ go build ./...
 
 ## 5. CI 矩阵与版本回填
 
+> 本节 run 记录为 2026-12-10/12-11 时点的历史基线；2026-12-12 验证分支 run `48945540796`（commit `8e7aec1`）与 2026-12-13 复测见 [compatibility.md](compatibility.md) §7/§8。当前 `ci.yml` 硬门禁为 `quality`（Go 1.26.x / stable）、`cross`、`lo-matrix` 26.8.3.1 与 26.2.7.2（gate；均跑稳定性/基准小值冒烟，26.2.7.2 另跑破坏性 step）、`windows-smoke`、`ssh-e2e`（含独立挂载命名空间传输 step）；tag 发布另要求 `LO 27.2.x (gate)`，见 §2/§3。
+
 | job | 状态 |
 | --- | --- |
 | `quality`（Go 1.26.x / stable） | 硬门禁 |
@@ -95,8 +99,10 @@ go build ./...
 
 「未验证版本不得宣称兼容」（AC-019 / A3）。后续新增任何 LibreOffice 分支时，须先记录 CI 实测结果到 `docs/compatibility.md`，再更新对外文档与硬门禁配置。
 
-## 6. 本轮交付边界
+## 6. 本轮交付边界（2026-11-15 / 12-11 时点记录）
+
+> 以下为 2026-11-15 / 12-11 时点的历史记录；后续验证见 §5 与 [compatibility.md](compatibility.md) §7/§8。
 
 - ✅ 本轮已交付：CI/release workflow、`make cross`、AC-012 报告、文档族、发布流程与检查清单、外部 import 冒烟方法。
 - ⛔ **本轮未执行**：`git tag`、`git push`、创建 GitHub Release、向模块代理发布——这些是需维护者在发布窗口触发的外部动作。
-- ✅ 26.2.7.2 已在 GitHub Actions Ubuntu 26.04（运行 `48538321165`）通过版本矩阵与非破坏性集成验证并升级为硬门禁，实测边界与 EOL 替换策略见 `docs/compatibility.md` §1.2–§1.3。
+- ✅ 26.2.7.2 已在 GitHub Actions Ubuntu 26.04（运行 `48538321165`）通过版本矩阵与非破坏性集成验证并升级为硬门禁；后续小值稳定性/基准冒烟与破坏性 step 亦在 CI run `48779221869` 全绿（见 §5），2026-12-12 验证分支与 2026-12-13 复测见 `docs/compatibility.md` §7/§8；实测边界与 EOL 替换策略见 `docs/compatibility.md` §1.2–§1.3。

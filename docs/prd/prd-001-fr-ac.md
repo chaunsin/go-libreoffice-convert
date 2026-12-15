@@ -111,7 +111,7 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 - **M0 PoC 必验项**：实测目标版本 `getByName` 运行时返回的完整属性集，确认扩展名线索的实际获取路径；若运行时确实返回扩展名类属性，以实测结果为准并写入兼容性记录。**不得把官方 IDL 未列出的属性写成确定字段**。
 - 能力表同时采集 `ProductName`、`Version`、`BuildID`，供 FR-14 使用。
 - **并发口径**：能力表为不可变快照，刷新时原子替换；任务绑定其发起时刻的快照；重连刷新采用 singleflight 避免惊群；Worker 状态转换互斥（`go test -race` 无竞争）。
-- **刷新触发点**（v1.0 仅两个）：连接/重连成功后必须重建；调用方显式 `RefreshCapabilities()`。**不做逐次转换或周期性自动刷新**；能力表为空或探测失败一律**明确报错**，不静默按空表继续转换（见 §5.4）。
+- **刷新触发点**（2026-12-12 首发范围更新）：连接/重连成功后必须重建；调用方显式 `RefreshCapabilities()`；可选周期性刷新由 `Config.CapabilityRefreshInterval` 启用（默认 0 关闭；正数按间隔后台刷新，刷新失败保留上一次有效快照并记录告警，关闭时停止）。不做逐次转换自动刷新；首次构建或显式刷新时能力表为空或探测失败一律**明确报错**，不静默按空表继续转换（见 §5.4）。
 
 **Filter 解析顺序**（无格式白名单，只有解析规则）:
 
@@ -171,6 +171,8 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 - **Windows 降级**：标准库 `os.Rename` 无法原子覆盖已存在目标，v1.0 在 Windows 降级为「先删后移」或明确不支持覆盖并文档化；A4 已定 Windows 仅做编译校验，不做运行时功能验证。
 
 > **v1.0 发布状态注记（2026-12-11）**：上文保留 PRD-001 的原始 A4 基线。发布就绪 PRD-003 将 Windows 验证提升为阻断式真机冒烟，`windows-smoke` CI 已完成真实转换、覆盖已有目标、staging 清理和关闭生命周期验证。Windows 进程树不回收、`GracefulSignal = Kill` 与目录项 `fsync` 缺失仍是已知限制。
+>
+> **状态更新（2026-12-12 首发范围）**：SPEC-006 §12 第 03 项已将 Windows Job Object 进程树回收纳入首次发布并完成真机验证，上文「Windows 进程树不回收、`GracefulSignal = Kill`」限制已被取代；现行 Windows 生命周期见 [SDK 开发指南 §9](../sdk-guide.md#9-已知限制) 与 [兼容性记录 §7](../compatibility.md#7-首发扩展范围本机验证2026-12-12)。
 - 输出大小超过 `WithLimits` 上限时判为失败并清理。
 - `Result.Size` 为最终落盘文件字节数；`Duration` 为端到端耗时（并记录加载/导出阶段耗时供基准使用）。
 
@@ -194,7 +196,7 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 | --- | --- | --- | --- |
 | 参数/格式/Filter 错误 | 输入不存在、格式不支持、Filter 歧义/缺失、密码文档 | 否 | 可复用 |
 | 协议错误 | URP 编解码异常 | 否 | 摘除 |
-| 连接错误 | LO 退出、TCP 断开 | 触发 FR-09 重连；任务级重试 v1.0 不实现 | 进入重连流程 |
+| 连接错误 | LO 退出、TCP 断开 | 触发 FR-09 重连；任务级重试（FR-13）默认关闭，开启后仅文件路径任务在租到 Worker 后首次派发前确认连接已断开且有空闲健康 Worker 时换 Worker（见 FR-13） | 进入重连流程 |
 | 超时错误 | 任务超过期限 | **不默认重试** | **一律摘除** |
 | 资源/输出错误 | 磁盘不足、目录不可写 | 否 | 可复用（IO 类） |
 | 清理失败 | `close` 被 veto、文档对象未释放 | 否 | 摘除（状态不确定） |
@@ -348,7 +350,7 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 
 **描述**: 对外暴露 `RuntimeInfo`（ProductName / Version / BuildID / Platform / Endpoint / ConnectedAt）与 `Capabilities`（Filters 列表，含 Import/Export 标记、DocumentService、Type 及经 `TypeDetection` 关联的扩展名线索）。
 
-**规则边界**: 与 FR-04 使用**同一份能力表**（不可变快照），不设第二套真相；v1.0 刷新触发点仅「连接/重连成功后」与「显式 `RefreshCapabilities()`」，**不做周期性自动刷新**；探测失败或能力表为空**一律明确报错**，不进入「看似可用但能力不明」的降级态（§5.4）。
+**规则边界**: 与 FR-04 使用**同一份能力表**（不可变快照），不设第二套真相；刷新触发点为「连接/重连成功后」与「显式 `RefreshCapabilities()`」，并可由 `Config.CapabilityRefreshInterval` 启用可选周期刷新（2026-12-12 首发范围更新；默认 0 关闭，正数按间隔后台刷新，刷新失败保留上一次有效快照并记录告警，关闭时停止）；首次构建或显式刷新探测失败、能力表为空**一律明确报错**，不进入「看似可用但能力不明」的降级态（§5.4）。
 
 **验收关联**: AC-005、AC-023。
 
@@ -544,11 +546,11 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 | 项 | 状态 |
 | --- | --- |
 | FR-12 / AC-018（安全基线） | **根公共 API 已满足**：`WithLimits`（目录白名单 + 输入/输出大小上限，`MaxOutputSize` 默认 512MiB、0 显式关闭）、`WithTaskTimeout` 三层超时、staging 0700/配额背压均可从根包配置并由引擎执行；白名单在文件操作前再解析规范路径（防 TOCTOU），导出看门狗超限提前中止 |
-| FR-14（Runtime/Capabilities 对外） | **根公共 API 已满足**：`Runtime(ctx)` / `Capabilities(ctx)` / `RefreshCapabilities(ctx)`；`BuildID`/`Platform` 恒空（D18，无稳定远端来源，PRD H8） |
+| FR-14（Runtime/Capabilities 对外） | **根公共 API 已满足**：`Runtime(ctx)` / `Capabilities(ctx)` / `RefreshCapabilities(ctx)`；UNO 层 `BuildID`/`Platform` 保持为空，根包在未探测到时可由 `Standalone.Metadata` 或远端 `Endpoint.Metadata` 回填，未配置时才为空（`convert.go:403-425`、`options.go:202-231`；D18 修订/SPEC-006 §12 第 11 项） |
 | FR-20（数据通道与配置） | **根公共 API 已满足**：`WithStreamBufferSize`/`WithSpillThreshold`/`WithMaxTempFileSize`/`WithTempFileQuota`/`WithStreamPrefetch`/`WithTempDir`；`Request.SourceReader`/`DestinationWriter` 字节流 IO（与路径互斥） |
 | AC-030（Metrics 可观测） | **根公共 API 已满足**：`Converter.Metrics()` 返回纯值 `loconvert.Metrics`，`Close` 后仍可读 |
-| FR-13（任务级重试） | **保持 v1.1 延期**：引擎 `RetryPolicy` fail-fast——非零值在 `New` 报 "task retry not implemented in v1.0"，不静默忽略；根 Config 不暴露重试字段。AC-026「未启用任务级重试」由该行为满足 |
-| design §19 RSS/`MaxMemoryBytes` | **延期未实现**（D16）：回收仅次数/生命周期两阈值（`PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime`） |
+| FR-13（任务级重试） | **已落地（2026-12-12 首发范围扩展，SPEC-006 §12 第 02 项）**：`Config.Retry.MaxAttempts` 默认 0（关闭），取值 0–3；文件路径任务租到 Worker 后，若首次派发前确认连接已断开，可换空闲健康 Worker；所有尝试共享原执行槽位与截止时间，重连与任务重试独立计数（见 FR-13 与 `docs/sdk-guide.md` §3.2）。原 v1.1 延期口径已被取代 |
+| design §19 RSS/`MaxMemoryBytes` | **已落地（2026-12-12 首发范围扩展，SPEC-006 §12 第 04 项）**：仅 Standalone 支持 `PoolConfig.MaxMemoryBytes`（自管进程树 RSS 上限，0 关闭），超限排空并重启进程后重连恢复；Remote 模式非零值在 `New` 以 `INVALID_CONFIG` 拒绝（`options.go:250-252`、`convert.go:552-558`、`docs/sdk-guide.md` §9）。回收仍支持 `PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime` 两个阈值 |
 
 ### C.2 实现状态补记（2026-11-18，任务终态枚举与错误码扩展）
 
@@ -559,7 +561,7 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 | FR-03 状态说明（`queued → running → succeeded \| failed \| timed_out`） | **终态枚举已落地**：根包 `loconvert.TaskStatus`（`Result.Status`）——`TaskUnknown`（零值）/`TaskSucceeded`/`TaskFailed`/`TaskCanceled`，`Err == nil` 必为 `TaskSucceeded`。只暴露终态：Queued/Running 在同步 Convert/Batch/Stream 语义下不可观测，不实现，无回调/任务查询 API。原 `timed_out` 由 `CONVERSION_TIMEOUT` 错误码表达；`storeToURL` 派发点之后未确认的超时/连接/协议/清理失败终态为 Unknown（优先于 Canceled/Failed），Worker 仍一律摘除（FR-08 不变） |
 | FR-07 / A13（错误分类） | **公共码 20 → 21 → 22**：先新增 `INTERNAL_ERROR`（`ErrInternal`）接管「非引擎错误 / 未识别引擎码」兜底，后由 M6 新增 `WRONG_PASSWORD`（`ErrWrongPassword`）区分交互通道确认的密码错误；既有 21 个码字符串值不变。`EXECUTION_UNKNOWN` 收窄为引擎无法分类的执行结果（`CodeIO` 落在 load/export/finalize 之外的 op，如 stage/acquire）。「远端效果不确定」由 `Result.Status == TaskUnknown` 表达，调用方不应盲目重试，应先检查目标路径 |
 | FR-15 / AC-030（可观测性） | `Metrics.TasksUnknown` 新增，为 `TasksFailed` 的**子集**（既有计数语义不变）；任务结果日志新增 `task_status` 字段（`unknown`/`succeeded`/`failed`/`canceled`） |
-| FR-13（任务级重试） | **保持 v1.1 延期**（与 C.1 一致）：终态枚举不引入重试 API；Unknown 任务明确不建议盲目重试 |
+| FR-13（任务级重试） | **已落地（2026-12-12 首发范围扩展，SPEC-006 §12 第 02 项）**：`Config.Retry.MaxAttempts` 默认 0（取值 0–3）；终态枚举不引入重试 API，Unknown 任务仍明确不建议盲目重试 |
 
 ### C.3 实现状态补记（2026-11-22，CLI 默认 standalone）
 

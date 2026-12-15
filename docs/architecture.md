@@ -82,7 +82,7 @@ Config 校验（校验 ModeRemote 端点/传输与 MaxWorkers 上限；WithConfi
 13 success           释放 Worker，清理 staged 输入与临时输出；失败路径同样清理
 ```
 
-- **三层期限**：调用方 `ctx`、`Request.Timeout`（L2）、`WorkerTimeout`（L3）取最严格者（`taskContext`）；`ConvertBatch` 的 `WithoutCancel` 后重新挂接调用方剩余 deadline。
+- **三层期限**：调用方 `ctx`、`Request.Timeout`（L2）、引擎内部 `WorkerTimeout`（L3，对应公共配置 `Timeout.TaskTimeout` / `WithTaskTimeout`）取最严格者（`taskContext`）；`ConvertBatch` 的 `WithoutCancel` 后重新挂接调用方剩余 deadline。
 - **结果语义**：`Result.Status` 暴露终态；`Unknown` 表示 `storeToURL` 派发后效果未确认，不盲目重试。
 - **IO 契约**：`runIO` 在期限前返回；若 `io.Reader`/`io.Writer` 不合作而仍阻塞，无法强制终止 goroutine，但通过 `Metrics.IOLeaks` 与告警日志把违约变为可观测事件，不再静默泄漏。
 
@@ -94,10 +94,10 @@ Config 校验（校验 ModeRemote 端点/传输与 MaxWorkers 上限；WithConfi
 | --- | --- | --- |
 | `Convert` | `Converter.sem` + `queue`（`runTask`） | 原地占用运行槽；无槽且有界队列满 → `QUEUE_FULL` |
 | `ConvertBatch` | `min(len(requests), workerLimit)` 个执行 goroutine | 调用 `runAdmitted`（无 sem/queue），避免二次准入 |
-| `ConvertStream` / `ConvertIter` | `workerLimit` 个执行 goroutine | `prefetch` 只是预取缓冲深度（默认 2），与 `MaxWorkers` 解耦 |
+| `ConvertStream` / `ConvertIter` | `workerLimit` 个执行 goroutine | `prefetch` 是执行并发度之外的预取队列深度（默认 2），不要求 `≤ MaxWorkers`；每条流在途上限为 `workerLimit + prefetch` |
 
 - `workerLimit` 来自 `Options.MaxWorkers`（默认 endpoint 数）；手工构造的测试 Converter 回退到 `cap(sem)`。
-- `prefetch` 不再校验 `<= MaxWorkers`：它是队列深度而非并发度；零值使用默认 2。
+- `prefetch` 不再校验 `<= MaxWorkers`：它是执行并发度之外的预取队列深度，与 `MaxWorkers` 解耦；零值使用默认 2。
 - `engine.RunStream` 统一调度 SDK 与引擎的流式请求。调度器按输入顺序编号，只有发出下一个结果才释放一个名额。排队、执行中和等待前序结果的请求合计最多 `workerLimit + prefetch` 项。根包校验失败也占一个名额，跳过转换、计数和日志。
 - 取消时调度器停止读取和派发，执行 goroutine 可以放弃投递并退出。调度器等待它们结束后关闭结果通道。
 
@@ -140,7 +140,7 @@ Config 校验（校验 ModeRemote 端点/传输与 MaxWorkers 上限；WithConfi
 - 启动校验使用 `engine.ErrInvalidConfig` 或 `transport.ErrConfig` 标记配置错误。根包根据错误链映射公共码，错误消息中的路径和端点文字不参与分类。
 - `errors.Is` / `errors.As` 贯穿整条链，保留原始 cause；`Error()` 含 `Op/Source/Code/cause`。
 - `Result.Status`（`TaskStatus`）：Unknown 零值 / Succeeded / Failed / Canceled。`Metrics.TasksUnknown` 是 `TasksFailed` 的子集。
-- 完整映射表见 [SDK 开发指南](sdk-guide.md#错误码)。
+- 完整映射表见 [SDK 开发指南](sdk-guide.md#5-错误码)。
 
 ## 8. 设计约束与安全加固
 
@@ -163,6 +163,8 @@ Config 校验（校验 ModeRemote 端点/传输与 MaxWorkers 上限；WithConfi
 
 ## 9. 决策索引
 
-实现决策与实测记录见 `docs/decisions-and-open-questions.md` D20（UNO 类型系统抽离为 `internal/unotype`）、§5（M0）、§6（M2~M6）、§6.14~§6.25（架构复核 Phase 0/1/2/3 与后续审查修复，含 P3 遗留项修复 §6.24 与 C7 连接级服务名缓存 §6.25；SSH 复用评估结论见 `deployment.md` §1.1）；协议层细节见 [URP 协议与 UNO 类型](protocol.md)，性能与资源数据见 [AC-030 基准报告](reports/m4-bench-report.md)。
+实现决策与实测记录见 `docs/decisions-and-open-questions.md` D20（UNO 类型系统抽离为 `internal/unotype`）、§5（M0）、§6（M2~M6）、§6.14~§6.25（架构复核 Phase 0/1/2/3 与后续审查修复，含 P3 遗留项修复 §6.24 与 C7 连接级服务名缓存 §6.25；SSH 复用评估结论见 `deployment.md` §1.1）；协议层细节见 [URP 协议与 UNO 类型](protocol.md)，性能与资源数据见 [AC-030 基准报告](reports/m4-bench-report.md)（M4 基线）。
 
 2026-11-24 至 2026-11-25 的审查修复、进程退出映射与交互接口注册见 [实现决策 §6.26](decisions-and-open-questions.md#review-2026-11-25)。
+
+2026-12-11 至 2026-12-15 的决策与实测记录见 §6.27~§6.32：§6.27 [26.2.7.2 实测回填与 A3 EOL 门禁](decisions-and-open-questions.md#compat-262-2026-12-11)、§6.28 [覆盖率自动门禁与架构复核 A4/A5/A2](decisions-and-open-questions.md#gate-a4-a5-2026-12-11)、§6.29 [v1.0 发布就绪收口](decisions-and-open-questions.md#release-readiness-2026-12-11)、§6.30 首次发布范围、§6.31 流式背压、重连窗口与错误分类、§6.32 [纯 Go 检查简化](decisions-and-open-questions.md#purego-simplification-2026-12-15)；发布验收清单见 [SPEC-006 §12](spec/spec-006-v1.0-release-readiness.md#12-首次发布验收清单2026-12-12)，资源上界基准、首发扩展与并发资源实测见[兼容性记录 §3](compatibility.md#3-资源上界基准ac-030)、[§7](compatibility.md#7-首发扩展范围本机验证2026-12-12) 与 [§8](compatibility.md#8-并发与资源复测2026-12-13)。

@@ -7,6 +7,8 @@
 - 承载: 背景/痛点/方案对照（Why）、最高风险与 R1~R8、矛盾消解 CR-1~CR-10、评审档案、官方参考
 - 引用约定: `D/H/A/US/M/G` 见主文档；`FR-xx` / `AC-xxx` 见子文档 A
 
+> **历史状态注记（2026-12-12 及后续）**：本附录保留为 2026-11-15 v1.2 的附录与 CR 快照。首次发布范围、验收门槛及现行实现约定以 [SPEC-006 §12](../spec/spec-006-v1.0-release-readiness.md#12-首次发布验收清单2026-12-12) 与 [SDK 开发指南](../sdk-guide.md)、[架构落地说明](../architecture.md)、[兼容性记录](../compatibility.md) 为准；后续范围调整见[决策记录 §6.30](../decisions-and-open-questions.md)。
+
 ---
 
 <a id="adr-a"></a>

@@ -1,11 +1,13 @@
 # go v1.0 统一技术设计文档
 
 > 版本：v1.0  
-> 项目：go-li b  
+> 项目：go-libreoffice-convert  
 > 语言：Go  
 > 运行环境：LibreOffice  
 > 技术路线：Pure Go / No CGO / UNO/URP  
 > 设计目标：提供本地托管和远程连接两种运行模式的文档转换 SDK。
+>
+> **状态注记（2026-12-15）**：后期决策 D14、D16、D19 及 2026-12-12 首发范围扩展（`decisions-and-open-questions.md` §6.30 / `spec-006-v1.0-release-readiness.md` §12）修订了本文部分内容；当前权威实现视图见 `docs/architecture.md`、`docs/sdk-guide.md`、`docs/compatibility.md` 与 `docs/spec/spec-006-v1.0-release-readiness.md` §12。各节既有注记与历史原文保留。
 
 ---
 
@@ -13,7 +15,7 @@
 
 ## 1.1 项目定位
 
-go-libre 是一个基于 Go 语言实现的 LibreOffice 文档转换 SDK。
+go-libreoffice-convert 是一个基于 Go 语言实现的 LibreOffice 文档转换 SDK。
 
 通过纯 Go 实现 UNO/URP 协议客户端，直接连接 LibreOffice，使用 UNO API 完成文档加载、格式转换、导出和资源管理。
 
@@ -163,7 +165,7 @@ UNO Bridge 不负责：
 
 ## 3.1 设计原则
 
-Transport 是 go-libreoffic 的底层通信抽象。
+Transport 是 go-libreoffice-convert 的底层通信抽象。
 
 其核心职责只有一个：
 
@@ -996,6 +998,8 @@ v1.0 一个 Remote Runtime 使用一个 SSH 网关配置。
 
 如果需要连接不同 SSH 网关，可以创建不同 Remote Runtime 实例。后续再考虑 Endpoint 级别的独立 Transport 配置。
 
+> **现状注记（2026-12-15）**：Endpoint 级独立 Transport 已实现：`Endpoint.Transport` 覆盖 Remote 默认 Transport；`pipe://NAME` 地址在未设置 Transport 时选择本机 LibreOffice 管道（`options.go`、`docs/sdk-guide.md` §1）。
+
 ## 7.4 Remote 连接恢复
 
 SSH 连接异常：
@@ -1046,6 +1050,8 @@ func (c *Converter) Capabilities(
 func (c *Converter) Close() error
 ```
 
+> **实现现状（2026-12-15）**：现行根包 `Converter` API 还包括 `NewWithContext(ctx context.Context, opts ...Option) (*Converter, error)`、`ConvertBatch(ctx context.Context, requests []*Request) ([]*Result, error)`、`ConvertStream(ctx context.Context, in <-chan *Request) <-chan *Result`、`ConvertIter(ctx context.Context, in iter.Seq[*Request]) iter.Seq2[*Result, error]`、`Runtime(ctx context.Context) (*RuntimeInfo, error)`、`RefreshCapabilities(ctx context.Context) error`、`Metrics() Metrics`、`WritePrometheus(w io.Writer) error`、`Preview(ctx context.Context, req *Request) (*Result, error)` 与 `ExtractText(ctx context.Context, req *Request) ([]TextSection, error)`。公共 API 形状以仓库根目录源码与 `docs/sdk-guide.md` §4 为准。
+
 ## 8.2 Mode
 
 ```go
@@ -1073,6 +1079,8 @@ type Config struct {
     Timeout TimeoutConfig
 }
 ```
+
+> **实现现状（2026-12-15）**：现行 `Config` 在 `Mode`/`Standalone`/`Remote`/`Pool`/`Timeout` 之外还有 `Limits`、`Stream`、`Health`、`Reconnect`、`Retry`、`CapabilityRefreshInterval`；`StandaloneConfig` 另有 `Metadata`，`RemoteConfig` 另有 `TransferFiles`、`SharedPaths`（`Endpoint` 含 `Transport` 与 `Metadata`），`PoolConfig` 另有 `MaxMemoryBytes`。字段与选项以 `options.go` 及 `docs/sdk-guide.md` §2 为准。
 
 ## 8.4 StandaloneConfig
 
@@ -1374,7 +1382,7 @@ stateDiagram-v2
 
 ## 11.3 Task
 
-> **实现现状（2026-11-18，D19）**：终态枚举已落地为根包 `loconvert.TaskStatus`（`Result.Status`，见 `request.go`），引擎侧 `engine.Status` 与之 1:1 映射（根包 `taskStatusOf`）。原设计的 `TaskState`（含 Queued/Running）收敛为**只暴露终态**：同步 Convert/Batch/Stream 语义下 Queued/Running 不可观测，不实现，也没有回调/任务查询 API；v1.0 无任务重试（FR-13 延后 v1.1）。
+> **实现现状（2026-11-18，D19；2026-12-15 修订）**：终态枚举已落地为根包 `loconvert.TaskStatus`（`Result.Status`，见 `request.go`），引擎侧 `engine.Status` 与之 1:1 映射（根包 `taskStatusOf`）。原设计的 `TaskState`（含 Queued/Running）收敛为**只暴露终态**：同步 Convert/Batch/Stream 语义下 Queued/Running 不可观测，不实现，也没有回调/任务查询 API。2026-11-18 落地时 v1.0 无任务重试（FR-13 延后 v1.1）；2026-12-12 起任务重试纳入 v1.0 首发范围（§6.30 / SPEC-006 §12），默认关闭、上限 3（`Config.Retry.MaxAttempts` 0–3），仅文件路径任务在租到 Worker 后首次派发前确认连接断开且有空闲 Worker 时重试，所有尝试共享截止时间与执行槽位（`options.go`、`docs/sdk-guide.md` §3.2）。
 
 ```go
 type TaskStatus uint8
@@ -1472,6 +1480,8 @@ const (
     ErrUnsupportedFormat ErrorCode = "UNSUPPORTED_FORMAT"
 
     ErrDocumentLoad ErrorCode = "DOCUMENT_LOAD_FAILED"
+
+    ErrWrongPassword ErrorCode = "WRONG_PASSWORD"
 
     ErrDocumentExport ErrorCode = "DOCUMENT_EXPORT_FAILED"
 
@@ -1940,7 +1950,7 @@ GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...
 
 # 19. 性能和资源回收
 
-> **实现现状（2026-11-16，D16）**：三阈值中 `MaxTasksPerWorker`/`MaxWorkerLifetime` 已实现（根包 `PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime` → 引擎 `WithRecycling`，0 关闭；回收重建 UNO 连接而非 LO 进程）；**`MaxMemoryBytes`/RSS 监控延期、未实现**——LO 进程 RSS 的跨平台采样尚无经过验证的实现与压测参数，根 Config 与引擎 Options 均不暴露内存阈值，内存增长由容器/OS 级限制兜底。见 `docs/decisions-and-open-questions.md` D16 与 `docs/design-landing.md` §4。
+> **实现现状（2026-12-15，修订 2026-11-16 D16）**：三阈值均已实现。`MaxTasksPerWorker`/`MaxWorkerLifetime` 经根包 `PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime` → 引擎 `WithRecycling`（0 关闭；回收重建 UNO 连接而非 LO 进程）生效；`PoolConfig.MaxMemoryBytes` 为 Standalone 自管 LibreOffice 进程树的 RSS 阈值（0 关闭），经 `RecycleAboveRSS` → 引擎 `WithMemoryRecycle` 接入（`options.go:250-252`、`convert.go:552-558`），超限时排空并重启自有进程，就绪后重连并经健康探针恢复，已在本机与 Windows 真机验证（`docs/compatibility.md` §7/§8）。Remote 模式非零值在 `New` 以 `INVALID_CONFIG` 拒绝（RSS 回收仅适用于 Standalone）。2026-11-16 D16 原注记「`MaxMemoryBytes`/RSS 监控延期、未实现，根 Config 与引擎 Options 均不暴露内存阈值」已由 2026-12-12 首发范围（§6.30 / SPEC-006 §12）修订，见 `docs/decisions-and-open-questions.md` D16 修订注记。
 
 建议支持：
 
@@ -2070,7 +2080,7 @@ type RecyclingConfig struct {
 | 文档转换 | XComponentLoader + XStorable |
 | Filter | FilterFactory 运行时发现 |
 | 故障恢复 | Worker 级别 |
-| 文件传输 | v1.0 不内置 |
+| 文件传输 | 内置：`Request.DirectStream` 经 UNO 流回调传输；Remote 可经 SSH 通道搬运文件（`Remote.TransferFiles`）或用 `Remote.SharedPaths` 映射共享目录 |
 
 ## 最终架构原则
 

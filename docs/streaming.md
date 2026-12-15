@@ -1,6 +1,6 @@
 # 流式处理与缓冲策略（D5）
 
-> 对应 FR-19 / FR-20、AC-027~AC-030；规格见 `docs/spec/spec-002` §7 与 `docs/spec/spec-004`。实测数据见 [AC-030 基准报告](reports/m4-bench-report.md)。
+> 对应 FR-19 / FR-20、AC-027~AC-030；规格见 `docs/spec/spec-002` §7 与 `docs/spec/spec-004`。M4 历史实测数据见 [AC-030 基准报告](reports/m4-bench-report.md)；最新复测见[兼容性记录 §3](compatibility.md#3-资源上界基准ac-030) 与 [§8](compatibility.md#8-并发与资源复测2026-12-13)。
 
 ## 1. 流式接口与文件传输
 
@@ -73,7 +73,8 @@ AC-030 新增的累计计数器与时点快照，**根包公共 API**：`loconve
 | 字段 | 含义 |
 | --- | --- |
 | `TasksStarted` / `TasksSucceeded` / `TasksFailed` | 任务进入/成功/分类失败累计 |
-| `TasksUnknown` | 结果不确定（`StatusUnknown`：storeToURL 派发点之后效果未确认）累计，**`TasksFailed` 的子集**（D19） |
+| `TasksUnknown` | 结果不确定（`TaskUnknown`：storeToURL 派发点之后效果未确认）累计，**`TasksFailed` 的子集**（D19） |
+| `TaskRetries` / `TasksRetried` | 额外尝试累计次数 / 发生至少一次额外尝试的任务数（`Config.Retry` 开启且满足 [SDK 指南 §3.2](sdk-guide.md) 触发条件时） |
 | `LoadsFailed` | OpLoad 阶段失败累计（LO 侧失败单独归类用） |
 | `StagedBytes` / `BufferedBytes` | 累计 staged 字节 / 其中 L2 部分 |
 | `Spills` | L3 spill 次数 |
@@ -86,9 +87,9 @@ AC-030 新增的累计计数器与时点快照，**根包公共 API**：`loconve
 | `Workers` | 时点快照：逐 Worker 明细（`[]loconvert.WorkerMetric`：`Endpoint` / `State` / `Tasks` / `ConnectedAt`；无池的单元测试中为 `nil`） |
 | `ExportCount` / `ExportTotalNs` / `ExportMaxNs` | 导出阶段耗时分布摘要（含成功与失败尝试的次数 / 总纳秒 / 最大纳秒） |
 
-## 7. 实测资源上界（AC-030，摘要）
+## 7. 实测资源上界（AC-030，M4 历史基线摘要）
 
-50 次/形态，26.8.3.1（详见[报告](reports/m4-bench-report.md)）：
+以下为 2026-11-15 M4 基线：50 次/形态，26.8.3.1（详见[报告](reports/m4-bench-report.md)）；最新复测（2026-12-11，D 通道背压 998 ms 等）见[兼容性记录 §3](compatibility.md#3-资源上界基准ac-030)，2026-12-13 并发资源复测见[§8](compatibility.md#8-并发与资源复测2026-12-13)。
 
 | 形态 | 峰值 Heap | 在册文件峰值 | 结束残留 | Spills | 背压等待 |
 | --- | --- | --- | --- | --- | --- |
@@ -97,4 +98,4 @@ AC-030 新增的累计计数器与时点快照，**根包公共 API**：`loconve
 | C 分块流 | 1758 KB | 1 | 0 / 0 B | 50 | 0 |
 | D 流式+配额压力 | 3227 KB | 1 | 0 / 0 B | 50 | **1.006 s** |
 
-结论：B/C 行为一致（staged 247 KB、单次约 26 ms），在册临时文件峰值恒为 1、与任务次数无关，结束归零；背压等待有界且可测、可取消。SDK 侧资源上界成立。
+M4 基线结论：B/C 行为一致（staged 247 KB、单次约 26 ms），在册临时文件峰值恒为 1、与任务次数无关，结束归零；背压等待有界且可测、可取消。SDK 侧资源上界成立。

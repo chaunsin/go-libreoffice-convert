@@ -1,6 +1,6 @@
 # URP 协议实现记录与 UNO 类型系统
 
-> 官方源码基线：本地 `references/libreoffice/core` @ `34554daa75201720d66f503661ab6a6ea558eb73`（仅用于源码研究，不进提交）。M0 报告见 `docs/decisions-and-open-questions.md` §5；实测 Runtime 为 LibreOffice 26.8.3.1。
+> 官方源码基线：本地 `references/libreoffice/core` @ `34554daa75201720d66f503661ab6a6ea558eb73`（仅用于源码研究，不进提交）。M0 报告见 `docs/decisions-and-open-questions.md` §5，M0 实测 Runtime 为 LibreOffice 26.8.3.1；26.2.7.2 验证见[兼容性记录](compatibility.md)。
 
 ## 1. 连接与握手
 
@@ -107,9 +107,9 @@ TypeDetection.getByName(Type) → Extensions 关联 → 规范化后并入 Filte
 | 无 `InteractionHandler` 的 headless 加载失败 | `loadComponentFromURL` 可能返回空引用或 UNO 异常，例如 OOXML 的类型检测中止。`Object.Call` 保留远程异常。缺少明确故障与交互证据时，加载分类使用 `container.ProbeEncrypted` 检查 CFB 加密流名或 ODF manifest 的 `encryption-data`。 |
 | 导出对象与反向回调（M6，26.8.3.1 实测） | Go 可导出 `XInteractionHandler` 并把 OID 放进 `MediaDescriptor`；LO 在 load 期间以**同一 TID** 回调 `handle`(FID=3)。`queryInterface` 的「不支持」用 **void any（nil 值）** 表示而非异常，误判后向 Abort continuation 发 `setPassword`(FID=4) 会让 binaryurp 断开 bridge。细节见 [M6 报告](reports/m6-interaction-report.md) |
 | 垃圾字节/空 `.docx` | LO 文本回退会**成功导入**，不能作为失败素材；确定性失败素材 = 合法 zip 含非文档条目 |
-| `BuildID` / `Platform` | 无稳定远程 UNO 来源（references 裁剪树不含 officecfg/Setup.xcs），`RuntimeInfo.BuildID` 与 `RuntimeInfo.Platform` 恒空，不用本地 `version.ini` / 客户端 OS 冒充（PRD H8） |
+| `BuildID` / `Platform` | 无稳定远程 UNO 来源（references 裁剪树不含 officecfg/Setup.xcs），`internal/uno` 探测层 `BuildID` 与 `Platform` 恒空，不用本地 `version.ini` / 客户端 OS 冒充（PRD H8）；根包在能力快照与 `RuntimeInfo` 上以部署方配置的 `Standalone.Metadata` / `Endpoint.Metadata` 回填 `BuildID` / `Platform`，并在 `Result.LibreOfficeVersion` 回填 `BuildID`，未配置时保留空值（见 [SDK 指南 §9](sdk-guide.md) 与 `convert.go` `applyRuntimeMetadata`） |
 | 「可接受新加载」探针 | 必须通过 `XDesktop.getComponents()` 枚举计数为 0；早期用 `createEnumeration` 直接探测曾误伤 bridge，已修复（决策文档 §6） |
-| 26.2.7.2（26.2.x） | 已在 CI Ubuntu 26.04 x86_64 通过 FR-16 六步（253 个 Filter）、加密文档与 M6 双向回调等非破坏性集成验证并升级为硬门禁，上游已于 2026-11-30 EOL（[兼容性记录](compatibility.md)） |
+| 26.2.7.2（26.2.x） | CI Ubuntu 26.04 x86_64 通过 FR-16 六步（253 个 Filter）、加密文档与 M6 双向回调等非破坏性集成、稳定性/基准小值冒烟与破坏性断链重连，并升级为硬门禁；本机 macOS arm64 补齐 1000 次长稳、三通道基准与两个破坏性用例，并通过 2026-12-12/13 首发扩展、并发与长稳复测（各轮未重跑项见对应小节）；上游已于 2026-11-30 EOL。详见[兼容性记录](compatibility.md) §1.2、§2、§3、§7、§8 |
 
 ## 8. 参考
 

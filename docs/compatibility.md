@@ -1,6 +1,6 @@
 # 兼容性与稳定性记录（M4 / AC-019、AC-020、AC-030）
 
-> 生成日期 2026-11-15，最后更新 2026-12-13。依据为 `docs/spec/spec-003-m4-stability-matrix-bench.md`、`docs/spec/spec-006-v1.0-release-readiness.md`、PRD A3/A17、FR-16/FR-17。
+> 生成日期 2026-11-15，最后更新 2026-12-15。依据为 `docs/spec/spec-003-m4-stability-matrix-bench.md`、`docs/spec/spec-006-v1.0-release-readiness.md`、PRD A3/A17、FR-16/FR-17。
 > 测试环境：本机 macOS arm64（Go 1.27.5，LibreOffice 26.8.3.1；另用官方 dmg `7bbacb5a6b9960e99a9632445c33cff03fe30f3128d5ce26193c12d3982772cc` 安装的 LibreOffice 26.2.7.2，位于 `/tmp/lo-262/app`，未覆盖 `/Applications`；每次运行使用全新一次性 headless profile 与端口）与 GitHub Actions Ubuntu 26.04 x86_64（Go 1.27.5，LibreOffice 26.8.3.1 与 26.2.7.2）。
 > 复现入口：`internal/engine/matrix_test.go`、`internal/engine/stability_test.go`、`internal/engine/bench_test.go`、`internal/uno/*_test.go`。
 
@@ -125,7 +125,7 @@ M4 按块申请暂存配额。实测总配额 8 KiB、并发两个各 5 KiB 输�
 
 ## 3. 资源上界基准（AC-030）
 
-对照表与方法学结论见 `docs/reports/m4-bench-report.md`；结论要点：三条调用形态（磁盘源 / 全量内存 / 流式）私有 staging 目录峰值均为 1 个在册文件、结束均为 0；背压等待在配额压力场景实测 1.006 s 累计且可被 ctx 取消；流式路径存在可测资源上界。
+**M4 历史基线（2026-11-15）**：对照表与方法学结论见 `docs/reports/m4-bench-report.md`；结论要点：三条调用形态（磁盘源 / 全量内存 / 流式）私有 staging 目录峰值均为 1 个在册文件、结束均为 0；背压等待在配额压力场景实测 1.006 s 累计且可被 ctx 取消；流式路径存在可测资源上界。2026-12-11 复测背压等待为 998 ms，见下文与 §8。
 
 **2026-12-11 最终 HEAD 复测（W6）**：本机 macOS arm64、Go 1.27.5、LibreOffice 26.8.3.1、全新一次性实例 `127.0.0.1:2005`；命令 `LO_TEST_ENDPOINT=127.0.0.1:2005 LO_TEST_BENCH_N=50 go test ./internal/engine -run 'TestBenchChannels' -v -count=1`。
 
@@ -149,11 +149,11 @@ M4 按块申请暂存配额。实测总配额 8 KiB、并发两个各 5 KiB 输�
 
 结论与 26.8.3.1 一致：三通道私有 staging 峰值均为 1 个在册文件、结束均为 0；配额压力场景背压等待累计 995 ms。耗时明显高于 26.8.3.1（例如 A 通道 86.0 ms 对 35.1 ms），作为版本观测如实记录，不判为回归（无重复采样，不控制 LO 版本外的变量）。
 
-**测试侧修复（2026-12-11）**：`TestBenchChannels` 的三个数据形态通道此前共用同一输出目录与同名目标（`bench-%04d.pdf`）。在 2026-12-11 破坏性变更「目标已存在且未开启 Overwrite 即拒绝」（`refuseExistingDest`）落地后，第二个通道的首个任务即被 `INVALID_REQUEST` 拒绝，该用例自 M4 之后未被重跑故一直潜伏。现已改为每个通道独立输出子目录（`channelDir`），测量口径不变；修复仅涉及测试辅助函数，不改变任何运行时行为。
+**测试侧修复（2026-12-11）**：`TestBenchChannels` 三通道共用输出目录与同名目标导致在 `refuseExistingDest` 落地后失败，已改为每通道独立输出子目录（`channelDir`），测量口径不变；详见 §2.4 第 1 条。
 
 ## 4. 质量门
 
-`make check`（lint-config / build / vet / test / **race** / **cover-check ≥85%** / lint）→ **0 issues**；真实 Runtime 集成 race、M3 回归与全部 M4 套件均通过。零第三方依赖、`CGO_ENABLED=0` 约束未改动（AC-012 属 M5）。
+`make check`（lint-config / build / vet / test / **race** / **cover-check ≥85%** / lint）→ **0 issues**；真实 Runtime 集成 race、M3 回归与全部 M4 套件均通过。唯一直接第三方依赖为 `golang.org/x/crypto`（SSH transport；间接依赖 `golang.org/x/sys`）、`CGO_ENABLED=0` 约束未改动（AC-012 属 M5）。
 
 **M5 补充（2026-11-15，2026-12-11 更新）** AC-012 已由 `make cross` 本机与 CI 验证（六平台 `CGO_ENABLED=0` 交叉编译），记录见 `docs/reports/ac-012-purego.md`。26.2.7.2 实测结果已回填 §1.2，CI 矩阵中的 26.8.3.1 与 26.2.7.2 现均为硬门禁。（2026-12-15：静态检查脚本与 `make purego` 已移除，纯 Go 约束以 `CGO_ENABLED=0` 构建通过为准。）
 
@@ -163,7 +163,7 @@ M4 按块申请暂存配额。实测总配额 8 KiB、并发两个各 5 KiB 输�
 
 **26.2.7.2 本机补齐（2026-12-11，W5）** 官方 dmg 校验一致后，本机完成 1000 次长稳（0 失败、无残留、goroutine 7→7、首尾均值差 +10.8%、峰值 3433 KB）、三通道基准（N=50，全部结束 live=0）与两个破坏性用例（各自独立实例，均 PASS）。数据见 §2.1 / §2.2 / §3，均为**本机实测**。`lo-matrix` 的 26.2 小值冒烟与破坏性 step 另已在 CI run `48779221869` 全绿（见 §1.2），两者环境独立，不混写。
 
-**Action 运行时告警清理与最终 CI（2026-12-11）**：CI 首轮全绿运行 `48779221869` 仍带 `Node.js 20 is deprecated … actions/cache@v4` 注解告警。已把 `actions/cache` 升至 `v6`、`actions/github-script` 升至 `v9`（均为 `node24`），run `48780516774`（commit `a7350a6`）复跑全绿且无 ANNOTATIONS，Windows MSI 缓存仍命中（`Cache hit for: lo-msi-26.8.3.1-22630e316794f8fb`）。随后修复 §2.4 第 6 条的测试竞态，**最终 run `48782088339`（commit `0e02f01`）七作业全绿、无 annotations**。
+**Action 运行时告警清理与最终 CI（2026-12-11）**：CI 首轮全绿运行 `48779221869` 仍带 `Node.js 20 is deprecated … actions/cache@v4` 注解告警。已把 `actions/cache` 升至 `v6`、`actions/github-script` 升至 `v9`（均为 `node24`），run `48780516774`（commit `a7350a6`）复跑全绿且无 ANNOTATIONS，Windows MSI 缓存仍命中（`Cache hit for: lo-msi-26.8.3.1-22630e316794f8fb`）。随后修复 §2.4 第 6 条的测试竞态，**2026-12-11 基线最终 CI run `48782088339`（commit `0e02f01`）七作业全绿、无 annotations**（后续验证见 §7 2026-12-12 与 §8 2026-12-13）。
 
 **v1.0 发布就绪最终门（2026-12-11，最终 HEAD）** `make check` → **0 issues**（语句覆盖率 90.6%，门禁 85%）；`make cross` → **PASS**（六平台 `CGO_ENABLED=0` 交叉编译）；外部 import 冒烟（`go mod tidy` + `go build ./...`）→ **通过**。`windows-smoke` 与 `ssh-e2e` 两个 CI 阻断作业已在 **run `48779221869`（commit `ff59e09`）实测通过**：Windows 作业 `TestWindowsSmoke`（9.11 s）、`TestWindowsSmokeSDKOwnedStaging`（1.41 s）、`TestReplaceFileWindowsExistingTarget`、`TestSyncDirWindows` 全 PASS（选用 `soffice.com`）；SSH 作业 `TestSSHE2E` 2.24 s，四个子路径（隧道转换、host key 不匹配、未授权私钥、转发被拒）全 PASS。本机仍无 Windows 真机、非 root 无法初始化 sshd，故两者均未本地实测；CI 结论不等于本机结论。`GOOS=windows` 交叉 lint：本轮新增的 `windows_smoke_test.go` 与 `internal/engine/output_windows_test.go` 为 0 问题；既有 `internal/platform/process_windows_test.go` 仍有 3 处 `wsl_v5` 历史问题（CI 质量门不覆盖 `GOOS=windows`，本轮按最小改动原则未触碰）。
 
@@ -200,7 +200,11 @@ make check
 
 **Windows（CI 已验证，run `48779221869`）**：`windows-smoke` 阻断作业与 `TestReplaceFileWindows*` / `TestSyncDirWindows` 全部 PASS（`TestWindowsSmoke` 9.11 s、`TestWindowsSmokeSDKOwnedStaging` 1.41 s）。本机无 Windows 真机，未本地实测。已知限制：`GracefulSignal` 在 Windows 上直接 Kill（无 Job Objects），进程树不回收 `soffice.bin`；`syncDir` 仅保证 payload 落盘；`replaceFile` 的 `os.ErrExist` 降级分支未观测到，代码保留但不得宣称已实测。CI 选用 `soffice.com`（控制台子系统，`cmd.Wait()` 可观察真实生命周期），`--version` 实测 `LibreOffice 26.8.3.1 861effc…`；`soffice.exe` 本轮未实测，见 `docs/release.md` §5。
 
+> 历史基线指针（2026-12-15）：上述「无 Job Objects、进程树不回收 `soffice.bin`」为 2026-12-11 历史限制，已被 §7（2026-12-12）取代——Windows Standalone 现使用 Job Object 回收进程树，并已在 Windows 真机验证进程树关闭、RSS 回收等（见 §7、[SPEC-006 §12 当前验证状态](spec/spec-006-v1.0-release-readiness.md#12-首次发布验收清单2026-12-12) 与 `docs/sdk-guide.md` §9）。原始记录保留备查。
+
 **Remote SSH（CI 已验证，run `48779221869`）**：`ssh-e2e` 阻断作业（真实 sshd + 端口 2004 的真实 LibreOffice，覆盖正常转换、host key 不匹配、认证失败、转发被拒四类路径）。本机非 root 无法完成 sshd 沙箱初始化（`ssh_sandbox_child: sandbox_init: Operation not permitted`），未本地实测；隧道层已有 `transport/ssh_test.go` 的进程内服务端单测覆盖，不构成端到端证据。CI 作业显式设置 `LO_TEST_SSH_ADDR` / `LO_TEST_SSH_USER` / `LO_TEST_SSH_KEY` / `LO_TEST_SSH_KNOWN_HOSTS` / `LO_TEST_REMOTE_ENDPOINT`（缺失即失败，不 Skip）；`TestSSHE2E` 2.24 s，四个子路径全部 PASS。
+
+> 补充验证（2026-12-12）：§7 的 SSH CI 作业在独立挂载命名空间中隐藏 SDK 输入路径，仍通过实际 SSH 隧道完成转换与传输；上述本机无法初始化 sshd 沙箱的记录保留为 2026-12-11 历史基线。
 
 **M4 数据溯源**：§2.1 的 M4 基线由 2026-12-11 最终 HEAD 数据替换；M4 原始完整表格保留在基线提交 `0661eb4` 的 `docs/compatibility.md`，本文件仅保留一行历史基线摘要并标注日期。
 

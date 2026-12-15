@@ -57,7 +57,7 @@ go install github.com/chaunsin/go-libreoffice-convert/cmd/lo-convert@latest
 
 ### 基础文件转换
 
-```go
+```golang
 package main
 
 import (
@@ -160,10 +160,10 @@ lo-convert --version
 ## 使用须知与技术边界
 
 - **数据通道**：默认文件通道带暂存配额。显式 `Request.DirectStream` 使用 UNO 流回调。Remote 支持共享目录映射，也可经 SSH 传输输入和输出，LibreOffice 过滤器的内部临时空间由部署管理。
-- **加密与损坏文档识别**：解密完全在 LibreOffice 进程内执行，若密码错误或文件损坏，SDK 会快速返回加载错误，不会弹出 GUI 交互窗口挂起进程。M6 起支持注入 `InteractionHandler` 策略，由 LO 通过 UNO 反向回调程序化应答密码请求，并可精确区分 `WRONG_PASSWORD`；损坏的旧版 `.doc` 不再因 OLE2 magic 被误判为加密。未注入策略时行为与 v1.0 一致（有界容器兜底探测）。
+- **加密与损坏文档识别**：解密完全在 LibreOffice 进程内执行，若密码错误或文件损坏，SDK 会快速返回加载错误，不会弹出 GUI 交互窗口挂起进程。M6 起支持注入 `InteractionHandler` 策略，由 LO 通过 UNO 反向回调程序化应答密码请求，并可精确区分 `WRONG_PASSWORD`；损坏的旧版 `.doc` 不再因 OLE2 magic 被误判为加密。未注入策略时保持默认无头兜底行为（有界容器兜底探测）。
 - `Config.Retry.MaxAttempts` 默认为 0。开启后，路径型任务在首次派发前确认连接中断时，可换另一个空闲 Worker 重试。所有尝试共享原截止时间。遇到 `TaskUnknown` 时先核查目标文件，再决定后续操作。
 - **Windows 生命周期**：Standalone 将子进程纳入 Job Object。关闭时请求 UNO 退出，超时后回收自管进程树。导出刷新文件数据后执行同卷替换。Windows 的目录项持久性由文件系统决定。
-- **Remote SSH 端到端**：仓库新增 `ssh-e2e` CI 阻断作业（真实 sshd + 真实 LibreOffice，覆盖正常转换、host key 不匹配、认证失败与转发被拒四类路径）。本机未实测（本地非 root 无法完成 sshd 沙箱初始化），但已在 `ssh-e2e` CI 阻断作业 run `48779221869` 通过四个子路径；隧道层本身另有 `transport/ssh_test.go` 的进程内服务端单测覆盖。
+- **Remote SSH 端到端**：`ssh-e2e` CI 阻断作业（真实 sshd + 真实 LibreOffice）覆盖正常转换、host key 不匹配、认证失败与转发被拒四类路径（run `48779221869`），并在验证分支 run `48945540796`（2026-12-12，commit `8e7aec1`，七作业通过）的独立挂载命名空间中隐藏 SDK 输入路径后，仍通过实际 SSH 隧道完成输入/输出传输。本机未实测（本地非 root 无法完成 sshd 沙箱初始化）；隧道层本身另有 `transport/ssh_test.go` 的进程内服务端单测覆盖。详见[兼容性记录 §7](docs/compatibility.md#7-首发扩展范围本机验证2026-12-12)。
 
 ## 文档索引
 
@@ -174,7 +174,7 @@ lo-convert --version
 | | [流式与缓冲策略](docs/streaming.md) | 数据流动路径、临时文件配额、背压机制与性能配置建议 |
 | **部署与运维** | [部署契约](docs/deployment.md) | 实例启动参数、隔离 Profile 配置、端口安全与环境约定 |
 | | [版本兼容性说明](docs/compatibility.md) | 版本测试矩阵、长稳测试验证结果与环境要求 |
-| | [性能基准报告](docs/reports/m4-bench-report.md) | 并发转换吞吐量、延迟表现与基准测试数据 |
+| | [M4 资源上界基准报告](docs/reports/m4-bench-report.md) | 磁盘/内存/流式/配额压力四形态的 staging 峰值、spill 与背压等待资源上界（AC-030）；最新复测见[兼容性记录 §3](docs/compatibility.md#3-资源上界基准ac-030) 与 [§8](docs/compatibility.md#8-并发与资源复测2026-12-13) |
 | | [纯 Go 验证报告](docs/reports/ac-012-purego.md) | 跨平台 `CGO_ENABLED=0` 编译与纯 Go 约束记录 |
 | | [M6 交互处理器报告](docs/reports/m6-interaction-report.md) | URP 双向回调实测、CFB 兜底基准与密码误判修复 |
 | | [M6 跨项目调研](docs/reports/m6-interaction-research.md) | 上游转换工具的密码处理与 M6 选型依据 |
@@ -199,7 +199,7 @@ make check
 make cross
 ```
 
-如需运行集成测试，请通过环境变量 `LO_TEST_ENDPOINT` 指向专用的测试实例。详细说明请参考 [SDK 开发指南 - 测试部分](docs/sdk-guide.md#测试)。
+如需运行集成测试，请通过环境变量 `LO_TEST_ENDPOINT` 指向专用的测试实例。详细说明请参考 [SDK 开发指南 - 测试部分](docs/sdk-guide.md#8-测试)。
 
 ## 许可证
 

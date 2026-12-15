@@ -4,6 +4,15 @@
 >
 > 本文把 `docs/design.md` 的各节映射到当前实现，并**诚实列出偏差与延期项**。它不替代设计文档；如实现与设计冲突，先更新决策再改代码（design.md §22 结尾原则）。
 
+> **历史快照状态（2026-12-15）**：本文记录 2026-11-15 首轮落地（D14/D15）时的对照结果，后续多项偏差已关闭或变更，不再代表当前实现。现行事实以 `docs/architecture.md`、`docs/sdk-guide.md`、`docs/compatibility.md` 与 `docs/spec/spec-006-v1.0-release-readiness.md` §12 为准，主要包括：
+>
+> - 公共 API 已在 §8 列出的方法之外增加 `NewWithContext`、`ConvertBatch`/`ConvertStream`/`ConvertIter`、`Runtime`/`RefreshCapabilities`/`Metrics`/`WritePrometheus`、`Preview`/`ExtractText`；`Config` 增加 `Limits`/`Stream`/`Health`/`Reconnect`/`Retry`/`CapabilityRefreshInterval`，`Endpoint` 支持独立 `Transport`（含 `pipe://` 地址）与 `Metadata`，`Standalone.Metadata`/`Endpoint.Metadata` 可回填 `BuildID`/`Platform`。
+> - 公共 `ErrorCode` 为 22 个（含 `WRONG_PASSWORD`）；`Request.Options` 已移除，`Request.ReadOnly` 未设置时默认 `true`。
+> - `PoolConfig.MaxMemoryBytes`（Standalone RSS 回收）已实现，Remote 拒绝非零值。
+> - 任务重试（FR-13）默认关闭，`Config.Retry.MaxAttempts` 为每项额外尝试次数（0–3），仅文件路径任务在租到 Worker 后首次派发前确认连接断开且有空闲 Worker 时重试，所有尝试共享截止时间与执行槽位。
+> - Windows 已实现 Job Object 进程树回收并经真机验证；`Request.DirectStream`、`Remote.TransferFiles` 与 `Remote.SharedPaths` 提供 UNO 流回调、SSH 文件传输与共享目录映射。
+> - `examples/` 现有 15 个场景（`examples/README.md` 与 `examples/main_test.go` 同步）；§5.3 的「诚实边界」仅是当时本机默认套件的验证范围，后续首发扩展与复测证据见 `docs/compatibility.md` §7/§8 与 SPEC-006 §12。
+
 ## 1. 落地方式与三条绑定决策（D14）
 
 本轮按用户三条决策实施，而非整体重写：
@@ -31,6 +40,8 @@
 
 ## 3. 逐节落地映射
 
+> **现行状态指针**：下表为 2026-11-15 快照；§8、§13、§19 等行的后续变化见文首「历史快照状态」及 `docs/architecture.md` / `docs/sdk-guide.md`。
+
 | 设计节 | 主题 | 实现证据 | 状态 |
 | --- | --- | --- | --- |
 | §3 | Transport 抽象 | `transport.Transport`（`DialContext(ctx, network, address) (net.Conn, error)`）；`TCPTransport`；资源所有权与错误哨兵 `ErrConfig`/`ErrSSHAuth`/`ErrSSHHostKey`/`ErrSSHForward` | 已实现 |
@@ -38,27 +49,29 @@
 | §5 | UNO Bridge 只依赖 net.Conn | `internal/uno` 不导入 `transport`/`internal/runtime`（grep 无命中）；`worker.NewUnoSessionConn(ctx, conn, log)` 接收 `net.Conn` | 已实现 |
 | §6 | Standalone Runtime | `standalone/runtime.go`（探测/目录/端口/启动/关闭）、`process.go`（headless loopback 启动 + 就绪 polling + 信号关闭）、`profile.go`（独立 profile/tmp/logs）、`endpoint.go`（端口分配）、`supervise.go`（意外退出重启） | 已实现（含偏差，见 §4） |
 | §7 | Remote Runtime | `remote/runtime.go`：Endpoint 管理、SSH/自定义互斥、无明文默认、`Close` 不终止远程进程；连接健康/摘除/重连由共享 pool 重跑 UNO 握手 | 已实现 |
-| §8 | 公共 API | `Converter.New/Convert/HealthCheck/Version/Capabilities/Close`；`Mode`/`Config`/`StandaloneConfig`/`RemoteConfig`/`PoolConfig`/`TimeoutConfig`/`Request`/`Result`/`VersionInfo`/`Capabilities` | 已实现 |
+| §8 | 公共 API | `Converter.New/Convert/HealthCheck/Version/Capabilities/Close`；`Mode`/`Config`/`StandaloneConfig`/`RemoteConfig`/`PoolConfig`/`TimeoutConfig`/`Request`/`Result`/`VersionInfo`/`Capabilities` | 已实现（现行完整 API 见文首横幅与 `docs/sdk-guide.md` §4） |
 | §9 | 转换引擎 | `internal/engine`：XComponentLoader + XStorable；`internal/uno.FileURL` 标准库构建 file URL；FilterFactory 运行时发现；独立清理 Context 关闭文档 | 已实现 |
 | §10 | Worker Pool / 并发 | `internal/worker`：单 Worker 单任务、FIFO 有界队列、队列满 `ErrQueueFull`、故障隔离、`MaxTasksPerWorker`/`MaxWorkerLifetime` 回收 | 已实现 |
 | §11 | 生命周期状态机 | Runtime：New/Start/Close；Worker：`worker.State`（Idle/Busy/Unhealthy/Reconnecting/Removed）；Task：终态枚举 `loconvert.TaskStatus`/`engine.Status` 已落地（D19，只暴露终态，见 §4） | 部分（命名/粒度适配） |
 | §12 | 超时与取消 | 建立阶段 Context 取消；UNO 同步调用不保证中断；导出中超时断开并隔离 Worker；SSH 建立阶段取消不自动关闭已建立连接 | 已实现 |
-| §13 | 错误体系 | `errors.go`：21 个 `ErrorCode` 字符串值与设计一致（D19 新增 `INTERNAL_ERROR` 兜底，既有 20 码不变）；`Error{Code,Op,WorkerID,Message,Cause}` + `Is`/`Unwrap`；`ErrExecutionUnknown` 收窄为引擎无法分类的执行结果，远端效果不确定以 `Result.Status == TaskUnknown` 表达并据此**不盲目重试** | 已实现 |
+| §13 | 错误体系 | `errors.go`：21 个 `ErrorCode` 字符串值与设计一致（D19 新增 `INTERNAL_ERROR` 兜底，既有 20 码不变）；`Error{Code,Op,WorkerID,Message,Cause}` + `Is`/`Unwrap`；`ErrExecutionUnknown` 收窄为引擎无法分类的执行结果，远端效果不确定以 `Result.Status == TaskUnknown` 表达并据此**不盲目重试** | 已实现（历史快照；现行公共码为 22 个，含 `WRONG_PASSWORD`，见 `docs/sdk-guide.md` §5） |
 | §14 | 安全要求 | 文件 URL 标准库构建；Standalone 仅 loopback、仅自有进程；SSH known_hosts + 公钥；不记录敏感信息/文档内容 | 已实现 |
 | §15 | 兼容性 / 能力检测 | `internal/uno/capabilities.go` 运行时能力快照；`version.go` `parseVersion`；版本矩阵见 `docs/compatibility.md` | 已实现 |
-| §19 | 性能与资源回收 | `MaxTasksPerWorker`/`MaxWorkerLifetime` 回收（连接级，复用 reconnect singleflight）；`MaxMemoryBytes` 延期（见 §4） | 部分（可选项延期） |
+| §19 | 性能与资源回收 | `MaxTasksPerWorker`/`MaxWorkerLifetime` 回收（连接级，复用 reconnect singleflight）；`MaxMemoryBytes` 延期（见 §4） | 部分（历史快照；现行：`PoolConfig.MaxMemoryBytes` Standalone RSS 回收已实现，见文首横幅与 §4 指针） |
 | §8.6 / 旧功能 | 批量 / 流式 / 迭代器 | 根包 `ConvertBatch`（等长同序、单项 `Result.Err`、整体 error 仅表整体不可用）/`ConvertStream`（背压同序）/`ConvertIter`（`iter.Seq2`，break 取消），委托 `internal/engine` | 已实现 |
 | 旧功能 | 每请求密码 | `Request.Password` → `MediaDescriptor.Password`；批量/流式混合明文/不同密码；ODF/OOXML 加密包 26.8.3.1 实测 | 已实现 |
 | 个性化参数 | 按文档类型导出/加载 | `Request.FilterData`/`LoadOptions`/`StoreOptions`（动态 map 底座，Go 值类型→UNO 类型编码）+ 类型化助手 `PDFExportOptions`；CLI `--filter-data`/`--load-options`/`--store-options` | 已实现 |
 
 ## 4. 偏差与延期项（诚实记录）
 
+> **现行状态指针**：下表为 2026-11-15 偏差快照；Windows 关闭方式、任务重试、RSS 回收等行已由后续变更关闭或修订，见文首「历史快照状态」与 `docs/compatibility.md` / `docs/sdk-guide.md`。
+
 | 项 | 设计要求 | 当前实现 | 理由 / 影响 |
 | --- | --- | --- | --- |
 | 可执行文件版本探测（§6.1-2 / §6.2） | 通过实际可执行文件探测版本 | 版本取自 UNO 能力快照（`caps.Version`/`BuildID`），未单独运行 `soffice --version` | UNO 上报的是**正在运行**实例的权威版本，比二进制自报更准确；避免为探测额外启动进程。`VersionInfo` 仍正确填充 |
-| 优雅关闭方式（§6.7） | 先「通过 UNO 请求 LO 退出」再等待，超时强杀 | `process.stop` 用 `GracefulSignal`（SIGTERM）+ 超时 `Kill`；UNO Client/连接已在 `Converter.Close` 中先关闭 | Runtime 拥有进程而非 UNO 会话；SIGTERM 触发 LO  graceful 退出，语义等价。未单独发 UNO terminate |
-| Task 状态枚举（§11.3） | `TaskState`（Queued/Running/Succeeded/Failed/Canceled/Unknown） | **已落地（D19，2026-11-18）**：根包 `loconvert.TaskStatus`（`TaskUnknown` 零值/`TaskSucceeded`/`TaskFailed`/`TaskCanceled`）+ `Result.Status`，引擎 `engine.Status` 1:1 映射；Unknown 口径为「`storeToURL` 即将派发后未确认」（标志在调用前置位，偏保守），优先于 Canceled/Failed | 只暴露终态：Queued/Running 在同步 Convert/Batch/Stream 语义下不可观测，不实现（YAGNI）；无任务重试（FR-13 延后 v1.1）。`EXECUTION_UNKNOWN` 兜底拆分为 `INTERNAL_ERROR`（21 码）；`Metrics.TasksUnknown` 为 `TasksFailed` 子集。design.md §11.3/§13 已更新为落地基线，决策见 D19 |
-| RSS 内存回收（§19） | `RecyclingConfig.MaxMemoryBytes`，监控 LO 进程 RSS | 未实现；`MaxTasksPerWorker`/`MaxWorkerLifetime` 已实现 | §19 明确「建议支持」「初期可选配置，不预设未经压测参数」；RSS 监控延期，避免引入未经压测的阈值 |
+| 优雅关闭方式（§6.7） | 先「通过 UNO 请求 LO 退出」再等待，超时强杀 | `process.stop` 用 `GracefulSignal`（SIGTERM）+ 超时 `Kill`；UNO Client/连接已在 `Converter.Close` 中先关闭 | Runtime 拥有进程而非 UNO 会话；SIGTERM 触发 LO  graceful 退出，语义等价。未单独发 UNO terminate。**现行状态**：Windows 已实现 Job Object 进程树回收与 UNO 请求退出并经真机验证，见文首横幅与 `docs/compatibility.md` §7 |
+| Task 状态枚举（§11.3） | `TaskState`（Queued/Running/Succeeded/Failed/Canceled/Unknown） | **已落地（D19，2026-11-18）**：根包 `loconvert.TaskStatus`（`TaskUnknown` 零值/`TaskSucceeded`/`TaskFailed`/`TaskCanceled`）+ `Result.Status`，引擎 `engine.Status` 1:1 映射；Unknown 口径为「`storeToURL` 即将派发后未确认」（标志在调用前置位，偏保守），优先于 Canceled/Failed | 只暴露终态：Queued/Running 在同步 Convert/Batch/Stream 语义下不可观测，不实现（YAGNI）；无任务重试（FR-13 延后 v1.1）。`EXECUTION_UNKNOWN` 兜底拆分为 `INTERNAL_ERROR`（21 码）；`Metrics.TasksUnknown` 为 `TasksFailed` 子集。design.md §11.3/§13 已更新为落地基线，决策见 D19。**现行状态**：2026-12-12 起任务重试已纳入 v1.0（默认关闭，`Config.Retry.MaxAttempts` 0–3），公共码为 22 个，见文首横幅、§6.30 与 SPEC-006 §12 |
+| RSS 内存回收（§19） | `RecyclingConfig.MaxMemoryBytes`，监控 LO 进程 RSS | 未实现；`MaxTasksPerWorker`/`MaxWorkerLifetime` 已实现 | §19 明确「建议支持」「初期可选配置，不预设未经压测参数」；RSS 监控延期，避免引入未经压测的阈值。**现行状态**：`PoolConfig.MaxMemoryBytes` 已于 2026-12-12 纳入首发并实现（仅 Standalone，Remote 拒绝非零值），见文首横幅、§6.30 与 `docs/compatibility.md` §7 |
 | Worker 接口/状态命名（§10.2 / §11.2） | `Worker` 接口 + `WorkerState` 细粒度状态 | `internal/worker.Worker` 为具体类型 + `State` 精简枚举（Idle/Busy/Unhealthy/Reconnecting/Removed） | 复用既有引擎（迁入 `internal/worker`）；状态机覆盖调度/故障/回收所需迁移，命名与粒度为适配差异 |
 | `Request` 参数形态（§8.6） | `Request.Options map[string]any` | 已移除 `Request.Options`；6 个核心参数采用强类型字段（`Password`/`FilterName`/`Timeout`/`ReadOnly`/`Overwrite`/`InteractionHandler`），开放扩展由 `LoadOptions`/`StoreOptions`/`FilterData` 承担 | 原 `Options` 仅为封闭 6 键白名单，并不透传 LibreOffice；改为分层强类型 + 开放式 `MediaDescriptor`/过滤器 map 后既消除双通道歧义又保留跨版本扩展性（详见 `decisions-and-open-questions.md` §6.28） |
 
@@ -94,8 +107,8 @@ AC-012 记录见 `docs/reports/ac-012-purego.md`（D14 修订：第三方依赖�
 - §18.5：公网经 SSH 隧道完成转换、公网无法直连 UNO 端口、SSH 断开摘除 Worker、服务器恢复重连、远端文件路径可访问。
 - §18.6：各平台实际安装 LO 的集成测试。
 
-**诚实边界**：本轮在本机验证了工程门禁与全部无需 LO 的单元/契约测试；真实 LO 转换与公网 SSH 转换的端到端验收依赖 CI 矩阵或本地 LO，未在本机默认套件中宣称通过。
+**诚实边界**：本轮在本机验证了工程门禁与全部无需 LO 的单元/契约测试；真实 LO 转换与公网 SSH 转换的端到端验收依赖 CI 矩阵或本地 LO，未在本机默认套件中宣称通过。（历史快照；后续首发扩展与复测证据见 `docs/compatibility.md` §7/§8 与 SPEC-006 §12。）
 
 ## 6. 示例
 
-`examples/modes.go` 提供 `sceneStandalone`（ModeStandalone，SDK 启动 LO）与 `sceneRemote`（ModeRemote，经 Transport 连接 endpoint）；场景表见 `examples/README.md`，与 `examples/main_test.go` 同步。运行 `go run ./examples <scene>`。
+`examples/modes.go` 提供 `sceneStandalone`（ModeStandalone，SDK 启动 LO）与 `sceneRemote`（ModeRemote，经 Transport 连接 endpoint）；场景表见 `examples/README.md`，与 `examples/main_test.go` 同步。运行 `go run ./examples <scene>`。（2026-12-15：场景表现有 15 个场景，仍以 `examples/README.md` 与 `examples/main_test.go` 为准。）

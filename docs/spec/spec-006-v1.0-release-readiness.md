@@ -29,6 +29,8 @@
 - **不做 FR-02 任务级重试**（维护者 2026-12-11 决策，延期至 v1.1）。连带不实现：根包 `Config` 重试字段、`engine.RetryPolicy` 由 fail-fast 改为生效、`Metrics` 新增 `TaskRetries`/`TasksRetried`、SDK 指南重试章节、批量/流式整项预算与槽位语义改造。PRD-001 的 A8 / FR-13 / AC-026 / `WithRetryPolicy` / C.1 / C.2 / FR-18 **保持「v1.0 不实现」原文不变**。
 - 沿用 PRD-003 §1.2 其余非目标：不做 Q11 lint 配置、不做 RSS/`MaxMemoryBytes` 回收、不实现 Windows Job Objects、不新增/重命名/删除公共错误码（保持 22 个）、不切换 27.2.x 矩阵、不改 A3 支持矩阵结论。
 
+> **局部历史指针（2026-12-12 首发范围）**：上述「明确不包含」为 2026-12-11 定稿时的范围收缩记录；其中 FR-02 任务级重试、RSS/`MaxMemoryBytes`、Windows Job Objects 等已按首次发布范围纳入并实现，当前条目与验收见 [§12](#12-首次发布验收清单2026-12-12)。
+
 ### 1.2 输入来源与追溯
 
 | 来源 | 类型 | 版本或决策状态 | 相关内容 |

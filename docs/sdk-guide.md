@@ -79,7 +79,7 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `WithTaskTimeout(d)` | 90s | 每任务 L3 期限，与 `ctx`、`Request.Timeout` 取最严格 |
 | `WithInteractionHandler(h)` | nil（不导出处理器） | 进程级默认交互策略（`InteractionHandler`）；请求级 `Request.InteractionHandler` 可覆盖。未注入时保持 v1.0 无头语义（AC-036） |
 
-非法值一律在 `New` 阶段以 `INVALID_CONFIG` 拒绝（AC-013），不推迟到首个任务。流式调优的完整语义见 [流式与缓冲策略](streaming.md)。
+配置校验在 `New` 阶段完成，非法配置返回 `INVALID_CONFIG`（AC-013），不推迟到首个任务；`Standalone` 的 `StartupTimeout`/`ShutdownTimeout`/`RestartLimit`/`RestartBackoff` 为 ≤0 时按默认值归一化（30s / 10s / 3 / 1s），其余零值调优字段按引擎默认处理。流式调优的完整语义见 [流式与缓冲策略](streaming.md)。
 
 **性能**：同一连接上对同一内容类的重复转换会在 UNO 会话内缓存运行时文档服务名列表，后续同类任务无需每任务再发起服务名查询；该行为自动生效、无需配置，且不影响 Filter 解析（见 [决策 §6.25](decisions-and-open-questions.md)）。
 
@@ -162,7 +162,7 @@ req := &loconvert.Request{
 | `Preview(ctx, *Request) (*Result, error)` | 导出首页 PDF，沿用请求的输入、输出和加载选项 |
 | `ExtractText(ctx, *Request) ([]TextSection, error)` | 只读加载，按文档顺序返回文本，详见 §11 |
 | `WritePrometheus(io.Writer) error` | 写入一次聚合指标快照。写入不完整且 Writer 未报错时返回 `io.ErrShortWrite` |
-| `ConvertBatch(ctx, []*Request) ([]*Result, error)` | 等长同序，单项失败在 `Result.Err`；整体 `error` 仅表整体不可用（全部 `SDK_CLOSED`/`WORKER_UNHEALTHY`）。`ctx` 取消停止派发，未派发项带 `ctx` 错误；已派发任务脱离批次取消，但仍受调用方 Deadline 约束（取调用方 Deadline / `Request.Timeout` / `WorkerTimeout` 最严者） |
+| `ConvertBatch(ctx, []*Request) ([]*Result, error)` | 等长同序，单项失败在 `Result.Err`；整体 `error` 仅表整体不可用（全部 `SDK_CLOSED`/`WORKER_UNHEALTHY`）。`ctx` 取消停止派发，未派发项带 `ctx` 错误；已派发任务脱离批次取消，但仍受调用方 Deadline 约束（取调用方 Deadline / `Request.Timeout` / `Timeout.TaskTimeout` 最严者） |
 | `ConvertStream(ctx, <-chan *Request) <-chan *Result` | 逐项产出、同序、背压、`ctx` 取消停止生产 goroutine；关闭输入 channel 结束流；**已关闭的 Converter 恰好发一条 `Result{Err: SDK_CLOSED}` 后关闭结果通道**（与 `ConvertBatch` 对齐）；根包校验失败的项保留原始根包错误 |
 | `ConvertIter(ctx, iter.Seq[*Request]) iter.Seq2[*Result, error]` | 迭代器形式，break 即取消生产 |
 | `HealthCheck(ctx) error` | 是否有健康 Worker 可达 |
@@ -170,7 +170,7 @@ req := &loconvert.Request{
 | `Capabilities(ctx) (*Capabilities, error)` | 不可变能力快照视图（含 Filter 表与 `Platform` 字段） |
 | `Runtime(ctx) (*RuntimeInfo, error)` | 已连接 Runtime 身份（FR-14）：`ProductName`/`Version`/`BuildID`/`Platform` |
 | `RefreshCapabilities(ctx) error` | 显式重建所有未移除 Worker 的能力快照（FR-04；重连成功也会刷新），成功后同步刷新 `Version()` |
-| `Metrics() Metrics` | 累计计数器 + 时点快照（AC-030），纯值、无 UNO 类型；**`Close` 后仍可读**；`IOLeaks` 统计超过任务期限仍未返回的 `io.Reader`/`io.Writer` 回调（Go 无法强制终止这类 goroutine，故以计数 + 告警日志使其可观测）。新增时点维度：`QueueDepth`（仅单次 `Convert` 的有界准入队列）、`ActiveTasks`（全部入口的在飞任务数）、`WorkersIdle`/`WorkersBusy`/`WorkersUnhealthy`/`WorkersReconnecting`/`WorkersRemoved`/`Reconnects` 与逐 Worker 的 `Workers []loconvert.WorkerMetric`（endpoint/状态/已服务任务数/连接时间）、`ExportCount`/`ExportTotalNs`/`ExportMaxNs`（导出耗时分布） |
+| `Metrics() Metrics` | 累计计数器 + 时点快照（AC-030），纯值、无 UNO 类型；**`Close` 后仍可读**；`TaskRetries`/`TasksRetried` 分别统计额外尝试总数与发生重试的任务数（§3.2）；`IOLeaks` 统计超过任务期限仍未返回的 `io.Reader`/`io.Writer` 回调（Go 无法强制终止这类 goroutine，故以计数 + 告警日志使其可观测）。新增时点维度：`QueueDepth`（仅单次 `Convert` 的有界准入队列）、`ActiveTasks`（全部入口的在飞任务数）、`WorkersIdle`/`WorkersBusy`/`WorkersUnhealthy`/`WorkersReconnecting`/`WorkersRemoved`/`Reconnects` 与逐 Worker 的 `Workers []loconvert.WorkerMetric`（endpoint/状态/已服务任务数/连接时间）、`ExportCount`/`ExportTotalNs`/`ExportMaxNs`（导出耗时分布） |
 | `Close() error` | 幂等关闭引擎与 Runtime；首次关闭错误对后续所有调用返回（幂等且错误不丢失，A8） |
 
 `Metrics` 的累计计数器与时点快照不保证同一瞬间的全局一致：各计数器为独立原子读，`Workers[]` 在池锁下拷贝。`Workers[]` 在无池的单元测试中为 nil。导出耗时统计包含成功与失败的导出尝试。
@@ -192,7 +192,7 @@ for _, r := range results {
 
 `ConvertStream` 按输入顺序交付结果。已接收但未交付的请求最多为 `MaxWorkers + Prefetch` 项，包括校验失败和等待前序结果的项。关闭输入通道可正常收尾，取消 `ctx` 可能丢弃尚未交付的结果。`ConvertIter` 是其 `iter.Seq2` 形式，`break` 取消剩余生产并释放 Worker/临时文件。
 
-**批次取消与 Deadline 语义**：`ConvertBatch` 的 `ctx` 取消只停止**派发**——尚未派发的项标记为 `ctx` 错误，已派发的任务在派发时即与批次取消**解耦**（`context.WithoutCancel`），不会因批次取消而中止，而是收敛到自身 Deadline。该 Deadline 取**调用方剩余 Deadline**、`Request.Timeout`、`WorkerTimeout` 三者最严者：调用方 Deadline 在批次执行期间**仍然生效**，因此已派发任务不会超出调用方期限。若三者均未设置，已派发任务将运行到完成。需要“取消即中止在途任务”的语义时，请改用 `ConvertStream`/`ConvertIter`（其 `ctx` 直接贯穿执行）。
+**批次取消与 Deadline 语义**：`ConvertBatch` 的 `ctx` 取消只停止**派发**——尚未派发的项标记为 `ctx` 错误，已派发的任务在派发时即与批次取消**解耦**（`context.WithoutCancel`），不会因批次取消而中止，而是收敛到自身 Deadline。该 Deadline 取**调用方剩余 Deadline**、`Request.Timeout`、`Timeout.TaskTimeout` 三者最严者：调用方 Deadline 在批次执行期间**仍然生效**，因此已派发任务不会超出调用方期限。`Timeout.TaskTimeout` 为零时使用默认 90s，且不能通过配置关闭。需要“取消即中止在途任务”的语义时，请改用 `ConvertStream`/`ConvertIter`（其 `ctx` 直接贯穿执行）。
 
 **加密文档 / 多文件不同密码**：官方 `MediaDescriptor.idl:317-328` 的 `Password` 同时用于加载与存储，26.8.3.1 实测 ODF（zip + manifest `encryption-data`）与 OOXML（OLE2 加密包）都能用正确密码直接加载。SDK **不做应用层解密**（避免第三方加密库、破坏纯 Go 约束，也不产生临时明文文件）。每个 Request 经 `Request.Password` 独立携带密码，批量/流式天然支持混合明文/不同密码：
 
@@ -271,7 +271,7 @@ LO_TEST_ENDPOINT=127.0.0.1:2002 LO_TEST_ENDPOINTS=127.0.0.1:2008,127.0.0.1:2009 
 ## 9. 已知限制
 
 - 字节流 IO 默认使用文件通道。设置 `Request.DirectStream` 并同时提供 `SourceReader` 和 `DestinationWriter`，转换引擎通过 UNO 流回调传输输入和校验后的输出，内存缓冲受配置限制。LibreOffice 过滤器与 profile 有各自的临时目录行为。
-- 加密/损坏文档的判定以**交互通道的三态证据**为主：注入 `InteractionHandler` 后，LO 通过 UNO `XInteractionHandler` 回调发起密码请求，SDK 可程序化应答；`PASSWORD_REENTER` 会精确区分 `WRONG_PASSWORD`。未注入策略时退化到有界的 CFB 目录流名 / ODF manifest 兜底探测，行为与 v1.0 一致。旧版「损坏 `.doc` 因 OLE2 magic 被误判为加密」的限制已在 M6 修复（见 [M6 报告](reports/m6-interaction-report.md)）。
+- 加密/损坏文档的判定以**交互通道的三态证据**为主：注入 `InteractionHandler` 后，LO 通过 UNO `XInteractionHandler` 回调发起密码请求，SDK 可程序化应答；`PASSWORD_REENTER` 会精确区分 `WRONG_PASSWORD`。未注入策略时不导出 `XInteractionHandler`，退化到有界的 CFB 目录流名 / ODF manifest 兜底探测，保持默认无头兜底行为（AC-036）。旧版「损坏 `.doc` 因 OLE2 magic 被误判为加密」的限制已在 M6 修复（见 [M6 报告](reports/m6-interaction-report.md)）。
 - 人工交互（弹窗/等待 stdin）仍不支持；交互策略是程序化的 UNO 回调应答。静态密码 `Request.Password` 与策略注入可共存；密码不进入日志、`InteractionEvent` 或错误文本。加密的 legacy `.doc`（Word 自有加密）不携带 `EncryptionInfo` 流，只能靠交互通道识别，CFB 兜底不覆盖它。
 - 配置 `Standalone.Metadata` 或远端 `Endpoint.Metadata` 可提供经核验的 `BuildID` 和 `Platform`。`Result.LibreOfficeVersion` 使用 `WorkerID` 对应的任务快照和端点元数据。设定 `Config.CapabilityRefreshInterval` 启用周期刷新。刷新失败保留上一份快照，关闭时停止后台刷新。
 - `PoolConfig.MaxMemoryBytes` 为 Standalone 自管 LibreOffice 进程树的 RSS 阈值。0 关闭。超过阈值后排空并重启。新进程就绪后开始重连，通过健康探针后再次派发。正常 Worker 在 RSS 采样期间暂停接单，健康探测仍按 `Health.Failures` 的连续失败次数判定。因故障摘除的 Worker 首次探测失败即重连。

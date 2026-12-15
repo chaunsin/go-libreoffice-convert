@@ -12,9 +12,9 @@
 
 对外 Go API 由根包 `loconvert` 和 `transport/` 提供。UNO 客户端、线协议与类型系统分别归 `internal/uno`、`internal/urp`、`internal/unotype`。D15 取代 D1/Q2 的早期公开包布局，D20 补齐类型系统归属。
 
-Q7 已按 D17 定案，v1.0 会拒绝非零的任务级重试配置。Q12 的 `sal` 源码核验与 URL 解码回归测试已完成。
+Q7 原按 D17 定案的「v1.0 会拒绝非零的任务级重试配置」已被 2026-12-12 首发范围（§6.30 / SPEC-006 §12）取代：任务重试已纳入 v1.0，默认关闭，现行 `Config.Retry.MaxAttempts` 取值 0–3（`options.go`）。Q12 的 `sal` 源码核验与 URL 解码回归测试已完成。
 
-M0 于 2026-11-15 在真实 LibreOffice 上通过，并与官方 UNO 客户端交叉验证。近期审查修复与回归记录见 §6.26。
+M0 于 2026-11-15 在真实 LibreOffice 上通过，并与官方 UNO 客户端交叉验证。近期记录索引：§6.26 审查修复与回归（2026-11-24 至 2026-11-25）、§6.27 LibreOffice 26.2.7.2 实测与 A3 EOL 门禁（2026-12-11）、§6.28 覆盖率门禁与 A4/A5/A2 拍板（2026-12-11）、§6.29 v1.0 发布就绪收口（2026-12-11）、§6.30 首次发布范围（2026-12-12）、§6.31 流式背压/重连窗口/错误分类（2026-12-13）、§6.32 纯 Go 检查简化（2026-12-15）。
 
 ### Q1 [已解决] 本机 LibreOffice Runtime 与 M0 门槛
 
@@ -202,6 +202,8 @@ FR-03 起的转换链路、池、流式、CLI 属 M2~M4，**尚未实现**，不
 
 **影响**: 根 `Config` 与引擎 `Options` 均不暴露内存阈值；长时间运行的内存增长由容器/OS 级限制兜底（部署契约 §5），后续版本若实现 RSS 回收须单独提案并附压测数据。
 
+> **修订注记（2026-12-15）**：2026-12-12 首次发布范围（§6.30 / SPEC-006 §12）已将 RSS 回收纳入首发并实现。现行状态：仅 Standalone 支持 `PoolConfig.MaxMemoryBytes`（RSS 上限，0 关闭；`options.go:250-252`），经 `RecycleAboveRSS` 接入引擎 `WithMemoryRecycle`（`convert.go:552-558`），超限排空并重启自有进程后重连恢复；Remote 模式非零值在 `New` 以 `INVALID_CONFIG` 拒绝（`options.go:93-95`）。本决策正文「未实现/延期、根 Config 与引擎 Options 均不暴露内存阈值」为 2026-11-16 历史决定，保留原文；真机验证见 `docs/compatibility.md` §7/§8。
+
 ### D17 [已定] 根 SDK 补齐 P0 暴露：Limits/Stream/Health/Reconnect + Runtime/RefreshCapabilities/Metrics + 流式字段（2026-11-16）
 
 **背景**: D15 之后，引擎级调优（目录白名单/大小上限/staging 缓冲/spill/配额/健康节奏/重连退避）与 FR-14 `Runtime()`、FR-04 显式刷新、AC-030 `Metrics` 只在 `internal/engine` 可用，外部调用方无法满足 FR-12 / FR-20 / FR-14 等 P0 需求；本轮代码审查修复一并补齐。
@@ -220,6 +222,14 @@ FR-03 起的转换链路、池、流式、CLI 属 M2~M4，**尚未实现**，不
 
 **验证**: 代码修复轮整模块 `CGO_ENABLED=0` 构建通过；文档同步轮 lint 复核见 §6.11。
 
+> **修订注记（2026-12-15）**：本决策为 2026-11-16 历史记录，以下条目已由后续变更取代（原文保留）：
+>
+> - **任务重试**：`RetryPolicy fail-fast`、根 `Config` 不暴露重试字段、FR-13 延后 v1.1 已由 2026-12-12 首发范围（§6.30 / SPEC-006 §12）修订。现行 `Config.Retry`（`RetryPolicy.MaxAttempts`，0–3，默认 0）已实现；开启后仅文件路径任务在租到 Worker 后首次派发前确认连接断开且有空闲 Worker 时重试，所有尝试共享截止时间与执行槽位（`options.go:142-144`、`docs/sdk-guide.md` §3.2），并新增 `Metrics.TaskRetries`/`TasksRetried`。
+> - **公共错误码**：CLI 与 SDK 的 20 码词表经 D19 增至 21 个（`INTERNAL_ERROR`），后由 M6 新增 `WRONG_PASSWORD` 达到现行 22 个（§6.13、`errors.go`、`CHANGELOG.md`）。
+> - **`Request.ReadOnly` 零值**：SDK 未设置时现默认 `true`（`*bool`；A4，§6.28），零值 `false` 的旧口径已废止；显式可写用 `new(false)`/`Ptr(false)`。
+> - **examples 场景数**：现有 15 个场景（`examples/README.md` 与 `examples/main_test.go` 同步），不再是 14 个。
+> - **`Request.Options`**：已在 §6.28 移除（D15 落地条目中的 `Request.Options["password"]` 一并作废），由强类型 `Request.Password` 及开放 map `LoadOptions`/`StoreOptions`/`FilterData` 承载。
+
 ### D18 [已定] RuntimeInfo.Platform 留空（镜像 BuildID 的 M2 决策，PRD H8；2026-11-16）
 
 **背景**: FR-14 的 `RuntimeInfo` 含 `Platform` 字段，需要确定其数据来源。
@@ -227,6 +237,8 @@ FR-03 起的转换链路、池、流式、CLI 属 M2~M4，**尚未实现**，不
 **决策**: `Platform` **恒空**，与 `BuildID` 的 M2 决策同一口径：references 裁剪树不含 `officecfg/Setup.xcs`，`/org.openoffice.Setup/Product` 模式没有可稳定读取的远端 platform/OS 属性；客户端自身 OS 不是远端 Runtime 的事实，猜测填充违反 PRD H8（不虚构运行时未确认的字段）。`Capabilities.Platform` 同样留空。未来若确认稳定远端来源（经核验的 Setup 属性或官方 IDL 属性），另行决策回填。
 
 **影响**: `internal/uno`/`internal/engine`/根包三层 `Platform` 一致留空；examples `capabilities` 场景与 sdk-guide/protocol/architecture 文档均显式说明「BuildID/Platform 恒空」的原因。
+
+> **修订注记（2026-12-15）**：需区分层级。`internal/uno`/`internal/engine` 的 UNO 探测结论不变：`BuildID`/`Platform` 无稳定远端 UNO 来源，保持为空（PRD H8）。根包层已支持部署元数据回填：`Standalone.Metadata`/`Endpoint.Metadata`（`RuntimeMetadata{BuildID, Platform}`）在探测值为空时填入 `Capabilities`/`RuntimeInfo` 与 `Result.LibreOfficeVersion`（`convert.go:403-425`、`options.go:202-231`），未配置时仍为空。D18 影响段「根包三层一致留空」及「文档均显式说明恒空」为 2026-11-16 状态；当前 `docs/sdk-guide.md`、`docs/architecture.md`、`docs/protocol.md` 与 `examples/README.md` 均已改为「UNO 探测层为空、根包可由部署元数据回填」的口径。
 
 ### D19 [已定] Task 终态枚举落地（方案 C）+ 第 21 个错误码 INTERNAL_ERROR（2026-11-18）
 
@@ -243,6 +255,8 @@ FR-03 起的转换链路、池、流式、CLI 属 M2~M4，**尚未实现**，不
 **影响**: design.md §8.7/§11.3/§13 更新为已落地基线（含判定口径表）；design-landing §3/§4 偏差项关闭；sdk-guide（§3.2/§5）、architecture、deployment、streaming、prd-001-fr-ac C.2 同步。
 
 **修订（2026-11-18，审查后）**：移除 `uncertainStage` 不可达的 `OpCleanup` 分支（op 集合收窄为 export/close/finalize）；删除根包 `mapResult` 的 `Err == nil` 强制覆盖分支（引擎不变量保证成功必为 `StatusSucceeded`，直接投影）；口径措辞修正为「`storeToURL` 即将派发」（标志调用前置位，偏保守），并明确 finalize 阶段 Unknown 为本地目标写入不确定（远端导出已确认）。决策语义不变。
+
+> **后续修订（2026-12-15）**：本节「v1.0 无任务重试（FR-13 延后 v1.1）」与「错误码 20 → 21」为 2026-11-18 口径。任务级重试已随 2026-12-12 首发范围纳入 v1.0（§6.30 / SPEC-006 §12；默认关闭、`Config.Retry.MaxAttempts` 0–3、仅路径任务在租到 Worker 后首次派发前确认连接断开且有空闲 Worker 时重试，所有尝试共享截止时间与槽位；见 `docs/sdk-guide.md` §3.2），并新增 `Metrics.TaskRetries`/`TasksRetried`；公共错误码在 21 个基础上新增 `WRONG_PASSWORD` 达到 22 个（§6.13、`errors.go`、`CHANGELOG.md`；发布文档将 `WRONG_PASSWORD` 记为 2026-12-11 合入）。终态枚举与 `INTERNAL_ERROR` 的收窄语义仍然有效。
 
 ### D20 [已定] UNO 类型系统抽离为 `internal/unotype`（方案 B，取代 D2 的归属结论；2026-11-23）
 
@@ -484,6 +498,8 @@ go test ./urp/ -run TestReal -v -count=1   # 无需 LO，向量已内嵌
 A8/FR-13 规定 v1.0 不实现任务级重试，仅预留配置位。预留为「接受但校验后忽略」还是「接受并在 `New()` 报错提示未实现」？
 
 **定案（2026-11-16 代码审查修复轮）**: 采用「**非零值在 `New()` 拒绝**」——引擎 `RetryPolicy` 仅接受零值，`MaxAttempts > 0` 或 `RetryableCodes` 非空即报 "task retry not implemented in v1.0"（fail-fast，避免调用方误以为重试已生效）；类型保留使 v1.1 落地时签名稳定。根包 `Config` 不暴露重试字段。FR-13 保持 v1.1 延期，AC-026「未启用任务级重试」由该行为满足。见 D17。
+
+> **已被取代（2026-12-12，§6.30 / SPEC-006 §12）**：本 fail-fast 定案已随重试落地废止。现行根包 `Config.Retry`（`RetryPolicy.MaxAttempts`，现行 `RetryPolicy` 仅保留该字段、无 `RetryableCodes`）取值 0–3、默认 0 关闭；开启后仅文件路径任务在租到 Worker 后首次派发前确认连接断开且有空闲 Worker 时换空闲 Worker 重试，所有尝试共享截止时间与执行槽位（`options.go:142-144`、`docs/sdk-guide.md` §3.2）。FR-13/AC-026 的原延期口径由 §6.30 修订。
 
 ### Q8 [已定] 流式接口形态：channel + `iter.Seq2` 双形态
 
@@ -1398,6 +1414,8 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 <a id="release-readiness-2026-12-11"></a>
 
 ### 6.29 v1.0 发布就绪收口（spec-006 W0~W8，2026-12-11）
+
+> **注记（2026-12-15）**：本节是 2026-12-11 时点记录，已被 §6.30（首次发布范围，2026-12-12）、§6.31（2026-12-13）与 §6.32（2026-12-15）修订。其中 W0 的「FR-02 任务级重试延期至 v1.1」以及 W7 的「『v1.0 不实现重试』表述经核对一致」自 2026-12-12 起不再代表当前状态：重试已纳入 v1.0 首发范围（默认关闭，见 §6.30 与 SPEC-006 §12）。§6.30 同时更新了发布动作前置条件（仓库保持私有，首个 tag 待 27.2 正式版与 26.8 双硬门禁及其余验收通过后创建）。原文保留为当时记录。
 
 按 `docs/spec/spec-006-v1.0-release-readiness.md` 落地全部工作项。本轮**不引入任何运行时行为变更**（仅测试辅助函数、CI 与文档）。
 

@@ -27,7 +27,7 @@ go run ./examples scenes      # 列出全部场景
 | `batch` | `ConvertBatch` 等长同序、单项失败落在 `Result.Err`（其中一个请求故意指向不存在的文件） |
 | `pipeline` | `ConvertStream` 提交 20 个请求，慢消费时最多接收 `MaxWorkers + Prefetch` 个未交付项，生产者监听 `ctx.Done()` |
 | `iter` | `ConvertIter`（`iter.Seq2`），消费 3 个后 `break` 取消剩余生产与在途任务（取消传播中止在途调用，出现 `CONNECTION` 日志属预期） |
-| `capabilities` | `Runtime` / `Capabilities` / Filter 表 / `RefreshCapabilities`，BuildID/Platform 恒空的原因（无稳定远端 UNO 来源，PRD H8） |
+| `capabilities` | `Runtime` / `Capabilities` / Filter 表 / `RefreshCapabilities`；BuildID/Platform 在 UNO 层无稳定远端来源时为空（PRD H8），可由 `Standalone.Metadata` 或 `Endpoint.Metadata` 回填（本场景未配置，输出为空） |
 | `options` | 生产级配置（根包 `With*` 选项）：`WithLogger`、`WithTaskTimeout`、`WithHealthCheck`、`WithReconnectPolicy`、`WithLimits` 目录白名单与大小上限、缓冲/spill/配额、`WithTempDir`；非法值在 `New` 即拒绝 |
 | `errors` | 错误分类：`*loconvert.Error` 的公共 `Code`/`Op` 与 `errors.Is(err, &loconvert.Error{Code: ...})`（不存在的源→`INVALID_CONFIG`、未知格式→`UNSUPPORTED_FORMAT`、已取消的 ctx→`CONVERSION_CANCELED`） |
 | `metrics` | `Converter.Metrics()`：任务计数、spill、staged/buffered、背压等待、在册临时文件 |
