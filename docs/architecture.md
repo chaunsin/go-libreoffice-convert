@@ -144,7 +144,7 @@ Config 校验（校验 ModeRemote 端点/传输与 MaxWorkers 上限；WithConfi
 
 ## 8. 设计约束与安全加固
 
-- **H2/H3（D14）**：纯 Go、cgo-free；转换路径从不执行 `soffice --convert-to`；Standalone Runtime 仅管理自有进程（loopback）。`scripts/check-purego.sh` 静态检查。
+- **H2/H3（D14）**：纯 Go、cgo-free；转换路径从不执行 `soffice --convert-to`；Standalone Runtime 仅管理自有进程（loopback）；以 `CGO_ENABLED=0` 构建验证。
 - **D3/D5 实现补充**（2026-12-13） 默认文件通道沿用 `file://` 和暂存目录。`DirectStream` 和 `Remote.TransferFiles` 使用 UNO 流回调，内存与配额边界见[流式处理](streaming.md)。
 - **A5（D14）**：第三方依赖仅 `golang.org/x/crypto`（SSH transport），测试只用标准库 `testing`。
 - **FR-15**：`log/slog` 由 `WithLogger` 注入；关键字段含 `op/source/destination/filter/duration/error_code/task_status`；协议包不直接打日志。

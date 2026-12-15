@@ -41,6 +41,7 @@
 - `codeOf` 错误分类优先级修复：ctx 取消/超时、连接类、`net.OpError`、`io.EOF`、已识别的密码异常前移到加密证据判定之前。
 - Standalone 进程在 acceptor 就绪前退出时映射为公共码 `PROCESS_EXITED`（提交 `9d4a523`）。
 - CI 质量门：`make check` 增加 ≥85% 语句覆盖率门禁（`make cover-check`，不含 `examples/`）；`lo-matrix` 以 26.8.3.1 与 26.2.7.2 双版本为硬门禁，并新增稳定性/基准小值冒烟与 26.2.7.2 破坏性用例 step。
+- 构建门禁简化：移除纯 Go 静态检查脚本与 `make purego`，`make cross` 仅执行六平台 `CGO_ENABLED=0` 交叉编译。
 
 ### 修复（Fixed）
 

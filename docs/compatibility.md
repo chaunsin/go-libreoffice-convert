@@ -155,7 +155,7 @@ M4 按块申请暂存配额。实测总配额 8 KiB、并发两个各 5 KiB 输�
 
 `make check`（lint-config / build / vet / test / **race** / **cover-check ≥85%** / lint）→ **0 issues**；真实 Runtime 集成 race、M3 回归与全部 M4 套件均通过。零第三方依赖、`CGO_ENABLED=0` 约束未改动（AC-012 属 M5）。
 
-**M5 补充（2026-11-15，2026-12-11 更新）** AC-012 已由 `make cross` 本机与 CI 验证（六平台编译、无 cgo、依赖白名单通过），报告见 `docs/reports/ac-012-purego.md`。26.2.7.2 实测结果已回填 §1.2，CI 矩阵中的 26.8.3.1 与 26.2.7.2 现均为硬门禁。
+**M5 补充（2026-11-15，2026-12-11 更新）** AC-012 已由 `make cross` 本机与 CI 验证（六平台 `CGO_ENABLED=0` 交叉编译），记录见 `docs/reports/ac-012-purego.md`。26.2.7.2 实测结果已回填 §1.2，CI 矩阵中的 26.8.3.1 与 26.2.7.2 现均为硬门禁。（2026-12-15：静态检查脚本与 `make purego` 已移除，纯 Go 约束以 `CGO_ENABLED=0` 构建通过为准。）
 
 **M6 交互能力补充（2026-11-20，2026-12-11 更新）** URP 双向回调（导出 `XInteractionHandler` → LO 反向 `handle` → 程序化应答）在 26.8.3.1（本机与 CI）及 26.2.7.2（CI 运行 `48538321165`）上均已实测通过。加密 ODT 与加密 legacy `.doc` 经策略注入成功转换，错密码由 `PASSWORD_REENTER` 精确区分为 `WRONG_PASSWORD`，截断的 legacy `.doc` 归类为 `IO`。CFB 兜底探测的正式基准、真实 LO 容器矩阵与降级条件见 `docs/reports/m6-interaction-report.md`。**R4 收口（2026-12-11）**：旧 Runtime 不支持导出对象协商的版本区间不再作为待实测项——**24.x / 25.x 不在支持矩阵内，不承诺导出对象协商，也不承诺降级兜底可用**（沿用 PRD A3）；AC-040 状态相应由「有条件通过」收口为「通过（范围外版本不承诺）」。降级路径本身在支持矩阵内（26.8.x / 26.2.x）已实测可用。
 
@@ -165,7 +165,7 @@ M4 按块申请暂存配额。实测总配额 8 KiB、并发两个各 5 KiB 输�
 
 **Action 运行时告警清理与最终 CI（2026-12-11）**：CI 首轮全绿运行 `48779221869` 仍带 `Node.js 20 is deprecated … actions/cache@v4` 注解告警。已把 `actions/cache` 升至 `v6`、`actions/github-script` 升至 `v9`（均为 `node24`），run `48780516774`（commit `a7350a6`）复跑全绿且无 ANNOTATIONS，Windows MSI 缓存仍命中（`Cache hit for: lo-msi-26.8.3.1-22630e316794f8fb`）。随后修复 §2.4 第 6 条的测试竞态，**最终 run `48782088339`（commit `0e02f01`）七作业全绿、无 annotations**。
 
-**v1.0 发布就绪最终门（2026-12-11，最终 HEAD）** `make check` → **0 issues**（语句覆盖率 90.6%，门禁 85%）；`make cross` → **PASS**（六平台 `CGO_ENABLED=0` 交叉编译 + `scripts/check-purego.sh` 七项静态检查）；外部 import 冒烟（`go mod tidy` + `go build ./...`）→ **通过**。`windows-smoke` 与 `ssh-e2e` 两个 CI 阻断作业已在 **run `48779221869`（commit `ff59e09`）实测通过**：Windows 作业 `TestWindowsSmoke`（9.11 s）、`TestWindowsSmokeSDKOwnedStaging`（1.41 s）、`TestReplaceFileWindowsExistingTarget`、`TestSyncDirWindows` 全 PASS（选用 `soffice.com`）；SSH 作业 `TestSSHE2E` 2.24 s，四个子路径（隧道转换、host key 不匹配、未授权私钥、转发被拒）全 PASS。本机仍无 Windows 真机、非 root 无法初始化 sshd，故两者均未本地实测；CI 结论不等于本机结论。`GOOS=windows` 交叉 lint：本轮新增的 `windows_smoke_test.go` 与 `internal/engine/output_windows_test.go` 为 0 问题；既有 `internal/platform/process_windows_test.go` 仍有 3 处 `wsl_v5` 历史问题（CI 质量门不覆盖 `GOOS=windows`，本轮按最小改动原则未触碰）。
+**v1.0 发布就绪最终门（2026-12-11，最终 HEAD）** `make check` → **0 issues**（语句覆盖率 90.6%，门禁 85%）；`make cross` → **PASS**（六平台 `CGO_ENABLED=0` 交叉编译）；外部 import 冒烟（`go mod tidy` + `go build ./...`）→ **通过**。`windows-smoke` 与 `ssh-e2e` 两个 CI 阻断作业已在 **run `48779221869`（commit `ff59e09`）实测通过**：Windows 作业 `TestWindowsSmoke`（9.11 s）、`TestWindowsSmokeSDKOwnedStaging`（1.41 s）、`TestReplaceFileWindowsExistingTarget`、`TestSyncDirWindows` 全 PASS（选用 `soffice.com`）；SSH 作业 `TestSSHE2E` 2.24 s，四个子路径（隧道转换、host key 不匹配、未授权私钥、转发被拒）全 PASS。本机仍无 Windows 真机、非 root 无法初始化 sshd，故两者均未本地实测；CI 结论不等于本机结论。`GOOS=windows` 交叉 lint：本轮新增的 `windows_smoke_test.go` 与 `internal/engine/output_windows_test.go` 为 0 问题；既有 `internal/platform/process_windows_test.go` 仍有 3 处 `wsl_v5` 历史问题（CI 质量门不覆盖 `GOOS=windows`，本轮按最小改动原则未触碰）。
 
 ## 5. 复现命令
 
@@ -250,7 +250,7 @@ go test ./internal/engine -run '^$' -bench '^BenchmarkCopyExport$' -benchtime=30
 
 - 两条开发版本线均在 `-race` 下通过真实文档转换、按段落抽取（含文首连续表格、空段和手动换行）、嵌套组合形状、首页预览、RSS 回收、派发前重试和超时清理。Unix pipe 和断链重连另行通过。两个断链用例各使用独立实例，退出后核验监听端口已释放。
 - 26.8.3.1 的 `serve --workers 2` 在慢上传、暂停下载 2,243,109 字节 PDF 时仍能完成另一请求。两个执行槽位和两个队列位置都占用时返回 429，健康检查返回 204，超大输入返回 413，完成后暂存归零。
-- 本地 `make check` 在 Go 1.26.0 和 1.27.5 均通过，语句覆盖率分别为 85.7% 和 85.8%。`make purego`、`make cross` 及 Windows amd64 测试二进制交叉编译通过。外部 Go 1.26.0 模块通过本地 `replace` 导入工作区 SDK 并完成纯 Go 构建。Windows 新增的非自管对端退出测试待真机 CI 执行。发布矩阵仍按 [SPEC-006 §12](spec/spec-006-v1.0-release-readiness.md#12-首次发布验收清单2026-12-12) 验收。
+- 本地 `make check` 在 Go 1.26.0 和 1.27.5 均通过，语句覆盖率分别为 85.7% 和 85.8%。`make cross` 及 Windows amd64 测试二进制交叉编译通过。外部 Go 1.26.0 模块通过本地 `replace` 导入工作区 SDK 并完成纯 Go 构建。Windows 新增的非自管对端退出测试待真机 CI 执行。发布矩阵仍按 [SPEC-006 §12](spec/spec-006-v1.0-release-readiness.md#12-首次发布验收清单2026-12-12) 验收。
 
 ### 8.1 审查修复复测（2026-12-13）
 
@@ -264,13 +264,13 @@ go test ./internal/engine -run '^$' -bench '^BenchmarkCopyExport$' -benchtime=30
 | 文件提交与输入错误 | 在 64 MiB 临时输出写完、发布前取消，连续 3 次保留旧目标。复合 EOF 和校验错误由 `TestStagePreservesReadErrorAlongsideEOF` 验证 |
 | RSS 健康仲裁 | `TestRSSProbeFailureThreshold` 用可控探针验证阈值为 2 时，定时采样和任务归还后均在第二次连续失败时重连。故障摘除后首次探测失败即重连 |
 
-修复后 `make check` 在 Go 1.26.0 和 1.27.5 上的语句覆盖率分别为 86.4% 和 86.5%，lint 和 race 通过。`make purego`、`make cross` 与 Windows amd64 测试二进制交叉编译通过。
+修复后 `make check` 在 Go 1.26.0 和 1.27.5 上的语句覆盖率分别为 86.4% 和 86.5%，lint 和 race 通过。`make cross` 与 Windows amd64 测试二进制交叉编译通过。
 
 <a id="bounded-stream-reconnect-2026-12-13"></a>
 
 ### 8.2 流式背压和重连复测（2026-12-13）
 
-在 macOS arm64 上验证基于 `2193742` 的本地工作区。Go 1.27.5 修改前的 `make cover-check` 为 86.4%。修改后 Go 1.26.0 与 1.27.5 的 `make check` 均通过，语句覆盖率均为 86.7%，lint 为 0 项。`make purego`、`make cross` 及 Windows amd64 全包测试二进制交叉编译通过。
+在 macOS arm64 上验证基于 `2193742` 的本地工作区。Go 1.27.5 修改前的 `make cover-check` 为 86.4%。修改后 Go 1.26.0 与 1.27.5 的 `make check` 均通过，语句覆盖率均为 86.7%，lint 为 0 项。`make cross` 及 Windows amd64 全包测试二进制交叉编译通过。
 
 | 回归用例 | 修改前 | 修改后 |
 | --- | --- | --- |

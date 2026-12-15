@@ -360,7 +360,7 @@ Application / CLI
 | A2 | Endpoint / Worker 映射 | `WithEndpoints([]string)` 每 endpoint 一个 Worker；`WithEndpoint` 为单端点快捷方式；**两者互斥**；`MaxWorkers` 默认取 endpoint 数、允许更小、超出在 `New()` 报错 |
 | A3 | LO 版本矩阵 | v1.0 CI = **26.8.x（主）+ 26.2.x（兼容下限）**；已停止维护的 24.x/25.x 不纳入、不宣称兼容；26.2 分支 EOL 后改 26.8.x 单线或换下一稳定分支；存量旧部署另立 issue；具体数字以 CI 可获得的官方发行包复核为准 |
 | A4 | 平台矩阵 | Linux amd64/arm64、macOS arm64/amd64 主测；Windows 原始约束为 `CGO_ENABLED=0` 交叉编译校验。v1.0 发布就绪阶段另有阻断式 `windows-smoke` 真机冒烟，原子替换降级见 FR-06 |
-| A5 | 依赖策略 | v1.0 允许纯 Go 的 `golang.org/x/crypto`（SSH transport）及其间接 `golang.org/x/sys`，禁止 cgo / Python / Java / 本地 SDK 动态库 / `soffice --convert-to`；`scripts/check-purego.sh` 校验构建包图和依赖白名单 |
+| A5 | 依赖策略 | v1.0 允许纯 Go 的 `golang.org/x/crypto`（SSH transport）及其间接 `golang.org/x/sys`，禁止 cgo / Python / Java / 本地 SDK 动态库 / `soffice --convert-to`；纯 Go 约束以 `CGO_ENABLED=0` 构建通过为准 |
 | A6 | `ConvertBatch` 返回形态 | `ConvertBatch(ctx, []Request) ([]Result, error)` + `Result.Err`（`nil` 成功），等长同序；整体 `error` 仅表达「整体不可用」；**不引入 `[]BatchResult` 第二套类型** |
 | A7 | 重连策略默认值 | 3 次重试（**不含首次连接**）；初始 200ms、退避 2x、间隔上限 5s、总窗口 ≤ 30s；**次数与窗口任一先到即判耗尽**；返回 `ErrWorkerUnavailable` |
 | A8 | 任务重试 | **v1.0 不实现**，`WithRetryPolicy` 仅预留配置位；v1.1 口径：默认关闭、仅连接类错误、最多 1 次、总尝试上限 = 重连次数 + 任务重试次数 |

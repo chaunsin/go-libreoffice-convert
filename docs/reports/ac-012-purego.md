@@ -1,8 +1,10 @@
 # AC-012 纯 Go 约束验证报告
 
-> 日期：2026-11-15 | 规格：`docs/spec/spec-004-m5-release.md` §2（D14 修订） | 命令：`make cross`（`scripts/check-purego.sh`）
+> 日期：2026-11-15 | 规格：`docs/spec/spec-004-m5-release.md` §2（D14 修订） | 命令：`CGO_ENABLED=0 go build ./...`、`make cross`
 >
 > 基线变更：`docs/design.md` v1.0（决策 D14）放宽两项原约束——A5 允许唯一第三方依赖 `golang.org/x/crypto`（SSH 传输）；H3 将「不启动 LO」收窄为「转换路径不启动 LO」，Standalone Runtime 按 design.md §6 可启动并管理自有 LO 进程。
+>
+> **状态注记（2026-12-15）**：已删除 `scripts/check-purego.sh` 与 `make purego`，纯 Go 约束现在仅以 `CGO_ENABLED=0` 构建通过为准（`make build` / `make cross`）。下文第 2 项的 CLI 单二进制、第 3–7 项以及 §3 的 `dist/purego/` 产物为原静态检查脚本在 2026-11-15 的历史结果；当前 `make cross` 不再产出这些文件，§4 复现命令仅验证 `CGO_ENABLED=0` 构建。
 
 ## 1. 环境
 
@@ -47,8 +49,8 @@ Linux 产物经 `file` 确认为静态链接（无动态解释器），符合 H2
 ## 4. 复现
 
 ```sh
-make purego   # 仅静态检查（3~7 项）
-make cross    # 全量：六平台交叉编译 + 静态检查
+CGO_ENABLED=0 go build ./...   # 本机纯 Go 构建
+make cross                      # 六平台 CGO_ENABLED=0 交叉编译
 ```
 
-CI 中同一脚本由 `cross` job 执行（`CGO_ENABLED=0` 由脚本内部强制），与本地结果一致。
+CI 的 `cross` job 执行 `make cross` 验证六平台 `CGO_ENABLED=0` 交叉编译（原静态检查脚本已移除）。

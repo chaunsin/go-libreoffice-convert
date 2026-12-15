@@ -2,6 +2,7 @@
 
 > 输入来源：`docs/prd/` PRD v1.2 文档族（§5.3 兼容性、§5.5 工程与质量、§6 里程碑、AC-012、A1/A3/A4/A15）、`docs/spec/spec-001~003`、`docs/compatibility.md`、`docs/reports/m4-bench-report.md`。
 > 文档状态：历史规格，M5 已交付并由 v1.0 发布就绪规格收口。生成日期：2026-11-15；原始前置条件保留为历史基线。当前 26.2.7.2 已升级为硬门禁，Windows 已增加阻断式真机冒烟，详见 `docs/spec/spec-006-v1.0-release-readiness.md` 与 `docs/compatibility.md`。
+> **状态注记（2026-12-15）**：已删除 `scripts/check-purego.sh` 与 `make purego`；纯 Go 约束以 `CGO_ENABLED=0` 构建通过为准，`make cross` 仅执行六平台交叉编译。下文涉及脚本与双目标的描述保留为历史基线。
 
 ## 1. 概述
 

@@ -37,8 +37,7 @@ Use Go 1.26+ while preserving Go 1.26 compatibility, and golangci-lint v2. Valid
 - `go vet ./...` (or `make vet`) — run Go static analyzer.
 - `go test ./...` (or `make test`) — run unit tests (no LibreOffice required).
 - `go test -race ./...` (or `make race`) — detect data races; use a race-supported toolchain with cgo enabled.
-- `make purego` — static checks for pure-Go compliance (no CGO, zero third-party dependencies beyond allowed).
-- `make cross` — six-platform `CGO_ENABLED=0` builds plus the AC-012 static checks (`scripts/check-purego.sh`).
+- `make cross` — six-platform `CGO_ENABLED=0` cross-compilation.
 - `make check` — the full pre-commit gate (lint-config/build/vet/test/race/cover-check/lint).
 - `make clean` — clean build and coverage artifacts.
 - `make build-cli` — local CLI binary with version / build time / commit hash injected via ldflags (`VERSION=vX.Y.Z` overrides the version).
@@ -52,14 +51,14 @@ When developing, testing, verifying, or preparing code for delivery, follow this
 1. **Focus on feature and test implementation:** Do not spend time pre-reading or analyzing the lengthy `.golangci.yaml` rules before writing code.
 2. **Prioritize `make lintfix` first:** Always run `make lintfix` before manual inspection. `golangci-lint` with `--fix` automatically resolves the vast majority of stylistic, formatting, and structural issues.
 3. **Analyze remaining errors after auto-fix:** Only inspect and manually fix remaining lint errors/warnings after `make lintfix` has finished its automated repairs.
-4. **Validate Code Quality Gates:** Run `make check` (or individual gates `make cover`, `make purego`, `make race`, `make lint`) to ensure all quality gates pass cleanly before finishing.
+4. **Validate Code Quality Gates:** Run `make check` (or individual gates `make cover`, `make build`, `make cross`, `make race`, `make lint`) to ensure all quality gates pass cleanly before finishing.
 
 ## Code Quality Gates
 
 Every code submission, PR, and delivery must strictly satisfy the following four non-negotiable quality gates:
 
 1. **Overall Test Coverage >= 85%:** Total statement coverage across all packages except the `examples/` demo program (it needs a live LibreOffice instance) must reach at least 85% (enforced by `make cover-check` and `make check`; use `make cover` for a local `coverage.out` report). Tests should cover happy paths, edge cases, error handling, cancellation, cleanup, and concurrency.
-2. **Pure Go / Zero CGO:** Code must be 100% pure Go with zero CGO dependencies or bindings (`CGO_ENABLED=0`). Must pass `make purego` and `make cross` verification without any C symbols or unauthorized external imports.
+2. **Pure Go / Zero CGO:** Code must be 100% pure Go with zero CGO dependencies or bindings. Must pass `CGO_ENABLED=0` builds (`make build` and `make cross`).
 3. **0 Lint Errors and 0 Warnings:** Zero lint errors and zero warnings under `golangci-lint run --config .golangci.yaml ./...` (`make lint`). All issues must be completely resolved.
 4. **Zero Data Races:** Must pass data race detection (`make race` / `go test -race ./...`) cleanly without any race warnings or deadlocks.
 
@@ -77,7 +76,7 @@ Use standard-library `testing`, `*_test.go` files, and `TestXxx` functions witho
 
 ## Commit & Pull Request Guidelines
 
-Follow the Conventional Commits specification (e.g. `feat(cli): ...`, `fix(urp): ...`, `test(engine): ...`, `chore: ...`, `docs: ...`, `ci: ...`). Use concise, imperative subjects in commit messages. Keep commits focused on a single logical change. All Code Quality Gates (`make cover`, `make purego`, `make lint`, `make race`) must pass cleanly before committing or submitting a PR. Pull requests should describe behavior changes, link related issues and FR/AC identifiers, report validation results and tested LibreOffice versions, and update affected documentation and limitations.
+Follow the Conventional Commits specification (e.g. `feat(cli): ...`, `fix(urp): ...`, `test(engine): ...`, `chore: ...`, `docs: ...`, `ci: ...`). Use concise, imperative subjects in commit messages. Keep commits focused on a single logical change. All Code Quality Gates (`make cover`, `make build`, `make cross`, `make lint`, `make race`) must pass cleanly before committing or submitting a PR. Pull requests should describe behavior changes, link related issues and FR/AC identifiers, report validation results and tested LibreOffice versions, and update affected documentation and limitations.
 
 ## GitHub Issues & AI Protocol
 

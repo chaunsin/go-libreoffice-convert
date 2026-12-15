@@ -5,7 +5,7 @@
 ## 1. 版本策略
 
 - 遵循**语义化版本**（SemVer）；Go Module 路径 `github.com/chaunsin/go-libreoffice-convert`（A1），与仓库名一致。
-- 推送 `vX.Y.Z` tag 后，私有仓库的授权用户可通过 `GOPRIVATE` 与已认证的 Git 凭证解析该版本。唯一直接第三方依赖为 `golang.org/x/crypto`，依赖白名单由 `scripts/check-purego.sh` 校验。
+- 推送 `vX.Y.Z` tag 后，私有仓库的授权用户可通过 `GOPRIVATE` 与已认证的 Git 凭证解析该版本。唯一直接第三方依赖为 `golang.org/x/crypto`（间接依赖 `golang.org/x/sys`）。
 - **CLI 与 SDK 同仓库同 tag 发布**（A15）：`release.yml` 在 tag 推送时构建多平台 CLI 二进制并创建 GitHub Release。
 - **版本前缀约定**：源码默认值 `cmd/lo-convert/version.go` 的 `version = "1.0.0"` **不带 `v` 前缀**（语义化版本本体）；一切 `-ldflags -X main.version=` 注入值**等于 git tag（带 `v`）**。`Makefile` 默认 `VERSION ?= v1.0.0`（`VERSION=dev make build-cli` 保留开发构建），`release.yml` 的 `workflow_dispatch` 默认 tag 为 `v1.0.0`。因此 `lo-convert --version` 在未注入时输出 `1.0.0`、release 构建输出 `v1.0.0`，二者均视为正确。
 - CLI 源码内 `version` / `buildTime` / `commitHash` 均为 `var`（默认 `1.0.0` / `unknown` / `unknown`），release 构建用 `-ldflags "-X main.version=$TAG -X main.buildTime=<UTC RFC3339> -X main.commitHash=<git rev-parse HEAD>"` 注入，避免手工同步。本地等价入口：`make build-cli`（`VERSION=... make build-cli` 可指定版本）。`lo-convert --version` 或 `version` 子命令可查看三项构建信息。
@@ -16,7 +16,7 @@
 | # | 检查 | 命令 / 位置 |
 | --- | --- | --- |
 | 1 | 完整质量门 | `make check`（lint-config/build/vet/test/**race**/cover-check≥85%/lint → 0 issues） |
-| 2 | AC-012 纯 Go 约束 | `make cross`（六平台编译 + 静态检查），报告 `docs/reports/ac-012-purego.md` |
+| 2 | AC-012 纯 Go 约束 | `make cross`（六平台 `CGO_ENABLED=0` 交叉编译），记录见 `docs/reports/ac-012-purego.md` |
 | 3 | 真实 Runtime 回归 | `LO_TEST_ENDPOINT=... go test ./internal/uno ./internal/engine -run 'TestM2\|TestVersionMatrix\|TestIntegration' -count=1` |
 | 4 | 稳定性与基准（版本级发布时） | `TestStabilityConversions`（1000 次）、`TestBenchChannels`，结果更新 `docs/compatibility.md` |
 | 5 | LibreOffice 发布矩阵 | 默认分支同一候选 SHA 的 CI 通过正式版 **27.2.x + 26.8.x**。当前开发回归沿用 26.2.x + 26.8.x |
@@ -84,7 +84,7 @@ go build ./...
 | job | 状态 |
 | --- | --- |
 | `quality`（Go 1.26.x / stable） | 硬门禁 |
-| `cross`（六平台 + AC-012） | 硬门禁 |
+| `cross`（六平台 `CGO_ENABLED=0` 编译） | 硬门禁 |
 | `lo-matrix` 26.8.3.1 | 硬门禁 |
 | `lo-matrix` 26.2.7.2 | 硬门禁（2026-12-10 运行 `48538321165` 实测通过并已回填 `docs/compatibility.md` §1.2）。上游已于 2026-11-30 EOL，待 27.2.0 正式发布后按 A3 切换为 `27.2.x + 26.8.x` |
 | `windows-smoke`（Windows 真机冒烟） | 硬门禁，**run `48779221869` 实测通过**（`TestWindowsSmoke` 9.11 s、`TestWindowsSmokeSDKOwnedStaging` 1.41 s、两个 Windows 输出分支用例 PASS）；本机无 Windows 真机 |
@@ -97,6 +97,6 @@ go build ./...
 
 ## 6. 本轮交付边界
 
-- ✅ 本轮已交付：CI/release workflow、`make cross`/`make purego`、AC-012 报告、文档族、发布流程与检查清单、外部 import 冒烟方法。
+- ✅ 本轮已交付：CI/release workflow、`make cross`、AC-012 报告、文档族、发布流程与检查清单、外部 import 冒烟方法。
 - ⛔ **本轮未执行**：`git tag`、`git push`、创建 GitHub Release、向模块代理发布——这些是需维护者在发布窗口触发的外部动作。
 - ✅ 26.2.7.2 已在 GitHub Actions Ubuntu 26.04（运行 `48538321165`）通过版本矩阵与非破坏性集成验证并升级为硬门禁，实测边界与 EOL 替换策略见 `docs/compatibility.md` §1.2–§1.3。

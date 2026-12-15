@@ -97,7 +97,7 @@ jobs:
             '
       - name: make check
         run: make check
-      - name: make cross (pure-Go checks)
+      - name: make cross (CGO_ENABLED=0 cross build)
         run: make cross
       - name: Build versioned CLI binaries for all platforms
         env:

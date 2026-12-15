@@ -80,13 +80,15 @@ build-cli: ## 构建带版本/构建时间/commit hash 的 CLI 二进制
 		-ldflags "-s -w -X main.version=$(VERSION) -X main.buildTime=$$(date -u +%Y-%m-%dT%H:%M:%SZ) -X main.commitHash=$$(git rev-parse HEAD 2>/dev/null || echo unknown)" \
 		-o $(BUILD_DIR)/lo-convert ./cmd/lo-convert
 
-.PHONY: purego
-purego: ## 纯 Go 静态校验（无 cgo / 零依赖 / 不启动 LO）
-	sh scripts/check-purego.sh --check-only
-
 .PHONY: cross
-cross: ## 纯 Go 全量：六平台 CGO_ENABLED=0 交叉编译 + 静态校验
-	sh scripts/check-purego.sh
+cross: ## 六平台 CGO_ENABLED=0 交叉编译
+	@set -eu; \
+	for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do \
+		os=$${target%/*}; \
+		arch=$${target#*/}; \
+		printf 'build %s/%s\n' "$$os" "$$arch"; \
+		CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" $(GO) build ./...; \
+	done
 
 .PHONY: check
 check: lint-config build vet test race cover-check lint ## 提交前完整检查

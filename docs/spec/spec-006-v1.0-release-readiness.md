@@ -4,6 +4,7 @@
 > 文档状态：§1–11 为历史验收基线。首次发布按 §12 的扩展范围执行。
 > 生成日期：2026-12-11 | 目标分支：master | 最终检查提交：`c103a88`
 > **状态注记（2026-12-11 晚）**：W0~W8 已执行完毕；PRD-003 已修订为 v0.5（FR-02 延期至 v1.1），本规格中的「前置 W0」「PRD v0.4 冲突」均为定稿时历史描述，不再表示当前未决。CI 新增作业/`lo-matrix` 新 step 已于 2026-12-11 run `48779221869` 全绿，相关 AC 状态见 §9.4 表内注记。
+> **状态注记（2026-12-15）**：已删除 `scripts/check-purego.sh` 与 `make purego`；纯 Go 约束以 `CGO_ENABLED=0` 构建通过为准，`make cross` 仅执行六平台交叉编译。正文涉及静态检查脚本的描述保留为历史基线。
 
 ## 1. 概述
 
@@ -133,7 +134,7 @@ flowchart TD
         Q1[make check: lint-config/build/vet/test/race/cover-check≥85%/lint]
     end
     subgraph cross["cross (ubuntu)"]
-        C1[make cross: 六平台 CGO_ENABLED=0 + check-purego.sh]
+        C1[make cross: 六平台 CGO_ENABLED=0]
     end
     subgraph matrix["lo-matrix (ubuntu, 26.8.3.1 + 26.2.7.2)"]
         M1[安装官方 deb + 启动主实例 :2002]
@@ -382,7 +383,7 @@ CI 作业 `ssh-e2e`（`runs-on: ubuntu-latest`，`timeout-minutes: 20`）步骤�
 
 **W8：最终门与发布动作（FR-09）**
 
-1. 最终门（最终 HEAD）：`make check`（含 race 与 85% 覆盖率门禁）、`make cross`（六平台 + 纯 Go 静态检查）、外部 import 冒烟（含 `go mod tidy`）。
+1. 最终门（最终 HEAD）：`make check`（含 race 与 85% 覆盖率门禁）、`make cross`（六平台 `CGO_ENABLED=0` 交叉编译）、外部 import 冒烟（含 `go mod tidy`）。
 2. 任一项失败即不得发布；`windows-smoke` 与 `ssh-e2e` 同为阻断项。
 3. `git tag -s v1.0.0` + push + Release 创建由维护者在发布窗口执行，自动化不代劳。
 

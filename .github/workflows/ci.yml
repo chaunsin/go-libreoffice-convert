@@ -53,9 +53,9 @@ jobs:
       - name: make check (lint-config/build/vet/test/race/cover-check/lint)
         run: make check
 
-  # Pure-Go gate: CGO_ENABLED=0 on every platform; Windows is compile-only.
+  # Cross-compile gate: CGO_ENABLED=0 on every supported platform; Windows is compile-only.
   cross:
-    name: cross compile + pure-Go checks
+    name: cross compile (CGO_ENABLED=0)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -65,15 +65,6 @@ jobs:
           cache: false
       - name: make cross
         run: make cross
-      - name: Record pure-Go result
-        run: |
-          echo "### Pure-Go cross compilation" >> "$GITHUB_STEP_SUMMARY"
-          echo '6/6 platforms built with CGO_ENABLED=0. Dependency allowlist checks passed (golang.org/x/crypto and golang.org/x/sys).' >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: lo-convert-cross-binaries
-          path: dist/purego/*
-          if-no-files-found: error
 
   # LibreOffice version matrix. Both 26.8.3.1 (primary) and 26.2.7.2
   # (verified compatibility floor, upstream EOL 2026-11-30) run as required

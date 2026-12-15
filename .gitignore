@@ -11,7 +11,7 @@
 # Test binary, built with `go test -c`
 *.test
 
-# Generated cross-compilation artifacts (AC-012 / make cross)
+# Generated build artifacts (make build-cli, release dry-run)
 dist/
 
 # Code coverage profiles and other test artifacts

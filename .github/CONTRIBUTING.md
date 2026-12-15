@@ -43,8 +43,8 @@ make lint-config
 # 2. Check code formatting and static analysis (zero lint errors & warnings)
 make lint
 
-# 3. Pure-Go / Zero-CGO verification (100% pure Go)
-make purego
+# 3. Cross-platform CGO_ENABLED=0 build verification
+make cross
 
 # 4. Full pre-commit test & verification suite (lint-config, build, vet, unit tests, race detector, >= 85% coverage gate, lint)
 make check

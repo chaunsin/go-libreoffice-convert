@@ -167,7 +167,7 @@ FR-03 起的转换链路、池、流式、CLI 属 M2~M4，**尚未实现**，不
 | D2「SDK 不启动进程，进程重建归部署系统」 | Standalone 模式进程生命周期归 SDK（design §6.7 优雅关闭）；Remote 模式仍只重连、不管理远程进程。 |
 | A5「v1.0 零第三方依赖、go.sum 为空」 | 允许且仅允许 `golang.org/x/crypto`（SSH 用途，纯 Go、无 cgo，审计见下）；其余仍零依赖，测试仍只用标准库。 |
 
-**x/crypto 依赖审计**（A5 §4.2 #7 口径）: `golang.org/x/crypto/ssh` 与 `ssh/knownhosts` 为纯 Go 实现，无 cgo、无 Python/Java、无本地动态库、不启动 CLI；仅用于 Remote SSH 隧道。`CGO_ENABLED=0` 六平台编译与 `scripts/check-purego.sh` 需同步放行该依赖。
+**x/crypto 依赖审计**（A5 §4.2 #7 口径）: `golang.org/x/crypto/ssh` 与 `ssh/knownhosts` 为纯 Go 实现，无 cgo、无 Python/Java、无本地动态库、不启动 CLI；仅用于 Remote SSH 隧道。纯 Go 约束以 `CGO_ENABLED=0` 六平台编译验证。
 
 **当时同步的治理文档**。`AGENTS.md` 更新了模块描述、依赖与运行时约束，以及当时「高层 SDK 隐藏 UNO 引用，`uno`/`urp` 为公开底层包」的过渡边界。当前边界见 D15。
 
@@ -1436,3 +1436,14 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 - **FR-11**　`globalFlags.config` 集中选择本地或远程模式。CLI 指定 SSH 网关时要求 `host:port`，避免 `pipe://` 让连接落到本机。`preview` 和 `extract` 共用文件参数解析。版本探测失败仍输出构建信息，单元测试使用无效配置和模拟 Runtime 覆盖两种失败路径。
 
 [本机验证记录](compatibility.md#bounded-stream-reconnect-2026-12-13)覆盖两个 Go 版本、两个 LibreOffice 版本和六平台纯 Go 构建。§6.30 的首次发布门槛保持不变。
+
+<a id="purego-simplification-2026-12-15"></a>
+
+### 6.32 纯 Go 检查简化（2026-12-15）
+
+用户决定删除纯 Go 静态检查脚本及其相关操作，只保留 `CGO_ENABLED=0` 构建通过作为纯 Go 约束验证，不维护复杂脚本逻辑。
+
+- 删除 `scripts/check-purego.sh`；`Makefile` 移除 `purego` 目标，`cross` 简化为六平台 `CGO_ENABLED=0 go build ./...` 循环（不再执行静态检查，不再输出 `dist/purego/` 产物）。
+- `.github/workflows/ci.yml` 的 `cross` 作业更名为 `cross compile (CGO_ENABLED=0)`，仅运行 `make cross`，移除纯 Go 结果摘要与交叉编译产物上传；`.github/workflows/release.yml` 对应步骤名称同步调整，作业名正则仍匹配。
+- 文档同步：`AGENTS.md`、`.github/CONTRIBUTING.md`、`README.md`、`CHANGELOG.md`、`.gitignore`（注释）、`docs/architecture.md`、`docs/deployment.md`、`docs/release.md`、`docs/design-landing.md`（状态注记）、`docs/compatibility.md`（状态注记）、`docs/reports/ac-012-purego.md`（状态注记）、`docs/prd/prd-001-go-libreoffice-uno-urp-converter.md`（A5）、`docs/prd/prd-003-v1.0-release-readiness.md`、`docs/spec/spec-004-m5-release.md` 与 `docs/spec/spec-006-v1.0-release-readiness.md`（状态注记）。历史规格、报告与决策记录中的旧条目保留为决策时基线。
+- 验证：`make build`、`make cross`、`make check` 通过；workflow YAML 语法校验通过。

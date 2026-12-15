@@ -71,10 +71,9 @@
 | 命令 | 结果 |
 | --- | --- |
 | `make check`（lint-config/build/vet/test/race/cover-check/lint） | PASS，0 issues |
-| `make cross`（六平台 `CGO_ENABLED=0` + AC-012 静态检查） | PASS |
-| `make purego`（AC-012 静态检查） | PASS |
+| `make cross`（六平台 `CGO_ENABLED=0` 交叉编译） | PASS |
 
-AC-012 逐项见 `docs/reports/ac-012-purego.md`（D14 修订：第三方依赖仅限 `golang.org/x/crypto`；转换路径不启动 LO，Standalone Runtime 除外）。
+AC-012 记录见 `docs/reports/ac-012-purego.md`（D14 修订：第三方依赖仅限 `golang.org/x/crypto`；转换路径不启动 LO，Standalone Runtime 除外）。**状态注记（2026-12-15）**：已删除静态检查脚本与 `make purego`，纯 Go 约束以 `CGO_ENABLED=0` 构建通过为准，`make cross` 仅执行六平台交叉编译。
 
 ### 5.2 单元 / 契约验收 — 无需 LibreOffice
 

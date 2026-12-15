@@ -175,7 +175,7 @@ lo-convert --version
 | **部署与运维** | [部署契约](docs/deployment.md) | 实例启动参数、隔离 Profile 配置、端口安全与环境约定 |
 | | [版本兼容性说明](docs/compatibility.md) | 版本测试矩阵、长稳测试验证结果与环境要求 |
 | | [性能基准报告](docs/reports/m4-bench-report.md) | 并发转换吞吐量、延迟表现与基准测试数据 |
-| | [纯 Go 验证报告](docs/reports/ac-012-purego.md) | 跨平台静态编译与依赖纯净度验证 |
+| | [纯 Go 验证报告](docs/reports/ac-012-purego.md) | 跨平台 `CGO_ENABLED=0` 编译与纯 Go 约束记录 |
 | | [M6 交互处理器报告](docs/reports/m6-interaction-report.md) | URP 双向回调实测、CFB 兜底基准与密码误判修复 |
 | | [M6 跨项目调研](docs/reports/m6-interaction-research.md) | 上游转换工具的密码处理与 M6 选型依据 |
 | **需求与规格** | [PRD-002 交互处理器](docs/prd/prd-002-interaction-handler.md) | 双向交互能力需求、AC-031~040 与文档同步清单 |
@@ -195,7 +195,7 @@ lo-convert --version
 # 运行完整质量门禁（配置校验、构建、静态分析、单元测试、数据竞争检测、覆盖率门禁与代码检查）
 make check
 
-# 验证六平台静态交叉编译与纯 Go 规范检查
+# 验证六平台 CGO_ENABLED=0 交叉编译
 make cross
 ```
 
