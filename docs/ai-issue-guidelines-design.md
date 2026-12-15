@@ -34,7 +34,6 @@ flowchart TD
         A1["AGENTS.md (通用 Agent 标准，极简路径引用防膨胀)"]
         A2["CLAUDE.md (软链接 -> AGENTS.md)"]
         A3[".github/copilot-instructions.md (独立实体，路径引用规范，支持个性化扩展)"]
-        A4[".cursor/rules/issue-protocol.mdc (Cursor 专用按需规则)"]
     end
 
     subgraph Layer2["第 2 层：标准规范与模板实体 (单一真实源 SSOT)"]
@@ -93,7 +92,7 @@ flowchart TD
 
 ## 3. 软链接与路径引用（Path Reference）协同拓扑策略
 
-为兼顾**跨工具生态兼容性**、**单一真实源 (SSOT)** 与**避免 Token 上下文膨胀**，项目采用“物理实体集中 + 路径引用 + 按需规则”的协同拓扑，避免生硬全量软链接带来的弊端。
+为兼顾**跨工具生态兼容性**、**单一真实源 (SSOT)** 与**避免 Token 上下文膨胀**，项目采用“物理实体集中 + 路径引用”的协同拓扑，避免生硬全量软链接带来的弊端。
 
 ### 3.1 拓扑架构设计
 
@@ -110,9 +109,6 @@ flowchart TD
 │   │   └── *.yml                          (5 种场景化 Issue 模板)
 │   └── workflows/
 │       └── issue-validator.yml            (自动化校验闭环工作流)
-└── .cursor/
-    └── rules/
-        └── issue-protocol.mdc             (Cursor 专用按需规则，声明 alwaysApply: false，路径引用 ISSUE_GUIDELINES.md)
 ```
 
 ### 3.2 规避 Token 重复加载与指令解耦三原则
@@ -124,9 +120,9 @@ flowchart TD
    - `.github/copilot-instructions.md` **不采用符号软链接**绑定 `AGENTS.md`，而是作为物理独立文件存在；
    - 通过标准的相对路径 Markdown 链接引用 `../AGENTS.md` 与 `ISSUE_GUIDELINES.md`；
    - 该设计为后续增加 GitHub Copilot 的个性化指令（如针对 Copilot Chat、Workspace、PR Code Review 等特定上下文提示词）预留了完全独立的扩展空间，避免强行软链导致个性化设置污染通用规则。
-3. **Cursor 差异化按需加载原则（避免全量双读）**：
-   - Cursor 默认会读取根目录的 `AGENTS.md`。若在 `.cursor/rules/` 下再软链接整个 `AGENTS.md`，会导致 Cursor 在每次提问时**双重装载完全一致的大文件**，极度浪费上下文 Token。
-   - **解决方案**：`.cursor/rules/` 不软链根目录主文件，而是放置针对 Issue 的独立按需规则文件（`.cursor/rules/issue-protocol.mdc`），配置 `alwaysApply: false` 与语义 description。仅在用户发起提单或 Issue 维护时按需调起，日常编码 0 Token 消耗。
+3. **Cursor 复用通用入口原则（不设专用规则，避免冗余）**：
+   - Cursor 原生读取根目录的 `AGENTS.md`，其中已包含指向 `.github/ISSUE_GUIDELINES.md` 的前置协议指示，与 Cursor 专用规则承载的信息完全重复；
+   - 因此在 `.cursor/rules/` 下不再维护 Issue 专用规则（原 `.cursor/rules/issue-protocol.mdc` 已移除），避免同一引导在同一工具中重复定义、产生维护分歧，同时日常编码 0 额外 Token 消耗。
 
 ---
 
@@ -141,12 +137,11 @@ flowchart TD
 | 5 | `.github/ISSUE_TEMPLATE/config.yml` | 更新 | 在 `contact_links` 中增加指向 `ISSUE_GUIDELINES.md` 的指引入口 |
 | 6 | `.github/workflows/issue-validator.yml` | 新增 | 自动化检验 Issue 完整性并引导 AI 修复的 GitHub Actions 闭环工作流 |
 | 7 | `.github/CONTRIBUTING.md` | 新增 | 开源协作准则与 AI 索引指引（包含质量门禁与规范跳转） |
-| 8 | `.cursor/rules/issue-protocol.mdc` | 新增 | Cursor 专用按需规则（避免全量双读 AGENTS.md，声明 alwaysApply: false） |
 
 ---
 
 ## 5. 验收标准
 
-1. **链接与可达性**：所有软链接（`CLAUDE.md`）及各入口文件的相对路径引用（`copilot-instructions.md`, `issue-protocol.mdc`, `AGENTS.md`）在本地与各端环境中均能正确解析并定位目标文件；
+1. **链接与可达性**：所有软链接（`CLAUDE.md`）及各入口文件的相对路径引用（`copilot-instructions.md`, `AGENTS.md`）在本地与各端环境中均能正确解析并定位目标文件；
 2. **质量门禁验证**：执行 `make check`，确保代码风格、静态检查、纯 Go 约束不受新增文档和配置影响；
 3. **Agent 感知验证**：模拟 AI 提单指令时，AI 能正确命中 `AGENTS.md` 中的前置规则并主动发起对 `.github/ISSUE_GUIDELINES.md` 的读取。
