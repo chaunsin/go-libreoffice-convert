@@ -130,7 +130,7 @@ func TestGlobalUsage(t *testing.T) {
 	})
 
 	for _, exp := range []string{
-		"Usage:\n  lo-convert [global flags] <command> [command flags]",
+		"Usage:\n  loctl [global flags] <command> [command flags]",
 		"-e, --endpoint",
 		"--remote",
 		"pipe://NAME",
@@ -400,7 +400,78 @@ func TestHelpExitsZero(t *testing.T) {
 	}
 }
 
-// TestHelpCommand verifies `lo-convert help` and `lo-convert help <command>`,
+// TestFlagParseErrorsUseLoctlPrefix checks that flag parsing failures follow
+// the CLI error contract: a single "loctl: " prefix followed by the command
+// usage, while help output stays unprefixed.
+func TestFlagParseErrorsUseLoctlPrefix(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"global unknown flag", []string{"--no-such-flag"}, "flag provided but not defined: -no-such-flag"},
+		{"global missing value", []string{"--endpoint"}, "flag needs an argument: -endpoint"},
+		{"global invalid value", []string{"--timeout", "banana", "health"}, `invalid value "banana" for flag -timeout`},
+		{"convert unknown flag", []string{"convert", "--no-such-flag"}, "flag provided but not defined: -no-such-flag"},
+		{"batch unknown flag", []string{"batch", "--no-such-flag"}, "flag provided but not defined: -no-such-flag"},
+		{"serve unknown flag", []string{"serve", "--no-such-flag"}, "flag provided but not defined: -no-such-flag"},
+		{"serve missing value", []string{"serve", "--listen"}, "flag needs an argument: -listen"},
+		{"serve invalid value", []string{"serve", "--workers=abc"}, `invalid value "abc" for flag -workers`},
+		{"filters unknown flag", []string{"filters", "--no-such-flag"}, "flag provided but not defined: -no-such-flag"},
+		{"health unknown flag", []string{"health", "--no-such-flag"}, "flag provided but not defined: -no-such-flag"},
+		{"version unknown flag", []string{"version", "--no-such-flag"}, "flag provided but not defined: -no-such-flag"},
+		{"preview unknown flag", []string{"preview", "--no-such-flag"}, "flag provided but not defined: -no-such-flag"},
+		{"extract unknown flag", []string{"extract", "--no-such-flag"}, "flag provided but not defined: -no-such-flag"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var code int
+
+			stderr := captureStderr(t, func() { code = run(tc.args) })
+
+			if code != exitUsage {
+				t.Fatalf("run(%v) = %d, want %d", tc.args, code, exitUsage)
+			}
+
+			if !strings.HasPrefix(stderr, "loctl: ") {
+				t.Fatalf("stderr = %q, want loctl prefix", stderr)
+			}
+
+			if strings.HasPrefix(stderr, "loctl: loctl:") {
+				t.Fatalf("stderr = %q, has duplicated loctl prefix", stderr)
+			}
+
+			if !strings.Contains(stderr, tc.want) {
+				t.Errorf("stderr = %q, want substring %q", stderr, tc.want)
+			}
+
+			if !strings.Contains(stderr, "Usage:") {
+				t.Errorf("stderr = %q, want usage after parse error", stderr)
+			}
+		})
+	}
+
+	for _, args := range [][]string{{"--help"}, {"convert", "--help"}, {"serve", "-h"}} {
+		var code int
+
+		stderr := captureStderr(t, func() { code = run(args) })
+
+		if code != exitOK {
+			t.Errorf("run(%v) = %d, want %d", args, code, exitOK)
+		}
+
+		if strings.HasPrefix(stderr, "loctl: ") {
+			t.Errorf("help for %v printed error prefix: %q", args, stderr)
+		}
+
+		if !strings.Contains(stderr, "Usage:") {
+			t.Errorf("help for %v missing usage, got %q", args, stderr)
+		}
+	}
+}
+
+// TestHelpCommand verifies `loctl help` and `loctl help <command>`,
 // as well as error handling for unknown commands.
 func TestHelpCommand(t *testing.T) {
 	tests := []struct {
@@ -414,7 +485,7 @@ func TestHelpCommand(t *testing.T) {
 			args:     []string{"help"},
 			wantCode: exitOK,
 			mustHave: []string{
-				"Usage:\n  lo-convert [global flags] <command> [command flags]",
+				"Usage:\n  loctl [global flags] <command> [command flags]",
 				"-h, --help",
 				"help     [command]                    display help for a command",
 				"--store-options",
@@ -425,7 +496,7 @@ func TestHelpCommand(t *testing.T) {
 			args:     []string{"help", "convert"},
 			wantCode: exitOK,
 			mustHave: []string{
-				"Usage:\n  lo-convert convert SRC DST --format F [flags]",
+				"Usage:\n  loctl convert SRC DST --format F [flags]",
 				"--store-options",
 			},
 		},
@@ -434,7 +505,7 @@ func TestHelpCommand(t *testing.T) {
 			args:     []string{"help", "batch"},
 			wantCode: exitOK,
 			mustHave: []string{
-				"Usage:\n  lo-convert batch --format F [flags] FILE...",
+				"Usage:\n  loctl batch --format F [flags] FILE...",
 				"--store-options",
 			},
 		},
@@ -442,20 +513,20 @@ func TestHelpCommand(t *testing.T) {
 			name:     "help filters",
 			args:     []string{"help", "filters"},
 			wantCode: exitOK,
-			mustHave: []string{"Usage:\n  lo-convert filters"},
+			mustHave: []string{"Usage:\n  loctl filters"},
 		},
 		{
 			name:     "help capabilities alias",
 			args:     []string{"help", "capabilities"},
 			wantCode: exitOK,
-			mustHave: []string{"Usage:\n  lo-convert filters"},
+			mustHave: []string{"Usage:\n  loctl filters"},
 		},
 		{
 			name:     "help health",
 			args:     []string{"help", "health"},
 			wantCode: exitOK,
 			mustHave: []string{
-				"Usage:\n  lo-convert health",
+				"Usage:\n  loctl health",
 				"Global flags such as -e/--endpoint and -t/--timeout must precede the",
 			},
 		},
@@ -464,7 +535,7 @@ func TestHelpCommand(t *testing.T) {
 			args:     []string{"help", "version"},
 			wantCode: exitOK,
 			mustHave: []string{
-				"Usage:\n  lo-convert version",
+				"Usage:\n  loctl version",
 				"Global flags such as -e/--endpoint must precede the subcommand",
 			},
 		},
@@ -472,27 +543,27 @@ func TestHelpCommand(t *testing.T) {
 			name:     "help help",
 			args:     []string{"help", "help"},
 			wantCode: exitOK,
-			mustHave: []string{"Usage:\n  lo-convert help [command]"},
+			mustHave: []string{"Usage:\n  loctl help [command]"},
 		},
 		{
 			name:     "help flag -h",
 			args:     []string{"help", "-h"},
 			wantCode: exitOK,
-			mustHave: []string{"Usage:\n  lo-convert help [command]"},
+			mustHave: []string{"Usage:\n  loctl help [command]"},
 		},
 		{
 			name:     "help flag --help",
 			args:     []string{"help", "--help"},
 			wantCode: exitOK,
-			mustHave: []string{"Usage:\n  lo-convert help [command]"},
+			mustHave: []string{"Usage:\n  loctl help [command]"},
 		},
 		{
 			name:     "help unknown command",
 			args:     []string{"help", "unknown"},
 			wantCode: exitUsage,
 			mustHave: []string{
-				`lo-convert: unknown command "unknown"`,
-				"Usage:\n  lo-convert [global flags] <command> [command flags]",
+				`loctl: unknown command "unknown"`,
+				"Usage:\n  loctl [global flags] <command> [command flags]",
 			},
 		},
 	}
@@ -521,7 +592,7 @@ func TestHelpCommand(t *testing.T) {
 func TestHelpUsage(t *testing.T) {
 	out := captureStderr(t, helpUsage)
 	for _, exp := range []string{
-		"Usage:\n  lo-convert help [command]",
+		"Usage:\n  loctl help [command]",
 		"-h, --help",
 		"Display help for a command.",
 	} {
@@ -537,8 +608,8 @@ func TestCloseConverter(t *testing.T) {
 	stderr := captureStderr(t, func() {
 		closeConverter(&fakeConverterClient{closeErr: errors.New("close failed")})
 	})
-	if !strings.Contains(stderr, "close failed") {
-		t.Fatalf("stderr = %q, want close failure", stderr)
+	if stderr != "loctl: close failed\n" {
+		t.Fatalf("stderr = %q, want loctl-prefixed close failure", stderr)
 	}
 
 	stderr = captureStderr(t, func() {

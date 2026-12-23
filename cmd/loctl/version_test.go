@@ -29,7 +29,7 @@ func TestBuildInfo(t *testing.T) {
 	got := buildInfo()
 
 	for _, want := range []string{
-		"lo-convert (go-libreoffice-convert) v1.2.3",
+		"loctl (go-libreoffice-convert) v1.2.3",
 		"build_time: 2026-11-15T07:46:09Z",
 		"commit: 0123456789abcdef0123456789abcdef01234567",
 	} {
@@ -62,7 +62,7 @@ func TestVersionFlagPrecedence(t *testing.T) {
 func TestVersionUsage(t *testing.T) {
 	out := captureStderr(t, versionUsage)
 	for _, exp := range []string{
-		"Usage:\n  lo-convert version",
+		"Usage:\n  loctl version",
 		"-h, --help",
 		"Print version and runtime info.",
 		"Global flags such as -e/--endpoint must precede the subcommand",

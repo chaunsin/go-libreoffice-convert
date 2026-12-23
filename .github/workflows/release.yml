@@ -5,8 +5,12 @@ name: Release
 
 # Go Module publishing needs nothing beyond the tag: the module proxy resolves
 # github.com/chaunsin/go-libreoffice-convert directly from the tag. This
-# workflow only builds and attaches the CLI binaries (the CLI ships with the
-# SDK under the same tag).
+# workflow validates the tag and the required CI matrix, re-runs
+# `make check`/`make cross`, and then lets GoReleaser (.goreleaser.yaml) build,
+# archive, checksum and publish the loctl binaries shipped with the SDK under
+# the same tag. A tag push runs `goreleaser release --clean`; workflow_dispatch
+# runs a dry run on a local-only tag (`release --skip=publish --clean`) and
+# uploads the archives as workflow artifacts without creating a Release.
 on:
   push:
     tags: ['v*']
@@ -26,7 +30,7 @@ permissions:
 
 jobs:
   release:
-    name: build + publish CLI binaries
+    name: publish loctl binaries (GoReleaser)
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -41,12 +45,8 @@ jobs:
         with:
           go-version: 'stable'
           cache: false
-      - name: Install golangci-lint v2.15.0
-        run: |
-          # master's install.sh is stale: its checksum grep also matches the .tar.gz.sbom.json asset.
-          curl -sSfL https://golangci-lint.run/install.sh \
-            | sh -s -- -b "$(go env GOPATH)/bin" v2.15.0
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Install golangci-lint
+        run: make lint-install
       - name: Resolve tag
         id: tag
         env:
@@ -99,46 +99,67 @@ jobs:
         run: make check
       - name: make cross (CGO_ENABLED=0 cross build)
         run: make cross
-      - name: Build versioned CLI binaries for all platforms
-        env:
-          TAG: ${{ steps.tag.outputs.tag }}
+      - name: Tag candidate commit locally (dry-run)
+        if: github.event_name == 'workflow_dispatch'
         run: |
           set -euo pipefail
-          mkdir -p dist/release
-          build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          commit_hash=$(git rev-parse HEAD)
-          ldflags="-s -w -X main.version=${TAG} -X main.buildTime=${build_time} -X main.commitHash=${commit_hash}"
-          echo "build identity: ${TAG} / ${build_time} / ${commit_hash}"
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
-            os=${target%/*}
-            arch=${target#*/}
-            ext=""
-            if [ "$os" = "windows" ]; then ext=".exe"; fi
-            name="lo-convert-${TAG}-${os}-${arch}"
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build \
-              -trimpath -ldflags "$ldflags" \
-              -o "dist/release/${name}${ext}" ./cmd/lo-convert
-            if [ "$os" = "windows" ]; then
-              (cd dist/release && zip -q "${name}.zip" "${name}.exe" && rm "${name}.exe")
-            else
-              tar -czf "dist/release/${name}.tar.gz" -C dist/release "${name}"
-              rm "dist/release/${name}"
-            fi
-          done
-          (cd dist/release && sha256sum * > SHA256SUMS)
-          ls -la dist/release
-      - name: Create GitHub Release
+          git tag -f "${{ steps.tag.outputs.tag }}" HEAD
+      - name: Check for an existing Release
+        id: existing_release
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          gh release create "$TAG" dist/release/* \
-            --title "$TAG" --generate-notes --verify-tag
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish release with GoReleaser
+        id: publish
+        if: github.event_name == 'push'
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GORELEASER_CURRENT_TAG: ${{ steps.tag.outputs.tag }}
+      - name: Build dry-run artifacts with GoReleaser
+        if: github.event_name == 'workflow_dispatch'
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --skip=publish --clean
+        env:
+          GORELEASER_CURRENT_TAG: ${{ steps.tag.outputs.tag }}
       - name: Upload dry-run archives
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
         with:
-          name: lo-convert-${{ steps.tag.outputs.tag }}-${{ steps.tag.outputs.sha }}
-          path: dist/release/
+          name: loctl-${{ steps.tag.outputs.tag }}-${{ steps.tag.outputs.sha }}
+          path: |
+            dist/goreleaser/*.tar.gz
+            dist/goreleaser/*.zip
+            dist/goreleaser/SHA256SUMS
           if-no-files-found: error
+      - name: Delete partial GitHub Release after failed publish
+        if: failure() && github.event_name == 'push' && steps.publish.outcome == 'failure' && steps.existing_release.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$TAG" ]]; then
+            echo "No tag resolved; nothing to clean up"
+            exit 0
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
+          else
+            echo "No release found for $TAG; nothing to clean up"
+          fi

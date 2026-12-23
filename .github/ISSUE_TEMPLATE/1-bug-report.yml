@@ -21,7 +21,7 @@ body:
       description: "Which component is affected? / 出现问题的组件是 SDK 还是 CLI 命令行工具？"
       options:
         - "SDK (Go Library / loconvert)"
-        - "CLI (lo-convert binary)"
+        - "CLI (loctl binary)"
         - "Both / Core Engine (两者皆有 / 核心引擎)"
     validations:
       required: true
@@ -42,7 +42,7 @@ body:
       description: "Step-by-step instructions to reproduce the issue / 详细复现步骤"
       placeholder: |
         1. For SDK: Call loconvert.Convert() with ...
-           For CLI: Run `lo-convert convert -i input.docx -o output.pdf ...`
+           For CLI: Run `loctl convert --format pdf input.docx output.pdf`
         2. See error ...
     validations:
       required: true
@@ -76,7 +76,7 @@ body:
         }
 
         # Or for CLI:
-        lo-convert convert --input document.docx --output document.pdf --runtime standalone
+        loctl convert --format pdf document.docx document.pdf
     validations:
       required: false
 
@@ -106,7 +106,7 @@ body:
       label: "Environment Information / 环境信息"
       description: "Please provide detailed environment information / 请提供详细的运行环境信息"
       value: |
-        - **Component Version**: (SDK version/commit or `lo-convert --version`)
+        - **Component Version**: (SDK version/commit or `loctl --version`)
         - **OS & Arch**: (e.g. Linux amd64, macOS arm64, Windows x64)
         - **Go Version**: (e.g. `go version`, if using SDK)
         - **LibreOffice Version**: (e.g. `soffice --version`)

@@ -55,7 +55,7 @@ func warnUnusedInteractionLog(path, policy string) {
 	}
 
 	_, _ = fmt.Fprintf(os.Stderr,
-		"lo-convert: --interaction-log is only written with --interaction-policy=observe; ignoring %q\n", path)
+		"loctl: --interaction-log is only written with --interaction-policy=observe; ignoring %q\n", path)
 }
 
 // writeInteractionLog writes the observed events (de-identified) to path. It is

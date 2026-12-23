@@ -153,7 +153,7 @@ M4 按块申请暂存配额。实测总配额 8 KiB、并发两个各 5 KiB 输�
 
 ## 4. 质量门
 
-`make check`（lint-config / build / vet / test / **race** / **cover-check ≥85%** / lint）→ **0 issues**；真实 Runtime 集成 race、M3 回归与全部 M4 套件均通过。唯一直接第三方依赖为 `golang.org/x/crypto`（SSH transport；间接依赖 `golang.org/x/sys`）、`CGO_ENABLED=0` 约束未改动（AC-012 属 M5）。
+`make check`（lint-config / build / test（含 **race**）/ **cover-check ≥85%** / lint）→ **0 issues**；真实 Runtime 集成 race、M3 回归与全部 M4 套件均通过。唯一直接第三方依赖为 `golang.org/x/crypto`（SSH transport；间接依赖 `golang.org/x/sys`）、`CGO_ENABLED=0` 约束未改动（AC-012 属 M5）。
 
 **M5 补充（2026-11-15，2026-12-11 更新）** AC-012 已由 `make cross` 本机与 CI 验证（六平台 `CGO_ENABLED=0` 交叉编译），记录见 `docs/reports/ac-012-purego.md`。26.2.7.2 实测结果已回填 §1.2，CI 矩阵中的 26.8.3.1 与 26.2.7.2 现均为硬门禁。（2026-12-15：静态检查脚本与 `make purego` 已移除，纯 Go 约束以 `CGO_ENABLED=0` 构建通过为准。）
 

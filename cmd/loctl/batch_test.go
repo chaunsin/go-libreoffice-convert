@@ -297,7 +297,7 @@ func TestBatchFlagShorthandAndPrecedence(t *testing.T) {
 func TestBatchUsage(t *testing.T) {
 	out := captureStderr(t, batchUsage)
 	for _, exp := range []string{
-		"Usage:\n  lo-convert batch --format F [flags] FILE...",
+		"Usage:\n  loctl batch --format F [flags] FILE...",
 		"-f, --format F",
 		"-n, --filter N",
 		"-o, --outdir D",

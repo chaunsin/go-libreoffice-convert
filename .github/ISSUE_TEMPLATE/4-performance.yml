@@ -21,7 +21,7 @@ body:
       description: "Which component is affected? / 出现性能问题的组件是 SDK 还是 CLI 命令行工具？"
       options:
         - "SDK (Go Library / loconvert)"
-        - "CLI (lo-convert binary)"
+        - "CLI (loctl binary)"
         - "Both / Core Engine (两者皆有 / 核心引擎)"
     validations:
       required: true
@@ -70,7 +70,7 @@ body:
       label: "Hardware & Environment / 机器与环境规格"
       description: "CPU cores, RAM, OS, Go version, LibreOffice version / CPU 核心数、内存大小、系统及软件版本"
       value: |
-        - **Component Version**: (SDK version/commit or `lo-convert --version`)
+        - **Component Version**: (SDK version/commit or `loctl --version`)
         - **CPU & Cores**: 
         - **RAM (Total & Allocated)**: 
         - **OS & Arch**: 

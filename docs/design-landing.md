@@ -6,6 +6,8 @@
 
 > **历史快照状态（2026-12-15）**：本文记录 2026-11-15 首轮落地（D14/D15）时的对照结果，后续多项偏差已关闭或变更，不再代表当前实现。现行事实以 `docs/architecture.md`、`docs/sdk-guide.md`、`docs/compatibility.md` 与 `docs/spec/spec-006-v1.0-release-readiness.md` §12 为准，主要包括：
 >
+> **状态注记（2026-12-23）**：当前 `make check` 已移除独立 `vet` 目标，静态分析由仓库锁定版本的 `golangci-lint` 统一承担；`make test` 现执行 `go test -race ./...`，独立 `race` 步骤已合并。本文中的质量门命令保留为历史快照。
+>
 > - 公共 API 已在 §8 列出的方法之外增加 `NewWithContext`、`ConvertBatch`/`ConvertStream`/`ConvertIter`、`Runtime`/`RefreshCapabilities`/`Metrics`/`WritePrometheus`、`Preview`/`ExtractText`；`Config` 增加 `Limits`/`Stream`/`Health`/`Reconnect`/`Retry`/`CapabilityRefreshInterval`，`Endpoint` 支持独立 `Transport`（含 `pipe://` 地址）与 `Metadata`，`Standalone.Metadata`/`Endpoint.Metadata` 可回填 `BuildID`/`Platform`。
 > - 公共 `ErrorCode` 为 22 个（含 `WRONG_PASSWORD`）；`Request.Options` 已移除，`Request.ReadOnly` 未设置时默认 `true`。
 > - `PoolConfig.MaxMemoryBytes`（Standalone RSS 回收）已实现，Remote 拒绝非零值。
@@ -32,7 +34,7 @@
 | Worker Pool | 有界队列 + 回收 + 状态机 | `internal/worker/`（原 `pool/`） |
 | UNO Bridge | 只依赖 `net.Conn` | `internal/uno/`（原 `uno/`） |
 | URP 协议 | 纯 Go 二进制协议 | `internal/urp/`（原 `urp/`） |
-| CLI | 既有入口 | `cmd/lo-convert/` |
+| CLI | 既有入口 | `cmd/loctl/` |
 
 **目录结构（§16）**：按决策 3 完全迁入 `internal/`，引擎四层不再公开；根包 `loconvert` 与 `transport/` 是仅有的公共表面。分层依赖方向与设计一致：`loconvert → internal/runtime → transport`，引擎侧 `loconvert → internal/engine → internal/worker → internal/uno → internal/urp`，UNO Bridge 不反向依赖 Transport（见 §5）。
 

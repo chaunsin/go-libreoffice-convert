@@ -249,7 +249,7 @@ func TestConvertFlagShorthandAndPrecedence(t *testing.T) {
 func TestConvertUsage(t *testing.T) {
 	out := captureStderr(t, convertUsage)
 	for _, exp := range []string{
-		"Usage:\n  lo-convert convert SRC DST --format F [flags]",
+		"Usage:\n  loctl convert SRC DST --format F [flags]",
 		"-f, --format F",
 		"-n, --filter N",
 		"-r, --read-only",
@@ -282,25 +282,25 @@ func TestConvertFailureLine(t *testing.T) {
 			name: "nil result keeps original line",
 			res:  nil,
 			err:  plain,
-			want: "lo-convert: convert in.docx: INTERNAL_ERROR: boom\n",
+			want: "loctl: convert in.docx: INTERNAL_ERROR: boom\n",
 		},
 		{
 			name: "failed keeps original line",
 			res:  &loconvert.Result{Status: loconvert.TaskFailed},
 			err:  typed,
-			want: fmt.Sprintf("lo-convert: convert in.docx: %s: %v\n", loconvert.ErrDocumentExport, typed),
+			want: fmt.Sprintf("loctl: convert in.docx: %s: %v\n", loconvert.ErrDocumentExport, typed),
 		},
 		{
 			name: "canceled keeps original line",
 			res:  &loconvert.Result{Status: loconvert.TaskCanceled},
 			err:  typed,
-			want: fmt.Sprintf("lo-convert: convert in.docx: %s: %v\n", loconvert.ErrDocumentExport, typed),
+			want: fmt.Sprintf("loctl: convert in.docx: %s: %v\n", loconvert.ErrDocumentExport, typed),
 		},
 		{
 			name: "unknown appends status marker",
 			res:  &loconvert.Result{Status: loconvert.TaskUnknown},
 			err:  typed,
-			want: fmt.Sprintf("lo-convert: convert in.docx: %s: %v (status=unknown)\n", loconvert.ErrDocumentExport, typed),
+			want: fmt.Sprintf("loctl: convert in.docx: %s: %v (status=unknown)\n", loconvert.ErrDocumentExport, typed),
 		},
 	}
 

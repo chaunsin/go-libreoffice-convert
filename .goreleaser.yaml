@@ -1,0 +1,80 @@
+# Copyright (c) 2026 chaunsin
+# SPDX-License-Identifier: Apache-2.0
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+version: 2
+
+project_name: loctl
+
+# Keep GoReleaser artifacts isolated from `make build-cli` (dist/bin).
+dist: ./dist/goreleaser
+
+builds:
+  - main: ./cmd/loctl
+    binary: loctl
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    goos:
+      - linux
+      - windows
+      - darwin
+      - freebsd
+      - openbsd
+      - netbsd
+    goarch:
+      - amd64
+      - arm
+      - arm64
+      - 386
+      - s390x
+      - ppc64
+      - riscv64
+      - ppc64le
+      - mips
+      - mipsle
+      - mips64
+      - mips64le
+      - loong64
+    goamd64:
+      - v1
+    goarm:
+      - "6"
+    goarm64:
+      - v8.0
+    gomips:
+      - hardfloat
+    go386:
+      - sse2
+    goppc64:
+      - power8
+    goriscv64:
+      - rva22u64
+    ldflags:
+      - -s -w -X main.version={{ .Tag }} -X main.buildTime={{ .CommitDate }} -X main.commitHash={{ .FullCommit }}
+
+archives:
+  - formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: 'loctl_{{ .Version }}_{{ title .Os }}_{{ if eq .Arch "amd64" }}x86_64{{ else if eq .Arch "386" }}i386{{ else }}{{ .Arch }}{{ end }}{{ if .Arm }}v{{ .Arm }}{{ end }}'
+    files:
+      - LICENSE*
+
+checksum:
+  name_template: SHA256SUMS
+  algorithm: sha256
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - "^ci:"
+
+# release uses GoReleaser defaults (non-draft, non-prerelease).

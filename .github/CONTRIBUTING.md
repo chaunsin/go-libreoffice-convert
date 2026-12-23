@@ -37,19 +37,22 @@ Please do not open blank issues. All automated submissions must adhere to the re
 Every pull request must strictly pass our non-negotiable quality gates before merging:
 
 ```bash
-# 1. Verify golangci-lint configuration
+# 1. Install the repository-pinned golangci-lint version
+make lint-install
+
+# 2. Verify golangci-lint configuration
 make lint-config
 
-# 2. Check code formatting and static analysis (zero lint errors & warnings)
+# 3. Check code formatting and static analysis (zero lint errors & warnings)
 make lint
 
-# 3. Cross-platform CGO_ENABLED=0 build verification
+# 4. Cross-platform CGO_ENABLED=0 build verification
 make cross
 
-# 4. Full pre-commit test & verification suite (lint-config, build, vet, unit tests, race detector, >= 85% coverage gate, lint)
+# 5. Full pre-commit test & verification suite (lint-config, build, unit tests with race detector, >= 85% coverage gate, lint)
 make check
 
-# 5. Generate local coverage.out report excluding examples/ (threshold enforced by make cover-check / make check)
+# 6. Generate local coverage.out report excluding examples/ (threshold enforced by make cover-check / make check)
 make cover
 ```
 

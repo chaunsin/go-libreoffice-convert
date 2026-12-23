@@ -15,7 +15,7 @@ import (
 func TestHealthUsage(t *testing.T) {
 	out := captureStderr(t, healthUsage)
 	for _, exp := range []string{
-		"Usage:\n  lo-convert health",
+		"Usage:\n  loctl health",
 		"-h, --help",
 		"Check LibreOffice endpoint health.",
 		"Global flags such as -e/--endpoint and -t/--timeout must precede the",

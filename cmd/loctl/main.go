@@ -1,21 +1,21 @@
 // Copyright (c) 2026 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
-// Command lo-convert drives the go-libreoffice-convert SDK from a shell. By
+// Command loctl drives the go-libreoffice-convert SDK from a shell. By
 // default it discovers and manages its own local LibreOffice (standalone mode);
 // pass --remote to connect to an already-running headless URP instance instead.
 //
 // Usage:
 //
-//	lo-convert [global flags] convert SRC DST -f F [-n N]
-//	lo-convert [global flags] batch -f F [-o D] FILE...
-//	lo-convert [global flags] filters
-//	lo-convert [global flags] health
-//	lo-convert [global flags] serve [--listen IP:port] [--workers N]
-//	lo-convert [global flags] preview SOURCE PREVIEW.pdf
-//	lo-convert [global flags] extract SOURCE
-//	lo-convert [global flags] version
-//	lo-convert help [command]
+//	loctl [global flags] convert SRC DST -f F [-n N]
+//	loctl [global flags] batch -f F [-o D] FILE...
+//	loctl [global flags] filters
+//	loctl [global flags] health
+//	loctl [global flags] serve [--listen IP:port] [--workers N]
+//	loctl [global flags] preview SOURCE PREVIEW.pdf
+//	loctl [global flags] extract SOURCE
+//	loctl [global flags] version
+//	loctl help [command]
 //
 // Global flags: --remote connects to an already-running LibreOffice instead of
 // starting a local one, -e/--endpoint host:port or pipe://NAME (remote mode
@@ -74,7 +74,7 @@ type globalFlags struct {
 }
 
 func newGlobalFlagSet(flags *globalFlags) *flag.FlagSet {
-	fs := flag.NewFlagSet("lo-convert", flag.ContinueOnError)
+	fs := flag.NewFlagSet("loctl", flag.ContinueOnError)
 	fs.Usage = usage
 
 	endpoint := defaultEndpoint()
@@ -99,7 +99,7 @@ func newGlobalFlagSet(flags *globalFlags) *flag.FlagSet {
 
 func usage() {
 	fmt.Fprint(os.Stderr, `Usage:
-  lo-convert [global flags] <command> [command flags]
+  loctl [global flags] <command> [command flags]
 
 Global Flags:
       --remote               connect to an already-running LibreOffice instead of starting a local one
@@ -111,7 +111,7 @@ Global Flags:
       --transfer-files       transfer documents without a shared mount (requires --remote and --ssh-address)
   -t, --timeout  duration    worker timeout per task (default 1m30s)
   -v, --version              print build version, build time and commit hash, then exit
-  -h, --help                 help for lo-convert
+  -h, --help                 help for loctl
 
 Commands:
   convert  SRC DST --format F [flags]   convert a single document
@@ -225,7 +225,7 @@ func defaultCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 // failUsage prints a formatted configuration/argument error to stderr and
 // returns the usage exit code.
 func failUsage(format string, args ...any) int {
-	_, _ = fmt.Fprintf(os.Stderr, "lo-convert: "+format+"\n", args...)
+	_, _ = fmt.Fprintf(os.Stderr, "loctl: "+format+"\n", args...)
 	return exitUsage
 }
 
@@ -238,7 +238,7 @@ func closeConverter(c cmdConverter) {
 	}
 
 	if err := c.Close(); err != nil {
-		_, _ = fmt.Fprintln(os.Stderr, err)
+		_, _ = fmt.Fprintf(os.Stderr, "loctl: %v\n", err)
 	}
 }
 
@@ -257,11 +257,8 @@ func parseNoArgCommand(name string, args []string, usageFn func()) (int, bool) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.Usage = usageFn
 
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return exitOK, false
-		}
-		return exitUsage, false
+	if status, ok := parseFlags(fs, args); !ok {
+		return status, false
 	}
 
 	if len(fs.Args()) > 0 {
@@ -273,7 +270,7 @@ func parseNoArgCommand(name string, args []string, usageFn func()) (int, bool) {
 // helpUsage renders the structured help for the help subcommand.
 func helpUsage() {
 	fmt.Fprint(os.Stderr, `Usage:
-  lo-convert help [command]
+  loctl help [command]
 
 Flags:
   -h, --help                 help for help
@@ -315,7 +312,7 @@ func cmdHelp(args []string) int {
 		helpUsage()
 		return exitOK
 	default:
-		fmt.Fprintf(os.Stderr, "lo-convert: unknown command %q\n", args[0])
+		fmt.Fprintf(os.Stderr, "loctl: unknown command %q\n", args[0])
 		usage()
 		return exitUsage
 	}
@@ -327,11 +324,8 @@ func run(args []string) int {
 		fs    = newGlobalFlagSet(&flags)
 	)
 
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return exitOK
-		}
-		return exitUsage
+	if status, ok := parseFlags(fs, args); !ok {
+		return status
 	}
 
 	// --version / -v must work without a COMMAND or a running LibreOffice.
@@ -379,7 +373,7 @@ func run(args []string) int {
 	case "help":
 		return cmdHelp(rest[1:])
 	default:
-		fmt.Fprintf(os.Stderr, "lo-convert: unknown command %q\n", rest[0])
+		fmt.Fprintf(os.Stderr, "loctl: unknown command %q\n", rest[0])
 		usage()
 		return exitUsage
 	}

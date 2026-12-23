@@ -447,7 +447,7 @@ func setupTempDir(path string) (string, bool, error) {
 			return "", false, err
 		}
 
-		dir, err := os.MkdirTemp(base, "lo-convert-")
+		dir, err := os.MkdirTemp(base, "loctl-")
 		if err != nil {
 			return "", false, fmt.Errorf("converter: create temp dir: %w", err)
 		}

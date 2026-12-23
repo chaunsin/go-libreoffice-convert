@@ -35,7 +35,7 @@ go get github.com/chaunsin/go-libreoffice-convert
 ### 安装命令行工具
 
 ```sh
-go install github.com/chaunsin/go-libreoffice-convert/cmd/lo-convert@latest
+go install github.com/chaunsin/go-libreoffice-convert/cmd/loctl@latest
 ```
 
 ## 快速开始
@@ -79,53 +79,53 @@ func main() {
 
 ```sh
 soffice --headless --norestore --nodefault --nofirststartwizard \
-  '-env:UserInstallation=file:///tmp/lo-convert-profile' \
+  '-env:UserInstallation=file:///tmp/loctl-profile' \
   '--accept=socket,host=127.0.0.1,port=2002;urp;StarOffice.ComponentContext'
 ```
 
 端口安全、独立 Profile 与生产部署约定见[部署契约](docs/deployment.md)。
 
-## 命令行工具 lo-convert
+## 命令行工具 loctl
 
-`lo-convert` 与 SDK 同仓库发布，默认同样是 Standalone 模式；加上 `--remote --endpoint host:port` 可连接已有实例。
+`loctl` 与 SDK 同仓库发布，默认同样是 Standalone 模式；加上 `--remote --endpoint host:port` 可连接已有实例。
 
 ```sh
 # 单文件转换
-lo-convert convert --format pdf input.docx output.pdf
+loctl convert --format pdf input.docx output.pdf
 
 # 连接已有实例转换
-lo-convert --remote --endpoint 127.0.0.1:2002 --timeout 90s convert --format pdf input.docx output.pdf
+loctl --remote --endpoint 127.0.0.1:2002 --timeout 90s convert --format pdf input.docx output.pdf
 
 # 批量转换
-lo-convert batch --format pdf --outdir ./out a.docx b.xlsx c.pptx
+loctl batch --format pdf --outdir ./out a.docx b.xlsx c.pptx
 
 # 转换加密文档
-lo-convert convert --format pdf --password 'secret' encrypted.docx out.pdf
+loctl convert --format pdf --password 'secret' encrypted.docx out.pdf
 
 # 批量转换并为各文件分别指定密码（空项表示无密码）
-lo-convert batch --format pdf --passwords 'pass1,,pass3' a.odt plain.docx b.docx
+loctl batch --format pdf --passwords 'pass1,,pass3' a.odt plain.docx b.docx
 
 # 查看实例支持的格式与 Filter
-lo-convert filters
+loctl filters
 
 # 检查实例连通性与健康状态
-lo-convert --remote --endpoint 127.0.0.1:2002 health
+loctl --remote --endpoint 127.0.0.1:2002 health
 
 # 导出首页 PDF、提取文本、启动本机 HTTP 转换服务
-lo-convert preview input.docx preview.pdf
-lo-convert extract input.xlsx
-lo-convert serve --listen 127.0.0.1:8080 --workers 2
+loctl preview input.docx preview.pdf
+loctl extract input.xlsx
+loctl serve --listen 127.0.0.1:8080 --workers 2
 
 # 查看版本信息
-lo-convert --version
+loctl --version
 ```
 
 说明：
 
-- 全局选项（`--remote`、`--endpoint`、`--timeout`、SSH 相关选项等）写在子命令之前；各子命令的完整参数可用 `lo-convert help <command>` 查看。
+- 全局选项（`--remote`、`--endpoint`、`--timeout`、SSH 相关选项等）写在子命令之前；各子命令的完整参数可用 `loctl help <command>` 查看。
 - `--endpoint` 接受 `host:port` 或 `pipe://NAME`，默认 `127.0.0.1:2002`，可用环境变量 `LO_ENDPOINT` 覆盖；`--timeout` 默认 90s。
 - 通过 SSH 连接时，同时指定 `--remote --ssh-address HOST:22 --ssh-user USER --ssh-key FILE --ssh-known-hosts FILE`；跨主机且没有共享目录时再加 `--transfer-files`。
-- 密码建议通过 `-P`/`--password-file` 从文件读取（文件权限须为 `0600`），避免留在命令行历史或进程列表中：`convert` 读取首行（支持 `LO_PASSWORD` 兜底），`batch` 按文件顺序逐行读取，`-` 表示从标准输入读取。密码只会直接传给同机 LibreOffice，不落盘、不写日志。
+- 密码建议通过 `-P`/`--password-file` 从文件读取（文件权限须为 `0600`），避免留在命令行历史或进程列表中：`convert` 读取首行（支持 `LO_PASSWORD` 兜底），`batch` 按文件顺序逐行读取，`-` 表示从标准输入读取。密码只传给负责解密的 LibreOffice 进程（本地或经 `--remote`/SSH 配置的远端），不落盘、不写日志。
 - `serve` 仅监听回环地址，单次请求输入输出各限 64 MiB；`--workers` 设置本地 LibreOffice 进程数（默认 1）。
 
 退出码：
@@ -189,7 +189,10 @@ go run ./examples basic     # 运行基础转换
 提交代码前请通过以下本地门禁：
 
 ```sh
-# 完整质量门禁（配置校验、构建、静态分析、单元测试、数据竞争检测、覆盖率与代码检查）
+# 安装仓库锁定的 golangci-lint 版本
+make lint-install
+
+# 完整质量门禁（配置校验、构建、golangci-lint 代码检查、含竞态检测的单元测试与覆盖率）
 make check
 
 # 六平台 CGO_ENABLED=0 交叉编译

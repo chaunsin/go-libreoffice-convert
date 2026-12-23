@@ -1,5 +1,7 @@
 # M6 交互处理器（InteractionHandler）实现与实测报告
 
+> **CLI 更名提示（2026-12-22，PRD-004）**：命令行工具已更名为 `loctl`，下文旧命令仅作历史记录，当前用法见 `README.md`、`docs/release.md` 与 `skills/loctl/SKILL.md`。
+
 > 日期：2026-11-20　|　规格：`docs/spec/spec-005-m6-interaction-handler.md`　|　PRD：`docs/prd/prd-002-interaction-handler.md`
 > 机器：macOS arm64（Apple M5），Go 1.27.4
 > LibreOffice：26.8.3.1 stable（861effc5289d539f15c4c18d1ba8579ffd78728b），独立 profile + 端口 2002
@@ -10,6 +12,8 @@
 > **状态注记（v1.0 发布收口，2026-12-11）** AC-040 已由「有条件通过」收口为 **「通过（范围外版本不承诺）」**；R4 固化为 **「24.x / 25.x 不在支持矩阵内，不承诺导出对象协商，也不承诺降级兜底可用」**（沿用 PRD A3）。下文 §1/§7/§8 的原文保留为历史快照，结论以本注记为准。
 >
 > **状态注记（2026-12-15，二次复核）** §9 表格中「`serve()` 满时尝试回 void Reply」与 `docs/decisions-and-open-questions.md` §6.16 的「合成 void 方法副本」描述已过时：`serve()` 入站队列满和 `dispatch()` handler 失败/panic 现统一回带 `RuntimeException` 的异常 Reply（URP 异常回复只编码 `Any`，与回调方法签名无关），不再发送合成的 void 成功回复——后者对非 void 回调会按错误签名编码并触发 LO 拆桥。§9 原文保留为历史记录。
+>
+> **状态注记（2026-12-23）**：当前 `make check` 已移除独立 `vet` 目标，静态分析由仓库锁定版本的 `golangci-lint` 统一承担；`make test` 现执行 `go test -race ./...`，独立 `race` 步骤已合并。本文中的质量门表格保留为历史执行记录。
 
 ## 1. 结论摘要
 

@@ -19,7 +19,7 @@ import (
 // convertUsage renders the structured help for the convert subcommand.
 func convertUsage() {
 	fmt.Fprint(os.Stderr, `Usage:
-  lo-convert convert SRC DST --format F [flags]
+  loctl convert SRC DST --format F [flags]
 
 Flags:
   -f, --format F             target format (e.g. pdf)
@@ -156,7 +156,7 @@ func finishConvertCommand(c cmdConverter, cancel context.CancelFunc, logPath str
 	}
 
 	if logErr := writeInteractionLog(logPath, observer); logErr != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: interaction log: %v\n", logErr)
+		_, _ = fmt.Fprintf(os.Stderr, "loctl: interaction log: %v\n", logErr)
 
 		if logPath != "" && *code == exitOK {
 			*code = exitFailed
@@ -198,7 +198,7 @@ func cmdConvert(ctx context.Context, args []string, cfg func() []loconvert.Optio
 	rest := fs.Args()
 	if len(rest) != 2 {
 		return failUsage("convert requires exactly 2 arguments: SRC DST (got %d: %q); "+
-			"put flags before or after the paths, e.g. lo-convert convert --format md SRC DST", len(rest), rest)
+			"put flags before or after the paths, e.g. loctl convert --format md SRC DST", len(rest), rest)
 	}
 
 	common, err := flags.validate("convert")
@@ -294,5 +294,5 @@ func convertFailureLine(src string, res *loconvert.Result, err error) string {
 	if res != nil && res.Status == loconvert.TaskUnknown {
 		statusSuffix = " (status=unknown)"
 	}
-	return fmt.Sprintf("lo-convert: convert %s: %s: %v%s\n", src, errorCode(err), err, statusSuffix)
+	return fmt.Sprintf("loctl: convert %s: %s: %v%s\n", src, errorCode(err), err, statusSuffix)
 }

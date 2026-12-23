@@ -14,7 +14,7 @@
 
 Q7 原按 D17 定案的「v1.0 会拒绝非零的任务级重试配置」已被 2026-12-12 首发范围（§6.30 / SPEC-006 §12）取代：任务重试已纳入 v1.0，默认关闭，现行 `Config.Retry.MaxAttempts` 取值 0–3（`options.go`）。Q12 的 `sal` 源码核验与 URL 解码回归测试已完成。
 
-M0 于 2026-11-15 在真实 LibreOffice 上通过，并与官方 UNO 客户端交叉验证。近期记录索引：§6.26 审查修复与回归（2026-11-24 至 2026-11-25）、§6.27 LibreOffice 26.2.7.2 实测与 A3 EOL 门禁（2026-12-11）、§6.28 覆盖率门禁与 A4/A5/A2 拍板（2026-12-11）、§6.29 v1.0 发布就绪收口（2026-12-11）、§6.30 首次发布范围（2026-12-12）、§6.31 流式背压/重连窗口/错误分类（2026-12-13）、§6.32 纯 Go 检查简化（2026-12-15）。
+M0 于 2026-11-15 在真实 LibreOffice 上通过，并与官方 UNO 客户端交叉验证。近期记录索引：§6.26 审查修复与回归（2026-11-24 至 2026-11-25）、§6.27 LibreOffice 26.2.7.2 实测与 A3 EOL 门禁（2026-12-11）、§6.28 覆盖率门禁与 A4/A5/A2 拍板（2026-12-11）、§6.29 v1.0 发布就绪收口（2026-12-11）、§6.30 首次发布范围（2026-12-12）、§6.31 流式背压/重连窗口/错误分类（2026-12-13）、§6.32 纯 Go 检查简化（2026-12-15）、§6.33 二次复核修复（2026-12-15）、§6.34 CLI 更名与 GoReleaser 发布改造（2026-12-22）。
 
 ### Q1 [已解决] 本机 LibreOffice Runtime 与 M0 门槛
 
@@ -51,7 +51,7 @@ uno/                  最小 UNO 客户端：接口注册表、远程对象、An
 urp/                  URP 协议：类型描述、编解码、缓存、消息、会话、握手（公开包）
 internal/pool/        Worker 池 / 健康 / 重连（M3）
 internal/stream/      数据通道 / 缓冲 / spill（M3）
-cmd/lo-convert/       CLI（M3）
+cmd/loctl/       CLI（M3）
 ```
 
 **原方案**: 全部放 `internal/`，由编译器强制「不对外暴露协议类型」的边界。
@@ -189,7 +189,7 @@ FR-03 起的转换链路、池、流式、CLI 属 M2~M4，**尚未实现**，不
 **落地**:
 - 根包 `ConvertBatch`（等长同序、单项 `Result.Err`）/`ConvertStream`（背压同序）/`ConvertIter`（`iter.Seq2`，break 取消）委托 `internal/engine`；密码经 `Request.Options["password"]` → `MediaDescriptor.Password`。
 - `FilterData` 编码为 `sequence<PropertyValue>`（`internal/engine/properties.go`），标量映射 bool→boolean、string→string、int32/int→long、int64→hyper、float32→float、float64→double；PDF `Quality`/`MaxImageResolution` 为 long。依据 `filter/source/pdf/pdfexport.cxx`、`udkapi/com/sun/star/beans/PropertyValue.idl`，references commit `34554daa75201720d66f503661ab6a6ea558eb73`。
-- CLI `convert`/`batch` 新增 `--filter-data JSON`/`--load-options JSON`（`cmd/lo-convert/options.go`，JSON 数字按范围映射 long/hyper/double）。
+- CLI `convert`/`batch` 新增 `--filter-data JSON`/`--load-options JSON`（`cmd/loctl/options.go`，JSON 数字按范围映射 long/hyper/double）。
 - 文档同步：README/AGENTS/architecture/sdk-guide/design-landing 及 compatibility/deployment/protocol/release/streaming 的包路径与公共 API 已重写；历史 PRD/spec/reports 保留为决策时基线。
 
 **验证**: `make check`（含 race）/`make cross`/`make purego` 全绿、lint 0 issues；真实 LO 26.8.3.1 集成（FilterData、三类文档、流式、加密 ODF/OOXML 正确/缺失/错误密码、损坏批量、iter break、不同密码 Batch/Stream）通过；CLI 与 examples 冒烟通过。
@@ -250,7 +250,7 @@ FR-03 起的转换链路、池、流式、CLI 属 M2~M4，**尚未实现**，不
 - **Unknown 口径**（引擎 `taskStatus`）：`storeToURL` **已派发后**，在 export/close/finalize/cleanup 阶段发生 `CodeTimeout`/`CodeConnection`/`CodeProtocol`/`CodeCleanupFailed` → Unknown，**优先级高于 Canceled/Failed**（即使 ctx 取消，远端导出也可能已生效）；派发前失败 → Failed/Canceled；`context.Canceled` → Canceled；其余确定性失败 → Failed。Unknown 表示远端效果无法确认（输出文件可能已生成/部分生成），调用方**不应盲目重试**，应先检查目标路径；引擎对不确定失败仍按 FR-08 排空/回收 Worker。
 - **错误码 20 → 21**：新增 `ErrInternal = "INTERNAL_ERROR"` 接管「非引擎错误 / 未识别引擎码」兜底（`mapConverterError` 非 `*engine.Error` 分支、`converterCode` default 分支）；既有 20 个码的字符串值一律不变。`EXECUTION_UNKNOWN` 语义**收窄**为引擎无法分类的执行结果，即 `CodeIO` 落在 load/export/finalize 之外的 op（如 stage/acquire）；`CodeIO` 在 OpLoad → `DOCUMENT_LOAD_FAILED`、OpExport/OpFinalize → `DOCUMENT_EXPORT_FAILED` 的映射保留。`mapConverterError` 签名改为 `(err error, op, workerID string)`，Op 由调用方给出（convert/batch/capabilities/health/runtime），不再硬编码 "convert"。
 - **计数与日志**：`engine.Metrics.TasksUnknown`（根包 `loconvert.Metrics` 别名自动暴露）为 **`TasksFailed` 的子集**，既有 TasksStarted/TasksSucceeded/TasksFailed 等计数语义不变；任务结果日志新增 `task_status` 字段（值为 `String()`）。
-- **CLI 输出契约**：`errorCode` 兜底改为 `INTERNAL_ERROR`（CLI 与 SDK 共用 21 码词表）；convert 成功行不变（`<input> -> <output> (<filter>, <size> bytes)`），失败行 `lo-convert: convert <src>: <CODE>: <err>`，部分 Result 的 Status 为 Unknown 时行尾追加 ` (status=unknown)`；batch 成功行不变（`OK <input> -> <output> (<filter>, <size> bytes)`），失败行 `FAIL <input> -> <output> (<CODE>: <err>)`，Unknown 时括号内追加 `, status=unknown`（仍是 FAIL 前缀）；退出码 0/1/2/3 语义完全不变（health 不健康码随后调整为 4，见 §6.24），Unknown 计入 failed。
+- **CLI 输出契约**：`errorCode` 兜底改为 `INTERNAL_ERROR`（CLI 与 SDK 共用 21 码词表）；convert 成功行不变（`<input> -> <output> (<filter>, <size> bytes)`），失败行 `loctl: convert <src>: <CODE>: <err>`，部分 Result 的 Status 为 Unknown 时行尾追加 ` (status=unknown)`；batch 成功行不变（`OK <input> -> <output> (<filter>, <size> bytes)`），失败行 `FAIL <input> -> <output> (<CODE>: <err>)`，Unknown 时括号内追加 `, status=unknown`（仍是 FAIL 前缀）；退出码 0/1/2/3 语义完全不变（health 不健康码随后调整为 4，见 §6.24），Unknown 计入 failed。
 
 **影响**: design.md §8.7/§11.3/§13 更新为已落地基线（含判定口径表）；design-landing §3/§4 偏差项关闭；sdk-guide（§3.2/§5）、architecture、deployment、streaming、prd-001-fr-ac C.2 同步。
 
@@ -898,7 +898,7 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 > **M6 偏差登记（2026-11-20）**：本节所述错误码/哨兵 1:1 契约（A13）在 M6 新增 `CodeWrongPassword`/`ErrWrongPassword` 后不再严格 1:1，已按 PRD-002 §7.1 在 `errors_test.go` 的 `TestErrorSentinelsOnePerCode` 表中登记新码，偏离理由与影响范围见 §6.13。
 
 - 日期: 2026-11-15
-- 结论: **通过（M3 范围内）**。`converter` SDK、`pool` 调度层、`cmd/lo-convert` CLI、
+- 结论: **通过（M3 范围内）**。`converter` SDK、`pool` 调度层、`cmd/loctl` CLI、
   批量/流式、重连生命周期均对真实 LibreOffice 26.8.3.1 验证通过；10/10 集成测试全绿。
 - 依据: `docs/spec/spec-002-m3-sdk-pool-cli-stream.md`、PRD FR-03~FR-09、AC-002~AC-011、AC-017~AC-023。
 - 明确边界: 版本矩阵、1000 次稳定性、基准报告、CI 双版本交叉编译 → M4/M5。
@@ -967,6 +967,8 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 
 ### 6.7 M5 发布 / CI / 文档 / AC-012 报告
 
+> **注记（2026-12-22，SPEC-007）**：本节为 M5 时点记录。`.github/workflows/release.yml` 的手工六平台构建、`gh release create` 与 `date` 注入已由 GoReleaser 发布体系替换；当前流程见 `docs/release.md` 与 `docs/spec/spec-007-loctl-cli-goreleaser.md`。原文保留为当时记录。
+
 - 日期：2026-11-15　|　规格：`docs/spec/spec-004-m5-release.md`　|　报告：`docs/reports/ac-012-purego.md`、`docs/release.md`。
 - 结论：**AC-012 本机全绿、CI/发布 workflow 就位、文档族齐备、外部 import 冒烟通过**；真实 tag/push/Release 未执行（需维护者触发）。
 
@@ -988,11 +990,13 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 
 ### 6.8 CLI 构建信息注入（版本 / 构建时间 / commit hash）
 
+> **注记（2026-12-22，SPEC-007）**：本节为构建信息注入初版记录。当前 release 构建身份改由 GoReleaser ldflags 注入（`.Tag` / `.CommitDate` / `.FullCommit`），本地 `make build-cli` 仍使用 `date -u`；详见 `docs/release.md` §1 与 `docs/spec/spec-007-loctl-cli-goreleaser.md`。原文保留为当时记录。
+
 - 日期：2026-11-15　|　需求：CLI 参数中注入构建时间与代码提交 hash。
-- 实现：`cmd/lo-convert/main.go` 增加 `buildTime` / `commitHash` 两个 ldflags 变量（未注入时 `unknown`），抽 `buildInfo()` 统一渲染三行；新增全局 `--version` flag（**无需 COMMAND、不连接 LO**），`version` 子命令复用同一构建信息并保留原有 Runtime 版本探测。
+- 实现：`cmd/loctl/main.go` 增加 `buildTime` / `commitHash` 两个 ldflags 变量（未注入时 `unknown`），抽 `buildInfo()` 统一渲染三行；新增全局 `--version` flag（**无需 COMMAND、不连接 LO**），`version` 子命令复用同一构建信息并保留原有 Runtime 版本探测。
 - 注入链路：`release.yml` 用 `-X main.version=$TAG -X main.buildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ) -X main.commitHash=$(git rev-parse HEAD)`；`Makefile` 新增 `make build-cli`（`VERSION=...` 可覆盖），本地开发也能得到带构建信息的二进制。
 - 设计取舍：用完整 40 字符 commit hash、UTC RFC3339 时间；不加 dirty 标记、不引入 `runtime/debug.ReadBuildInfo` 兜底（保持注入值单一来源，YAGNI）。
-- 测试：新增 `cmd/lo-convert/main_test.go`（3 例：注入值渲染、`--version` 无 Runtime 退出、`--version` 对子命令的短路）；实测 `VERSION=v0.1.0 make build-cli` 输出 `build_time: 2026-11-15T07:48:30Z` / `commit: 11870aeb8affd6fb0faa9598d396b56cf620172c`；模拟 release 的 ldflags 组装方式同样通过。
+- 测试：新增 `cmd/loctl/main_test.go`（3 例：注入值渲染、`--version` 无 Runtime 退出、`--version` 对子命令的短路）；实测 `VERSION=v0.1.0 make build-cli` 输出 `build_time: 2026-11-15T07:48:30Z` / `commit: 11870aeb8affd6fb0faa9598d396b56cf620172c`；模拟 release 的 ldflags 组装方式同样通过。
 - 文档：README（CLI 段与构建信息来源）、`docs/release.md`、`AGENTS.md` 已同步。验证：`make check` 0 issues（含 race + 新测试）、`make cross` PASS、release.yml YAML 校验通过。
 
 ---
@@ -1060,7 +1064,7 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 
 **goheader 处理与 lint 验证**
 - `.golangci.yaml` goheader 模板 `SPDX-License-Identifier: MIT` → `Apache-2.0`（与 LICENSE 及全部文件头一致；`{{ YEAR }}` 内置值当前返回 2026）。
-- 评估：临时从 disable 列表移除 goheader 后 `golangci-lint config verify --config .golangci.yaml` 通过；`golangci-lint run --config .golangci.yaml ./...` 报 **11 issues，goheader 自身 0 告警**（模板与全部文件头匹配），其余为既有无关告警：errcheck 1（`convert_stream_test.go:157`）、funcorder 2（`convert_stream_test.go:37/174`）、wsl_v5 8（`convert.go:184/606`、`options_test.go:88/93`、`convert_stream_test.go:131/178/184`、`cmd/lo-convert/convert_password_test.go:56`）。
+- 评估：临时从 disable 列表移除 goheader 后 `golangci-lint config verify --config .golangci.yaml` 通过；`golangci-lint run --config .golangci.yaml ./...` 报 **11 issues，goheader 自身 0 告警**（模板与全部文件头匹配），其余为既有无关告警：errcheck 1（`convert_stream_test.go:157`）、funcorder 2（`convert_stream_test.go:37/174`）、wsl_v5 8（`convert.go:184/606`、`options_test.go:88/93`、`convert_stream_test.go:131/178/184`、`cmd/loctl/convert_password_test.go:56`）。
 - **验证轮收尾（2026-11-17 正式启用）**：上述 11 处告警已在核验轮全部修复，复跑全量 lint 0 issues。此前因内置 `{{ YEAR }}` 无法匹配未来跨年区间头（如 2026-2027）而暂时禁用；现已采纳方案 A 正式启用 `goheader`，在 `values.regexp` 中引入 `COPYRIGHT_YEAR: '2026(-20\d\d)?'`，完美兼顾 2026 单一年份与未来演进区间头，彻底解除次年误报隐患。`config verify` 通过，全量 lint 保持 0 issues。
 
 **遗留不一致（超出本轮文件所有权，待代码侧修复）**
@@ -1216,9 +1220,9 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 
 ### 6.20 CLI flag 与位置参数交错（2026-11-22）
 
-标准库 `flag` 包遇到第一个非 flag 参数即停止解析，因此 usage 中写的 `lo-convert convert SRC DST --format F` 实际会把 `--format`/`F` 当作额外位置参数，报 `convert requires SRC DST`（arity 错误掩盖了真正原因）。
+标准库 `flag` 包遇到第一个非 flag 参数即停止解析，因此 usage 中写的 `loctl convert SRC DST --format F` 实际会把 `--format`/`F` 当作额外位置参数，报 `convert requires SRC DST`（arity 错误掩盖了真正原因）。
 
-- 新增 `cmd/lo-convert/args.go:reorderArgs`：解析前把 flag（及其值）移到位置参数之前，保留各自相对顺序（"后一个 flag 生效"语义不变），`--` 之后的内容保持为位置参数，未知 flag 交给 `flag.Parse` 报标准错误。通过 `flag.Flag.Value` 的 `IsBoolFlag()` 判断布尔 flag 是否消费下一个 token。
+- 新增 `cmd/loctl/args.go:reorderArgs`：解析前把 flag（及其值）移到位置参数之前，保留各自相对顺序（"后一个 flag 生效"语义不变），`--` 之后的内容保持为位置参数，未知 flag 交给 `flag.Parse` 报标准错误。通过 `flag.Flag.Value` 的 `IsBoolFlag()` 判断布尔 flag 是否消费下一个 token。
 - `cmdConvert` / `cmdBatch` 均接入 `reorderArgs`；arity 报错改为给出实际收到的参数数量、内容和一个正确示例。
 - `convertUsage` / `batchUsage` 的 Notes 补充「flag 可出现在路径前后，用 `--` 结束解析」。
 - 测试 `TestReorderArgsConvert`（9 种排列）、`TestReorderArgsBatch`、`TestReorderArgsUnknownFlagStillErrors`；本地用真实 LO 26.8 端点验证 `convert SRC DST --format md` 成功产出 Markdown。
@@ -1238,11 +1242,11 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 
 **实现**：
 
-- `cmd/lo-convert/main.go`：`globalFlags` 新增 `remote bool`；全局 flag `--remote`；`cliConfig(endpoint, timeout, remote)` 默认返回 `ModeStandalone`（不填 `Remote`），`remote=true` 时返回 `ModeRemote` + `Endpoints` + `transport.NewTCP()`。`run` 将该开关传给 `cmdVersion` 与所有子命令共用的 `cfg` 闭包。
+- `cmd/loctl/main.go`：`globalFlags` 新增 `remote bool`；全局 flag `--remote`；`cliConfig(endpoint, timeout, remote)` 默认返回 `ModeStandalone`（不填 `Remote`），`remote=true` 时返回 `ModeRemote` + `Endpoints` + `transport.NewTCP()`。`run` 将该开关传给 `cmdVersion` 与所有子命令共用的 `cfg` 闭包。
 - `version` / `health` / `filters` 的 usage Notes 与全局 usage 同步说明「默认本地、`-e` 仅 `--remote` 生效」；`cmdVersion` 增加 `remote` 参数，探针在本地/远端两种模式下都是可选的（失败仍 exit 0）。
 - 测试：`TestGlobalFlagShorthandAndPrecedence` 增加 `--remote` 解析用例；`TestCliConfigAndDefaultCtx` 拆成 default standalone 与 explicit remote 两个子测试；`TestVersionRuntimeProbeFailureIsOptional` 覆盖两种模式的不可达端点。`TestGlobalUsage` / `TestVersionUsage` 增加新文案断言。
 
-**对 FR-11 的影响（如实登记）**：PRD `prd-001-fr-ac.md` FR-11 原文「CLI 作为 URP 客户端使用，**不得启动 LibreOffice**」保留为决策时基线；本决策把该约束**收窄为 `--remote` 路径**——默认 standalone 由 SDK 自启本地 LO，与 D14 后 `design.md` 允许的 Standalone 进程管理一致。同步在 FR-11 追加 C.3 实现状态补记，`deployment.md` §1 表格更新。这是产品行为变更（`lo-convert convert ...` 不再要求预先启动 LO），脚本若依赖旧行为需加 `--remote`。
+**对 FR-11 的影响（如实登记）**：PRD `prd-001-fr-ac.md` FR-11 原文「CLI 作为 URP 客户端使用，**不得启动 LibreOffice**」保留为决策时基线；本决策把该约束**收窄为 `--remote` 路径**——默认 standalone 由 SDK 自启本地 LO，与 D14 后 `design.md` 允许的 Standalone 进程管理一致。同步在 FR-11 追加 C.3 实现状态补记，`deployment.md` §1 表格更新。这是产品行为变更（`loctl convert ...` 不再要求预先启动 LO），脚本若依赖旧行为需加 `--remote`。
 
 ### 6.22 取消薄包装：根包直接消费 platform 哨兵（2026-11-22）
 
@@ -1260,7 +1264,7 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 
 | 发现 | 修复 |
 | --- | --- |
-| usage 示例缺少 `--remote`（`health.go` / `filters.go` / `version.go`） | 示例改为 `lo-convert --remote -e 127.0.0.1:2002 <cmd>`；照抄示例时 `-e` 不再被静默忽略 |
+| usage 示例缺少 `--remote`（`health.go` / `filters.go` / `version.go`） | 示例改为 `loctl --remote -e 127.0.0.1:2002 <cmd>`；照抄示例时 `-e` 不再被静默忽略 |
 | `TestVersionRuntimeProbeFailureIsOptional` 的 standalone 分支在单测中拉起真实 LO | 只保留 `remote=true` 的不可达端点分支；standalone 配置由 `TestCliConfigAndDefaultCtx` 覆盖。测试耗时由约 1.16s 降至 0.14s，单测恢复自包含 |
 | 错误码常量块意图注释被删（`errors.go`） | 恢复 `ErrWrongPassword` 的 M6c / SPEC §4.4 依据与 `ErrInternal` 的兜底口径注释 |
 | `Interaction` 重命名后文案/测试名仍为 `Handler` | `interaction.go` 中指代本类型的注释改为 `Interaction`；`TestHandler*` / `BenchmarkHandler*` 改为 `TestInteraction*` / `BenchmarkInteraction*`；`docs/reports/m6-interaction-report.md` 的基准名同步 |
@@ -1289,7 +1293,7 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 | C7 | 原方案「`internal/uno` 按对象缓存 `GetSupportedServiceNames` 结果、消除每任务往返」**未能生效**：引擎每任务重新 `LoadComponentFromURL` 得到全新 `Object`，per-object 缓存随对象销毁而失效、在生产中永不命中，每任务往返并未消除；改由 §6.25 的连接级、按内容类缓存替代 | 缓存语义边界由对象生命周期转移到长生命周期 `*uno.Session`；新方案仅在权威查询成功时写入、hint 不可判定时直连权威查询，行为零回归 |
 | C13 | `ValidateEndpoints` 用 `endpointDuplicateKey` 规范化主机（去括号/小写/字面 IP 规范形式），并把服务名解析为数字端口后做重复检测；返回字符串保持原样 | 服务名/大小写/IPv6 写法差异不再绕过重复端点检查，且不改变调用方看到的端点 |
 | C15 | `Pool.Capabilities` 不再持池锁调用 worker `Capabilities()`，先取 worker 快照再逐个查询 | 避免持锁做 UNO 往返导致 `Acquire` 长时间阻塞 |
-| D5 | 新增 `cmd/lo-convert/passwordfile.go:openPasswordFile`，`--password-file`（convert/batch）读取前 `Stat`，`mode & 0o077 != 0` 即 fail closed，错误提示 `chmod 600`；`-` 读 stdin 不适用 | 从「建议 0600」变为强制，避免 world-readable 密码文件被静默使用 |
+| D5 | 新增 `cmd/loctl/passwordfile.go:openPasswordFile`，`--password-file`（convert/batch）读取前 `Stat`，`mode & 0o077 != 0` 即 fail closed，错误提示 `chmod 600`；`-` 读 stdin 不适用 | 从「建议 0600」变为强制，避免 world-readable 密码文件被静默使用 |
 | root export-watch 选项 | 根包 `StreamConfig.ExportWatchInterval` + `WithExportWatchInterval(d)` 把引擎基础间隔暴露到公共 API，零值保持 100ms、<1ms 以 `INVALID_CONFIG` 拒绝 | B7 的调优能力对 SDK 用户可用 |
 
 **不修复项（保留为已接受限制）**：
@@ -1401,7 +1405,7 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 对 CI 覆盖率门禁与 §6.24 架构复核登记的公共 API 限制逐项复议并落地已拍板项：
 
 - **CI 覆盖率门禁（方案 1A）**：`Makefile` 新增 `MIN_COVERAGE ?= 85.0` 与 `cover-check` 目标（用临时 profile 计算不含 `examples/` 的总语句覆盖率，低于阈值则以非零退出并清理临时文件），并将其接入 `make check`；本地预提交、`.github/workflows/ci.yml` 的 `quality`（Go 1.26 & stable）与 `.github/workflows/release.yml` 自动继承同一门禁。`make cover` 保持生成本地 `coverage.out` 供排查详情。
-- **A4（同意调整）**：根包 `Request` 在未显式设置 `Request.ReadOnly` 时默认以 `ReadOnly: true` 加载（此前 SDK 零值为 `false`），与 `lo-convert` CLI（`-r/--read-only` 默认 `true`）及 `docs/design.md` §14.1「只读加载原始文档」保持一致，避免默认在源文件旁产生 `.~lock` 锁文件；需要可写加载时通过 `Request.ReadOnly = new(false)` 显式关闭（`internal/engine.Request` 的显式布尔字段语义不变）。§6.24 原文保留为历史基线。
+- **A4（同意调整）**：根包 `Request` 在未显式设置 `Request.ReadOnly` 时默认以 `ReadOnly: true` 加载（此前 SDK 零值为 `false`），与 `loctl` CLI（`-r/--read-only` 默认 `true`）及 `docs/design.md` §14.1「只读加载原始文档」保持一致，避免默认在源文件旁产生 `.~lock` 锁文件；需要可写加载时通过 `Request.ReadOnly = new(false)` 显式关闭（`internal/engine.Request` 的显式布尔字段语义不变）。§6.24 原文保留为历史基线。
 - **A5（同意维持）**：确认保留 `Config` 公开结构体字段与 `WithConfig(Config)` 值传递（已保留 `WithLogger`/`WithInteractionHandler` 注入的私有字段），不引入私有字段 + 全套构造器的破坏性改造。
 - **A2（采纳方案二）**：对照 LibreOffice 官方源码 `references/libreoffice/core` commit `34554daa75201720d66f503661ab6a6ea558eb73`（`MediaDescriptor.idl` 54 项、`sfx2/source/appl/appuno.cxx` 80+ 项、`sfxbasemodel.cxx` `impl_store`/`storeToURL`、`pdfexport.cxx` 77–80 项过滤器参数）以及 JODConverter、unoserver、unoconv、Gotenberg 的分层实践，核实原 `Request.Options` 仅为 6 键封闭白名单，从不透传给 LibreOffice，真正承载跨版本扩展的是 `MediaDescriptor` 顶层属性与 `FilterData`。
   - 移除根包 `Request.Options` 与 `applyOption`，统一由强类型字段（`Password`/`FilterName`/`Timeout`/`ReadOnly`/`Overwrite`/`InteractionHandler`）承载 SDK 高频任务控制。
@@ -1420,7 +1424,7 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 按 `docs/spec/spec-006-v1.0-release-readiness.md` 落地全部工作项。本轮**不引入任何运行时行为变更**（仅测试辅助函数、CI 与文档）。
 
 - **W0**：`docs/prd/prd-003-v1.0-release-readiness.md` 修订为 v0.5，登记 **FR-02 任务级重试延期至 v1.1**（四个重试判定条件在现有代码下交集为空），连带 US-001/002/003/010、AC-102~AC-114、AC-126~AC-130 与 Q-01~Q-03 标注为不适用；AC-101 改写为「最终代码无行为回归」。本轮零重试代码、不新增 `Metrics` 字段。
-- **W1**：版本标识五处统一为 `1.0.0` / `v1.0.0`（`cmd/lo-convert/version.go`、`Makefile`、`.github/workflows/release.yml`、`docs/release.md`、新建 `CHANGELOG.md`）；`docs/release.md` §4 外部 import 冒烟补 `go mod tidy`。
+- **W1**：版本标识五处统一为 `1.0.0` / `v1.0.0`（`cmd/loctl/version.go`、`Makefile`、`.github/workflows/release.yml`、`docs/release.md`、新建 `CHANGELOG.md`）；`docs/release.md` §4 外部 import 冒烟补 `go mod tidy`。
 - **W2**：AC-040 / R4 口径统一为「24.x / 25.x 不在支持矩阵内，不承诺导出对象协商，也不承诺降级兜底可用」，AC-040 收口为「通过（范围外版本不承诺）」；`docs/reports/m6-interaction-report.md`、`docs/decisions-and-open-questions.md` §6.13/§6.5、`docs/spec/spec-005-m6-interaction-handler.md`、`docs/compatibility.md` §4 同步，均保留历史原文 + 状态注记。
 - **W3**：新增 `testdata/`（三类样例）、`windows_smoke_test.go`（`//go:build windows`）与 `internal/engine/output_windows_test.go`，以及 `windows-smoke` CI 阻断作业（MSI 缓存 + 静默安装 + 选用 `soffice.com`）。Windows 已知限制如实记录（无 Job Objects、进程树不回收、`GracefulSignal`=Kill、`syncDir` 仅 payload 落盘）。**本机无 Windows 真机，未本地实测；CI run `48779221869` 已全绿（含 `TestWindowsSmoke`、`TestWindowsSmokeSDKOwnedStaging` 与两个 Windows 输出分支用例）。**
 - **W4**：新增 `ssh_e2e_test.go`（env 门控，覆盖正常转换 / host key 不匹配 / 认证失败 / 转发被拒四类路径）与 `ssh-e2e` CI 阻断作业（真实 sshd + 真实 LO）。**本机非 root 无法完成 sshd 沙箱初始化（`ssh_sandbox_child: sandbox_init: Operation not permitted`），未本地实测**；CI run `48779221869` 已通过 `TestSSHE2E` 四个子路径。
@@ -1472,3 +1476,12 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 
 - **URP 回调降级回复**　`serve()` 入站队列满与 `dispatch()` handler 返回错误/panic 不再发送合成 void 方法的成功回复。LibreOffice 按挂起请求的真实方法签名解码非异常回复，非 void 回调会因字节不足拆桥；现统一回带 `RuntimeException` 的异常 Reply（异常回复只编码 `Any`，与签名无关，`bridge.cxx` 交给回调调用方）。§6.16 的旧方案以本节为准，原条目保留为历史记录；新增非 void 回调的异常回复解码与连接存活测试。
 - **`MasterPasswordRequest` 分类**　`engine.isPasswordRequest` 补齐 `com.sun.star.task.MasterPasswordRequest`，与 `uno` 注册表及 `interaction.IsPasswordEvent` 一致；无交互处理器时该异常映射为 `ENCRYPTED_DOCUMENT` 并保持显式加载故障语义，不再落为 `UNO_PROTOCOL_ERROR`。
+
+<a id="loctl-goreleaser-2026-12-22"></a>
+
+### 6.34 CLI 更名与 GoReleaser 发布改造（PRD-004 / SPEC-007，2026-12-22）
+
+- CLI 由旧命令/目录更名为 `loctl`（`cmd/loctl`），不保留别名；SDK 包名 `loconvert`、模块路径与 `loconvert_*` 指标不变。`contentFailure`、`serve` 启动/监听、`closeConverter` 的原始错误，以及全局与子命令的 `flag.Parse` 错误，统一以 `loctl: ` 前缀输出（后者附对应 usage）。
+- 发布改为 `.goreleaser.yaml`（v2）与 `goreleaser-action@v7`：31 个平台归档（含 `LICENSE`）、`SHA256SUMS`、changelog 与 GitHub Release；push 与 `workflow_dispatch` 均显式设置 `GORELEASER_CURRENT_TAG`；`ci.yml` 新增 `release-config` job；`Makefile` 新增 `release-check`/`release-snapshot`，`clean` 清理 `dist/`。
+- 失败清理步骤：发布前预检该 tag 是否已有 Release；仅当 GoReleaser 发布步骤自身失败（`steps.publish.outcome == 'failure'`）且运行前不存在既有 Release 时删除本次产生的半成品 Release（不删 tag、不删既有 Release）；前序步骤失败不会触发清理。
+- 新增 `skills/loctl/SKILL.md` 用户操作技能；当前文档、Issue 模板同步为 `loctl`，9 份历史快照保留原文并加更名提示。详见 `docs/release.md` 与 `docs/spec/spec-007-loctl-cli-goreleaser.md`。

@@ -15,7 +15,7 @@ import (
 // filtersUsage renders the structured help for the filters subcommand.
 func filtersUsage() {
 	fmt.Fprint(os.Stderr, `Usage:
-  lo-convert filters
+  loctl filters
 
 Aliases:
   capabilities
@@ -27,7 +27,7 @@ List available import/export filters.
 
 Notes:
   Global flags such as -e/--endpoint and -t/--timeout must precede the
-  subcommand (e.g. 'lo-convert --remote -e 127.0.0.1:2002 filters'). By default the CLI
+  subcommand (e.g. 'loctl --remote -e 127.0.0.1:2002 filters'). By default the CLI
   starts a local LibreOffice; -e/--endpoint only applies with --remote.
 `)
 }
@@ -50,7 +50,7 @@ func cmdFilters(ctx context.Context, args []string, cfg func() []loconvert.Optio
 
 	caps, err := c.Capabilities(cmdCtx)
 	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: filters: %v\n", err)
+		_, _ = fmt.Fprintf(os.Stderr, "loctl: filters: %v\n", err)
 		return exitFailed
 	}
 

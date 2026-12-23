@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | SDK `ModeStandalone` | **SDK 自行发现/启动/管理** | 仅 loopback endpoint、仅自有进程：独立 Profile、进程组隔离，优雅关闭 SIGTERM→超时升级 SIGKILL 按进程组回收（`kill(-pgid)`），意外退出按 `RestartLimit`/`RestartBackoff` 重启 |
 | SDK `ModeRemote` | **部署侧** | SDK 经 SSH 隧道（或显式自定义 Transport）连接单独部署的 LO，只重连、不启动/不杀远程进程 |
-| CLI `lo-convert` | **默认 SDK 自启（standalone）** | 默认发现/启动/管理本地 LO；显式 `--remote` 时切回部署侧模型，只连接已运行的 headless 实例（FR-11 的原始约束仅适用于 `--remote` 路径，见决策记录 §6.21） |
+| CLI `loctl` | **默认 SDK 自启（standalone）** | 默认发现/启动/管理本地 LO；显式 `--remote` 时切回部署侧模型，只连接已运行的 headless 实例（FR-11 的原始约束仅适用于 `--remote` 路径，见决策记录 §6.21） |
 
 **转换路径**不得使用 `os/exec` 或语言桥（Standalone 运行时 `internal/runtime/standalone` 与进程发现/信号 `internal/platform` 是唯一例外），生产代码禁止 shell out 到 `soffice --convert-to`。
 
@@ -18,7 +18,7 @@ Remote 模式由部署侧启动 headless 实例。使用 `pipe://NAME` 时将下
 
 ```sh
 soffice --headless --norestore --nodefault --nofirststartwizard \
-  '-env:UserInstallation=file:///var/lib/lo-convert/profile' \
+  '-env:UserInstallation=file:///var/lib/loctl/profile' \
   '--accept=socket,host=127.0.0.1,port=2002;urp;StarOffice.ComponentContext'
 ```
 
@@ -96,7 +96,7 @@ LibreOffice 是复杂解析引擎；处理外部上传文档时**必须**配合�
 - `Metrics().TempFilesLive` 长期非零、`BackpressureNs` 快速增长（`Metrics()` 在 `Close` 后仍可读，便于报告最终资源占用）；
 - `Capabilities()` 报错（能力探测失败不降级）或 Runtime 版本偏离矩阵。
 
-`lo-convert serve --workers 2` 启动两个本地实例，默认使用一个。Remote 按端点数确定 Worker 数。服务仅绑定回环 IP，默认 `127.0.0.1:8080`。输入和输出各限 64 MiB。
+`loctl serve --workers 2` 启动两个本地实例，默认使用一个。Remote 按端点数确定 Worker 数。服务仅绑定回环 IP，默认 `127.0.0.1:8080`。输入和输出各限 64 MiB。
 
 N 个 Worker 可同时执行 N 项转换，SDK 另允许 N 项排队。HTTP 层最多保留 3N 个在途转换请求，包含等待客户端下载的响应，用于限制慢下载占用的内存。任一容量用尽时返回 429。`/healthz` 和 `/metrics` 独立于转换请求上限。
 
@@ -109,7 +109,7 @@ receivers:
   prometheus:
     config:
       scrape_configs:
-        - job_name: lo-convert
+        - job_name: loctl
           static_configs:
             - targets: [127.0.0.1:8080]
 exporters:

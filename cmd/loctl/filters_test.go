@@ -15,7 +15,7 @@ import (
 func TestFiltersUsage(t *testing.T) {
 	out := captureStderr(t, filtersUsage)
 	for _, exp := range []string{
-		"Usage:\n  lo-convert filters",
+		"Usage:\n  loctl filters",
 		"Aliases:\n  capabilities",
 		"-h, --help",
 		"List available import/export filters.",

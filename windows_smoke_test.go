@@ -207,7 +207,7 @@ func TestWindowsSmokeSDKOwnedStaging(t *testing.T) {
 	exe := requireWindowsSmoke(t)
 
 	tmpRoot := t.TempDir()
-	// The engine stages into os.MkdirTemp("", "lo-convert-"), which resolves
+	// The engine stages into os.MkdirTemp("", "loctl-"), which resolves
 	// through os.TempDir(); redirect it so the directory lifecycle is observable.
 	t.Setenv("TMP", tmpRoot)
 	t.Setenv("TEMP", tmpRoot)
@@ -348,7 +348,7 @@ func stagedDirs(t *testing.T, root string) []string {
 	var dirs []string
 
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "lo-convert-") {
+		if strings.HasPrefix(e.Name(), "loctl-") {
 			dirs = append(dirs, e.Name())
 		}
 	}

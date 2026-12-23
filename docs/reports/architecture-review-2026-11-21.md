@@ -1,12 +1,14 @@
 # go-libreoffice-convert 架构与代码审查报告（复核版）
 
+> **CLI 更名提示（2026-12-22，PRD-004）**：命令行工具已更名为 `loctl`，下文旧命令仅作历史记录，当前用法见 `README.md`、`docs/release.md` 与 `skills/loctl/SKILL.md`。
+
 > 日期：2026-11-21
 > 审查对象：当前工作树（commit `841fd77` + 48 个未提交修改文件）
 > 范围：生产代码约 15.4k 行、测试约 19.4k 行
 > 方法：静态阅读 + 分层依赖核对 + 质量门实测 + 逐条复核
 > 复核结论：**56 条结论中 51 条属实，4 条部分属实/需修正，1 条不属实（已删除）**
 
-**补记（2026-11-23）**：本文是 2026-11-21 的审查快照，下方结论与证据行保持原样、不按后续修复改写。2026-11-23 的一轮修复已解决文中列出的 P0–P3 项，逐项落地见 `docs/decisions-and-open-questions.md` §6.14–6.24；其中 A5（Config 值传递/字段公开）、A2（Options 弱类型，已补类型化字段）、A4（SDK `ReadOnly=false` / CLI `true` 的显式产品决策）、B5（Go 无法强制终止阻塞 IO，已使泄漏可观测）、C11（`ConvertBatch` O(n) 内存，`ConvertStream` 为替代）、C10（刻意不复用 SSH 连接）、C14（端口 TOCTOU 无可移植缓解）列为**不修复项**，理由见 §6.24。**状态注记（2026-12-15）**：`make purego` 与静态检查脚本已移除，纯 Go 约束仅以 `CGO_ENABLED=0` 构建通过为准（见 `docs/decisions-and-open-questions.md` §6.32）；文中历史命令保持原样。
+**补记（2026-11-23）**：本文是 2026-11-21 的审查快照，下方结论与证据行保持原样、不按后续修复改写。2026-11-23 的一轮修复已解决文中列出的 P0–P3 项，逐项落地见 `docs/decisions-and-open-questions.md` §6.14–6.24；其中 A5（Config 值传递/字段公开）、A2（Options 弱类型，已补类型化字段）、A4（SDK `ReadOnly=false` / CLI `true` 的显式产品决策）、B5（Go 无法强制终止阻塞 IO，已使泄漏可观测）、C11（`ConvertBatch` O(n) 内存，`ConvertStream` 为替代）、C10（刻意不复用 SSH 连接）、C14（端口 TOCTOU 无可移植缓解）列为**不修复项**，理由见 §6.24。**状态注记（2026-12-15）**：`make purego` 与静态检查脚本已移除，纯 Go 约束仅以 `CGO_ENABLED=0` 构建通过为准（见 `docs/decisions-and-open-questions.md` §6.32）；文中历史命令保持原样。**状态注记（2026-12-23）**：当前 `make check` 已移除独立 `vet` 目标，静态分析由仓库锁定版本的 `golangci-lint` 统一承担；`make test` 现执行 `go test -race ./...`，独立 `race` 步骤已合并；文中历史命令保持原样。
 
 ---
 

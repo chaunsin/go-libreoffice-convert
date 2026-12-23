@@ -2,9 +2,9 @@
 
 ## Project Structure & Module Organization
 
-This Go module implements the v1.0 SDK/CLI (root `loconvert` → `internal/engine` → `internal/worker` → `internal/uno` → `internal/urp` → `internal/unotype`, plus `transport/`, `internal/platform`, `internal/runtime/{standalone,remote}` and the CLI in `cmd/lo-convert`). `go.mod` declares `github.com/chaunsin/go-libreoffice-convert`; `README.md` is the entry point, `CLAUDE.md` is a symlink to `AGENTS.md` for agent guidelines, and `docs/` holds the PRD, SPEC, SDK/deployment/protocol guides and verification reports. `docs/design.md` is the v1.0 unified technical design baseline (supersedes PRD H3/D2/A5 where noted in `docs/decisions-and-open-questions.md` D14). Read `docs/prd/prd-001-go-libreoffice-uno-urp-converter.md` for scope, `prd-001-fr-ac.md` for requirements and acceptance criteria, and `prd-001-appendix.md` for decisions and references, all under `docs/prd/`.
+This Go module implements the v1.0 SDK/CLI (root `loconvert` → `internal/engine` → `internal/worker` → `internal/uno` → `internal/urp` → `internal/unotype`, plus `transport/`, `internal/platform`, `internal/runtime/{standalone,remote}` and the CLI in `cmd/loctl`). `go.mod` declares `github.com/chaunsin/go-libreoffice-convert`; `README.md` is the entry point, `CLAUDE.md` is a symlink to `AGENTS.md` for agent guidelines, and `docs/` holds the PRD, SPEC, SDK/deployment/protocol guides and verification reports. `docs/design.md` is the v1.0 unified technical design baseline (supersedes PRD H3/D2/A5 where noted in `docs/decisions-and-open-questions.md` D14). Read `docs/prd/prd-001-go-libreoffice-uno-urp-converter.md` for scope, `prd-001-fr-ac.md` for requirements and acceptance criteria, and `prd-001-appendix.md` for decisions and references, all under `docs/prd/`.
 
-Follow the `loconvert` → `internal/engine` → `internal/worker` → `internal/uno` → `internal/urp` → `internal/unotype` layering, with `internal/platform` handling OS-specific process lifecycle and executable discovery, and the CLI in `cmd/lo-convert/`. The conversion engine, worker pool, platform, UNO type system (`internal/unotype`) and UNO/URP protocol are internal packages; only the root `loconvert` SDK and `transport/` are public. Place tests beside implementation files and fixtures in package-local `testdata/` directories. `examples/` holds one runnable multi-scenario program (`go run ./examples <scene>`) that demonstrates the public SDK without starting LibreOffice; keep its scenario table in `examples/README.md` and `examples/main_test.go` in sync.
+Follow the `loconvert` → `internal/engine` → `internal/worker` → `internal/uno` → `internal/urp` → `internal/unotype` layering, with `internal/platform` handling OS-specific process lifecycle and executable discovery, and the CLI in `cmd/loctl/`. The conversion engine, worker pool, platform, UNO type system (`internal/unotype`) and UNO/URP protocol are internal packages; only the root `loconvert` SDK and `transport/` are public. Place tests beside implementation files and fixtures in package-local `testdata/` directories. `examples/` holds one runnable multi-scenario program (`go run ./examples <scene>`) that demonstrates the public SDK without starting LibreOffice; keep its scenario table in `examples/README.md` and `examples/main_test.go` in sync.
 
 ## Development Principles
 
@@ -25,8 +25,11 @@ Apply these before architecture design and before writing code; they also guide 
 
 ## Build, Test, and Development Commands
 
-Use Go 1.26+ while preserving Go 1.26 compatibility, and golangci-lint v2. Validate configuration; package checks apply once source exists:
+Use Go 1.26+ while preserving Go 1.26 compatibility, and use the golangci-lint version pinned in `.golangci-version`. Validate configuration; package checks apply once source exists:
 
+- `make lint-install` — install the pinned golangci-lint version into the repository root.
+- `make lint-version` — print the local golangci-lint version.
+- `make lint-check` — verify the local binary matches `.golangci-version`.
 - `make lintfix` — run linter with auto-fix enabled (`golangci-lint run --config .golangci.yaml --fix ./...`). Fixes most style and formatting issues automatically.
 - `make lint` — check code quality without modifying code (`golangci-lint run --config .golangci.yaml ./...`).
 - `make fmt` — apply configured formatting (`golangci-lint fmt --config .golangci.yaml`).
@@ -34,15 +37,15 @@ Use Go 1.26+ while preserving Go 1.26 compatibility, and golangci-lint v2. Valid
 - `make cover-check` — enforce the minimum statement coverage gate (`MIN_COVERAGE=85.0`, excluding `examples/`) using a temporary coverage profile.
 - `golangci-lint config verify --config .golangci.yaml` (or `make lint-config`) — validate configuration.
 - `CGO_ENABLED=0 go build ./...` (or `make build`) — verify the pure-Go build.
-- `go vet ./...` (or `make vet`) — run Go static analyzer.
-- `go test ./...` (or `make test`) — run unit tests (no LibreOffice required).
-- `go test -race ./...` (or `make race`) — detect data races; use a race-supported toolchain with cgo enabled.
+- `go test -race ./...` (or `make test`) — run unit tests with race detection (no LibreOffice required).
 - `make cross` — six-platform `CGO_ENABLED=0` cross-compilation.
-- `make check` — the full pre-commit gate (lint-config/build/vet/test/race/cover-check/lint).
-- `make clean` — clean build and coverage artifacts.
+- `make check` — the full pre-commit gate (lint-config/build/test/cover-check/lint; `make test` includes race detection).
+- `make clean` — clean build, coverage and `dist/` artifacts (CLI binary and GoReleaser snapshot output).
 - `make build-cli` — local CLI binary with version / build time / commit hash injected via ldflags (`VERSION=vX.Y.Z` overrides the version).
+- `make release-check` — validate `.goreleaser.yaml` with `goreleaser check`.
+- `make release-snapshot` — build local snapshot archives without publishing.
 
-CI (`.github/workflows/ci.yml`) runs the same gate on Go 1.26 and stable, the cross-compile job and a LibreOffice version matrix (26.8.x and 26.2.x gates, with 26.2.x kept until LibreOffice 27.2.0 replaces it per A3). `release.yml` builds versioned CLI binaries on `v*` tags.
+CI (`.github/workflows/ci.yml`) runs the same gate on Go 1.26 and stable, the cross-compile job, a GoReleaser config check (`release-config`, `make release-check`), a LibreOffice version matrix (26.8.x and 26.2.x gates, with 26.2.x kept until LibreOffice 27.2.0 replaces it per A3), `windows-smoke` and `ssh-e2e`. `release.yml` runs GoReleaser on `v*` tags to build the full platform matrix, archive `loctl`/`loctl.exe` with `LICENSE`, generate `SHA256SUMS`, and publish the GitHub Release; `workflow_dispatch` runs a non-publishing dry run on a local tag and uploads the archives as artifacts (see `docs/release.md`).
 
 ### Agent Efficiency & Lint Auto-Fix Workflow
 
@@ -51,7 +54,7 @@ When developing, testing, verifying, or preparing code for delivery, follow this
 1. **Focus on feature and test implementation:** Do not spend time pre-reading or analyzing the lengthy `.golangci.yaml` rules before writing code.
 2. **Prioritize `make lintfix` first:** Always run `make lintfix` before manual inspection. `golangci-lint` with `--fix` automatically resolves the vast majority of stylistic, formatting, and structural issues.
 3. **Analyze remaining errors after auto-fix:** Only inspect and manually fix remaining lint errors/warnings after `make lintfix` has finished its automated repairs.
-4. **Validate Code Quality Gates:** Run `make check` (or individual gates `make cover`, `make build`, `make cross`, `make race`, `make lint`) to ensure all quality gates pass cleanly before finishing.
+4. **Validate Code Quality Gates:** Run `make check` (or individual gates `make cover`, `make build`, `make cross`, `make test`, `make lint`) to ensure all quality gates pass cleanly before finishing.
 
 ## Code Quality Gates
 
@@ -60,7 +63,7 @@ Every code submission, PR, and delivery must strictly satisfy the following four
 1. **Overall Test Coverage >= 85%:** Total statement coverage across all packages except the `examples/` demo program (it needs a live LibreOffice instance) must reach at least 85% (enforced by `make cover-check` and `make check`; use `make cover` for a local `coverage.out` report). Tests should cover happy paths, edge cases, error handling, cancellation, cleanup, and concurrency.
 2. **Pure Go / Zero CGO:** Code must be 100% pure Go with zero CGO dependencies or bindings. Must pass `CGO_ENABLED=0` builds (`make build` and `make cross`).
 3. **0 Lint Errors and 0 Warnings:** Zero lint errors and zero warnings under `golangci-lint run --config .golangci.yaml ./...` (`make lint`). All issues must be completely resolved.
-4. **Zero Data Races:** Must pass data race detection (`make race` / `go test -race ./...`) cleanly without any race warnings or deadlocks.
+4. **Zero Data Races:** The race-enabled test target (`make test` / `go test -race ./...`) must pass cleanly without any race warnings or deadlocks.
 
 ## Coding Style & Naming Conventions
 
@@ -70,13 +73,13 @@ Follow Effective Go and Go Code Review Comments. Use tabs and follow `.golangci.
 
 Use standard-library `testing`, `*_test.go` files, and `TestXxx` functions without third-party test frameworks.
 
-- **Unit Tests:** Must be self-contained and run without LibreOffice installed or running (`go test ./...`). Use mock streams, protocol vectors, and in-memory test doubles.
+- **Unit Tests:** Must be self-contained and run without LibreOffice installed or running (`go test -race ./...`). Use mock streams, protocol vectors, and in-memory test doubles.
 - **Integration Tests:** Document runtime prerequisites for integration tests that interact with live LibreOffice instances. Verify URP against official reference vectors or real LibreOffice, beyond encoder/decoder round trips.
 - **Coverage & Robustness:** Overall test coverage must reach at least 85% (`make cover`), excluding the `examples/` demo program. Tests must cover cancellation (`context.Context`), resource cleanup, reconnection, edge cases, and concurrency safety. Map tests to relevant FR/AC identifiers and record unverified scenarios.
 
 ## Commit & Pull Request Guidelines
 
-Follow the Conventional Commits specification (e.g. `feat(cli): ...`, `fix(urp): ...`, `test(engine): ...`, `chore: ...`, `docs: ...`, `ci: ...`). Use concise, imperative subjects in commit messages. Keep commits focused on a single logical change. All Code Quality Gates (`make cover`, `make build`, `make cross`, `make lint`, `make race`) must pass cleanly before committing or submitting a PR. Pull requests should describe behavior changes, link related issues and FR/AC identifiers, report validation results and tested LibreOffice versions, and update affected documentation and limitations.
+Follow the Conventional Commits specification (e.g. `feat(cli): ...`, `fix(urp): ...`, `test(engine): ...`, `chore: ...`, `docs: ...`, `ci: ...`). Use concise, imperative subjects in commit messages. Keep commits focused on a single logical change. All Code Quality Gates (`make cover`, `make build`, `make cross`, `make lint`, `make test`) must pass cleanly before committing or submitting a PR. Pull requests should describe behavior changes, link related issues and FR/AC identifiers, report validation results and tested LibreOffice versions, and update affected documentation and limitations.
 
 ## GitHub Issues & AI Protocol
 

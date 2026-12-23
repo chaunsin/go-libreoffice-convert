@@ -1,8 +1,11 @@
 # SPEC：M6 UNO 交互处理器（InteractionHandler）能力
 
+> **CLI 更名提示（2026-12-22，PRD-004）**：命令行工具已更名为 `loctl`，下文旧命令仅作历史记录，当前用法见 `README.md`、`docs/release.md` 与 `skills/loctl/SKILL.md`。
+
 > 输入来源：`docs/prd/prd-002-interaction-handler.md`（v1.0，2026-11-19）；关联 `docs/decisions-and-open-questions.md` §6.10、`docs/sdk-guide.md` §5/§9、`docs/compatibility.md` §4、`AGENTS.md` 质量门。
 > 文档状态：M6 已交付；本文件保留分阶段设计和历史前置条件。FR-21/22 的协议数值（FunctionID、字段顺序、wire 形态）与 FR-26.4 的 CFB 兜底数据已完成实测回填；Q1~Q4 已由本规格按 PRD 授权定稿。
 > **状态注记（2026-12-11）**：26.2.7.2 已于 2026-12-10 CI 运行 `48538321165` 实测通过并升级为硬门禁（见 `docs/compatibility.md` §1.2），本规格中"26.2.x 未验证/待 CI / 观测态"的原文保留为历史快照；R4 已收口为「24.x/25.x 不支持、不承诺」。
+> **状态注记（2026-12-23）**：当前 `make test` 执行 `go test -race ./...`，独立 `make race` 入口已删除。本文验收表中的 `make race` 保留为历史规格记录。
 > 生成日期：2026-11-19 | 目标分支：master | 已检查提交：841fd77
 
 ## 1. 概述

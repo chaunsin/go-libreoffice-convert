@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	loconvert "github.com/chaunsin/go-libreoffice-convert"
@@ -62,6 +63,40 @@ func TestContentCommands(t *testing.T) {
 
 	if status := run([]string{"preview", "bad.docx", "preview.pdf"}); status != exitFailed {
 		t.Errorf("failed preview: exit %d", status)
+	}
+}
+
+func TestContentFailurePrefix(t *testing.T) {
+	client := &contentTestConverter{err: errors.New("content failed")}
+	withMockConverter(t, client)
+
+	for _, args := range [][]string{
+		{"extract", "bad.docx"},
+		{"preview", "bad.docx", "preview.pdf"},
+	} {
+		var code int
+
+		stderr := captureStderr(t, func() { code = run(args) })
+		if code != exitFailed {
+			t.Errorf("run(%v) = %d, want %d", args, code, exitFailed)
+		}
+
+		if stderr != "loctl: content failed\n" {
+			t.Errorf("run(%v) stderr = %q, want loctl-prefixed error", args, stderr)
+		}
+	}
+
+	client.err = &loconvert.Error{Code: loconvert.ErrInvalidConfig}
+
+	var code int
+
+	stderr := captureStderr(t, func() { code = run([]string{"extract", "bad.xlsx"}) })
+	if code != exitUsage {
+		t.Errorf("invalid config exit = %d, want %d", code, exitUsage)
+	}
+
+	if !strings.HasPrefix(stderr, "loctl: ") {
+		t.Errorf("invalid config stderr = %q, want loctl prefix", stderr)
 	}
 }
 

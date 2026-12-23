@@ -1,5 +1,7 @@
 # PRD: Go 版 LibreOffice 远程文档转换 SDK（Pure-Go UNO/URP Converter）
 
+> **CLI 更名提示（2026-12-22，PRD-004）**：命令行工具已更名为 `loctl`，下文旧命令仅作历史记录，当前用法见 `README.md`、`docs/release.md` 与 `skills/loctl/SKILL.md`。
+
 - 最后更新: 2026-11-15（v1.2 拆分版）
 - 文档状态: v1.2 拆分定稿（A1~A22 已定稿；含 D5 流式处理补充）
 - 模块: `go-libreoffice-convert` —— SDK 公共 API / CLI / Worker Pool / 流式管道 / UNO Client / URP Protocol

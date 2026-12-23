@@ -14,7 +14,7 @@ import (
 // healthUsage renders the structured help for the health subcommand.
 func healthUsage() {
 	fmt.Fprint(os.Stderr, `Usage:
-  lo-convert health
+  loctl health
 
 Flags:
   -h, --help                 help for health
@@ -25,7 +25,7 @@ Exit Codes: 0 healthy, 4 unhealthy (distinct from 1 usage error).
 
 Notes:
   Global flags such as -e/--endpoint and -t/--timeout must precede the
-  subcommand (e.g. 'lo-convert --remote -e 127.0.0.1:2002 health'). By default the CLI
+  subcommand (e.g. 'loctl --remote -e 127.0.0.1:2002 health'). By default the CLI
   starts a local LibreOffice; -e/--endpoint only applies with --remote.
 `)
 }
@@ -42,19 +42,19 @@ func cmdHealth(ctx context.Context, args []string, cfg func() []loconvert.Option
 
 	c, err := newConverter(cmdCtx, cfg()...)
 	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: health: %v\n", err)
+		_, _ = fmt.Fprintf(os.Stderr, "loctl: health: %v\n", err)
 		return exitUnhealth
 	}
 	defer closeConverter(c)
 
 	caps, err := c.Capabilities(cmdCtx)
 	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "lo-convert: health: unhealthy: %v\n", err)
+		_, _ = fmt.Fprintf(os.Stderr, "loctl: health: unhealthy: %v\n", err)
 		return exitUnhealth
 	}
 
 	if len(caps.Filters) == 0 {
-		_, _ = fmt.Fprintln(os.Stderr, "lo-convert: health: unhealthy: no filters reported")
+		_, _ = fmt.Fprintln(os.Stderr, "loctl: health: unhealthy: no filters reported")
 		return exitUnhealth
 	}
 

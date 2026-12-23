@@ -18,7 +18,7 @@ import (
 // batchUsage renders the structured help for the batch subcommand.
 func batchUsage() {
 	fmt.Fprint(os.Stderr, `Usage:
-  lo-convert batch --format F [flags] FILE...
+  loctl batch --format F [flags] FILE...
 
 Flags:
   -f, --format F             target format (e.g. pdf)
@@ -93,7 +93,7 @@ func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option)
 	files := fs.Args()
 	if len(files) == 0 {
 		return failUsage("batch requires at least one FILE; put flags before or after the paths, " +
-			"e.g. lo-convert batch --format pdf FILE...")
+			"e.g. loctl batch --format pdf FILE...")
 	}
 
 	common, err := flags.validate("batch")

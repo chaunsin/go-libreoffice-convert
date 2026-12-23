@@ -69,7 +69,7 @@ GitHub MCP 工具只接收纯文本参数（`title`, `body`, `labels`），**不
 
 ```markdown
 ### 涉及领域 / Component
-- SDK (Go Library / loconvert) 或 CLI (lo-convert binary) 或 Both / Core Engine
+- SDK (Go Library / loconvert) 或 CLI (loctl binary) 或 Both / Core Engine
 
 ### 错误描述 / Bug Description
 [简明扼要地说明遇到了什么问题、在什么操作流程下触发]
@@ -102,7 +102,7 @@ func main() {
 
 <!-- 对于 CLI 场景提供最小执行命令 -->
 ```bash
-lo-convert convert --format pdf input.docx output.pdf
+loctl convert --format pdf input.docx output.pdf
 ```
 
 ### 期望行为 / Expected Behavior
@@ -120,7 +120,7 @@ lo-convert convert --format pdf input.docx output.pdf
 </details>
 
 ### 环境信息 / Environment Information
-- **Component Version**: `loconvert <commit-hash>` 或 `lo-convert version <version>`
+- **Component Version**: `loconvert <commit-hash>` 或 `loctl --version`
 - **Go Version**: `go1.26.x ...`
 - **OS & Arch**: `darwin/arm64` / `linux/amd64`
 - **LibreOffice Version**: `LibreOffice 26.8.x ...`

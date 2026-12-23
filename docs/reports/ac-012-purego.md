@@ -1,5 +1,7 @@
 # AC-012 纯 Go 约束验证报告
 
+> **CLI 更名提示（2026-12-22，PRD-004）**：命令行工具已更名为 `loctl`，下文旧命令仅作历史记录，当前用法见 `README.md`、`docs/release.md` 与 `skills/loctl/SKILL.md`。
+
 > 日期：2026-11-15 | 规格：`docs/spec/spec-004-m5-release.md` §2（D14 修订） | 命令：`CGO_ENABLED=0 go build ./...`、`make cross`
 >
 > 基线变更：`docs/design.md` v1.0（决策 D14）放宽两项原约束——A5 允许唯一第三方依赖 `golang.org/x/crypto`（SSH 传输）；H3 将「不启动 LO」收窄为「转换路径不启动 LO」，Standalone Runtime 按 design.md §6 可启动并管理自有 LO 进程。

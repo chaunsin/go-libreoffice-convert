@@ -21,9 +21,9 @@ type contentConverter interface {
 
 func contentUsage(command string) {
 	if command == "preview" {
-		fmt.Fprintln(os.Stderr, "Usage: lo-convert preview SOURCE PREVIEW.pdf")
+		fmt.Fprintln(os.Stderr, "Usage: loctl preview SOURCE PREVIEW.pdf")
 	} else {
-		fmt.Fprintln(os.Stderr, "Usage: lo-convert extract SOURCE")
+		fmt.Fprintln(os.Stderr, "Usage: loctl extract SOURCE")
 	}
 
 	fmt.Fprintln(os.Stderr, "Paths support ~/ for the current user's home. Use -- before paths starting with '-'.")
@@ -73,7 +73,7 @@ func cmdContent(ctx context.Context, command string, args []string, options func
 
 	converter, ok := client.(contentConverter)
 	if !ok {
-		fmt.Fprintln(os.Stderr, "lo-convert: converter does not support content operations")
+		fmt.Fprintln(os.Stderr, "loctl: converter does not support content operations")
 		return exitFailed
 	}
 
@@ -95,7 +95,7 @@ func cmdContent(ctx context.Context, command string, args []string, options func
 }
 
 func contentFailure(err error) int {
-	fmt.Fprintln(os.Stderr, err)
+	_, _ = fmt.Fprintf(os.Stderr, "loctl: %v\n", err)
 
 	if errors.Is(err, &loconvert.Error{Code: loconvert.ErrInvalidConfig}) {
 		return exitUsage

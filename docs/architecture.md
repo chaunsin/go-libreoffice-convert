@@ -5,7 +5,7 @@
 ## 1. 包结构与依赖方向
 
 ```
-cmd/lo-convert/ ──→ loconvert（根包，公共 SDK）
+cmd/loctl/ ────────→ loconvert（根包，公共 SDK）
                          │
         ┌────────────────┼──────────────────┐
         ▼                ▼                  ▼
@@ -44,7 +44,7 @@ cmd/lo-convert/ ──→ loconvert（根包，公共 SDK）
 | `internal/platform` | 可执行文件发现、进程信号（仅 Standalone 使用） | 不含业务逻辑 |
 | `transport` | `DialContext` 输出 `net.Conn` | 不懂 UNO 语义 |
 | `loconvert`（根） | 公共 SDK 表面、Mode 分发、配置校验、错误映射 | 不暴露 UNO 类型 |
-| `cmd/lo-convert` | 参数解析、退出码、交互日志 | 不重复实现批量/流式管道 |
+| `cmd/loctl` | 参数解析、退出码、交互日志 | 不重复实现批量/流式管道 |
 
 ## 2. 启动时序（`NewWithContext`）
 

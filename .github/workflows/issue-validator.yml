@@ -43,8 +43,8 @@ jobs:
                 missingFields.push("Issue 描述过于简略（少于 50 字符）");
               }
 
-              // 2. 检查运行环境信息（涵盖 environment, 环境, go version, libreoffice, os/arch, lo-convert 等）
-              const hasEnv = /environment|环境|go\s*version|libreoffice|os\s*&?\s*arch|lo-convert/i.test(body);
+              // 2. 检查运行环境信息（涵盖 environment, 环境, go version, libreoffice, os/arch, loctl 等，兼容旧名）
+              const hasEnv = /environment|环境|go\s*version|libreoffice|os\s*&?\s*arch|loctl|lo-convert/i.test(body);
               if (!hasEnv) {
                 missingFields.push("缺少运行环境信息（Go 版本、系统架构、LibreOffice 运行时版本等）");
               }

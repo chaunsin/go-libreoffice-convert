@@ -98,7 +98,7 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `Password` | 加密文档密码（`string`），作为 `MediaDescriptor.Password` 传给 LO；**解密在 LO 进程内完成**，SDK 不接触明文/密钥、不落盘/缓存/记录日志 |
 | `FilterName` | 显式内部 FilterName（`string`，优先级最高，覆盖格式匹配） |
 | `Timeout` | 每任务期限（`time.Duration`，L2；负值在校验阶段以 `INVALID_CONFIG` 拒绝） |
-| `ReadOnly` | 只读加载（`*bool`，默认 `true`，与 `lo-convert` CLI 及 `design.md §14.1` 一致，避免 LO 在源文件旁生成锁文件）；传 `new(false)` 或 `Ptr(false)` 以可写方式加载 |
+| `ReadOnly` | 只读加载（`*bool`，默认 `true`，与 `loctl` CLI 及 `design.md §14.1` 一致，避免 LO 在源文件旁生成锁文件）；传 `new(false)` 或 `Ptr(false)` 以可写方式加载 |
 | `Overwrite` | 是否允许替换已存在的目标路径（`*bool`，默认 `true`）；为 `false` 时若 path 模式的目标已存在则拒绝替换（`INVALID_CONFIG`）。`DestinationWriter` 模式没有目标路径，该字段不适用 |
 | `InteractionHandler` | 每任务交互策略，覆盖 `WithInteractionHandler` 进程级默认 |
 | `FilterData` | 过滤器级导出参数 `map[string]any`（编码为 `storeToURL` 的嵌套 `FilterData` `sequence<PropertyValue>`；空白键与非法标量类型在根校验阶段即以 `INVALID_CONFIG` 拒绝） |
@@ -286,10 +286,10 @@ LO_TEST_ENDPOINT=127.0.0.1:2002 LO_TEST_ENDPOINTS=127.0.0.1:2008,127.0.0.1:2009 
 
 `preview` 与 `extract` 支持 `~/` 路径。文件名以 `-` 开头时，可将 `--` 放在路径前。预览的输入和输出须指向不同文件。
 
-`Converter.Preview` 使用现有输入、输出与加载配置导出第一页 PDF，并关闭 Calc 整页工作表和 Impress 附加备注页。其 CLI 对应 `lo-convert preview SOURCE PREVIEW.pdf`。
+`Converter.Preview` 使用现有输入、输出与加载配置导出第一页 PDF，并关闭 Calc 整页工作表和 Impress 附加备注页。其 CLI 对应 `loctl preview SOURCE PREVIEW.pdf`。
 
-`Converter.ExtractText` 只需要输入。CLI `lo-convert extract SOURCE` 输出 `TextSection` 的 JSON 数组。Writer 每个正文段落返回一项，`Name` 为 `Body`，保留空段、段内手动换行和表格单元格中的段落。Calc 每张表返回一项，列用制表符、行用换行符分隔。Impress 每张幻灯片返回一项，按形状顺序读取组合中的文本。名称和文本合计最多 16 MiB，设定更小的 `MaxOutputSize` 时按较小值限制。
+`Converter.ExtractText` 只需要输入。CLI `loctl extract SOURCE` 输出 `TextSection` 的 JSON 数组。Writer 每个正文段落返回一项，`Name` 为 `Body`，保留空段、段内手动换行和表格单元格中的段落。Calc 每张表返回一项，列用制表符、行用换行符分隔。Impress 每张幻灯片返回一项，按形状顺序读取组合中的文本。名称和文本合计最多 16 MiB，设定更小的 `MaxOutputSize` 时按较小值限制。
 
 已关闭的 Converter 调用 `Preview` / `ExtractText` 优先返回 `SDK_CLOSED`，其 `Error.Op` 分别为 `preview` / `extract`。
 
-`lo-convert serve` 默认启动一个本地 Worker，可用 `--workers N` 调整。服务仅监听 loopback，输入和输出各限 64 MiB。`POST /v1/convert?format=pdf` 的请求体为文档字节，`GET /healthz` 检查可用性，`GET /metrics` 返回 Prometheus 格式的聚合指标。排队和慢下载限制见[部署契约](deployment.md)。
+`loctl serve` 默认启动一个本地 Worker，可用 `--workers N` 调整。服务仅监听 loopback，输入和输出各限 64 MiB。`POST /v1/convert?format=pdf` 的请求体为文档字节，`GET /healthz` 检查可用性，`GET /metrics` 返回 Prometheus 格式的聚合指标。排队和慢下载限制见[部署契约](deployment.md)。

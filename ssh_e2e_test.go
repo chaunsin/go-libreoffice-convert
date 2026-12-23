@@ -297,7 +297,7 @@ func writeEphemeralPrivateKey(t *testing.T) string {
 		t.Fatalf("generate unauthorized key: %v", err)
 	}
 
-	block, err := ssh.MarshalPrivateKey(priv, "lo-convert-e2e-unauthorized")
+	block, err := ssh.MarshalPrivateKey(priv, "loctl-e2e-unauthorized")
 	if err != nil {
 		t.Fatalf("marshal unauthorized key: %v", err)
 	}

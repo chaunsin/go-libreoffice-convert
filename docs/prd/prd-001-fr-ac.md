@@ -1,5 +1,7 @@
 # PRD-001 · 子文档 A：功能需求与验收指标
 
+> **CLI 更名提示（2026-12-22，PRD-004）**：命令行工具已更名为 `loctl`，下文旧命令仅作历史记录，当前用法见 `README.md`、`docs/release.md` 与 `skills/loctl/SKILL.md`。
+
 - 所属主文档: [`prd-001-go-libreoffice-uno-urp-converter.md`](prd-001-go-libreoffice-uno-urp-converter.md)
 - 版本: v1.2（由 v1.1 单文档拆分，内容未删减）
 - 最后更新: 2026-11-15

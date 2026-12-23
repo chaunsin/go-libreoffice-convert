@@ -1,5 +1,7 @@
 # SPEC：M3 公共 API / Worker 池 / 重连 / 批量 / 流式 / CLI
 
+> **CLI 更名提示（2026-12-22，PRD-004）**：命令行工具已更名为 `loctl`，下文旧命令仅作历史记录，当前用法见 `README.md`、`docs/release.md` 与 `skills/loctl/SKILL.md`。
+
 > 输入来源：`docs/prd/` PRD v1.2 文档族、`docs/spec/spec-001-m2-minimal-conversion.md`、`docs/decisions-and-open-questions.md`、官方 LibreOffice/core 源码基线 `34554daa75201720d66f503661ab6a6ea558eb73`。
 > 文档状态：可实施；仅限 M3。生成日期：2026-11-15；前置条件：M2 已验收（spec-001 §9 全部通过）。
 > **历史状态注记**：本规格为 M3 历史里程碑规格（约定 2026-11-15），已由后续里程碑落地取代；正文中的旧包路径、13 个哨兵与「不做任务级重试/LO 侧零落地流式」等均为当时基线。现行实现与公共契约见 [架构落地说明](../architecture.md)、[SDK 开发指南](../sdk-guide.md)、[SPEC-006 §12](../spec/spec-006-v1.0-release-readiness.md#12-首次发布验收清单2026-12-12)；原文保留为历史基线。

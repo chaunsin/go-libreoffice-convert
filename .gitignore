@@ -20,10 +20,14 @@ coverage.*
 !coverage.go
 *.coverprofile
 profile.cov
-# Built CLI binary at the repo root (anchored so the cmd/lo-convert source
+# Built CLI binary at the repo root (anchored so the cmd/loctl source
 # directory is never ignored).
-/lo-convert
-/lo-convert.ext
+/loctl
+/loctl.exe
+
+# Local golangci-lint binary installed by make lint-install
+/golangci-lint
+/golangci-lint.exe
 
 # Dependency directories (remove the comment below to include it)
 # vendor/

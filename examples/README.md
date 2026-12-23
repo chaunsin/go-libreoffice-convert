@@ -7,7 +7,7 @@
 ```sh
 # 1. 为远程示例启动独立 Profile 和回环端口的 LibreOffice 实例
 soffice --headless --norestore --nodefault --nofirststartwizard \
-  '-env:UserInstallation=file:///tmp/lo-convert-profile' \
+  '-env:UserInstallation=file:///tmp/loctl-profile' \
   '--accept=socket,host=127.0.0.1,port=2002;urp;StarOffice.ComponentContext'
 
 # 2. 在仓库根目录运行（默认从 internal/engine/testdata 读取 sample.docx/xlsx/pptx）

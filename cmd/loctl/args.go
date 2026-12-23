@@ -7,6 +7,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 )
 
@@ -17,6 +19,39 @@ type boolFlag interface {
 	IsBoolFlag() bool
 }
 
+// parseFlags parses args under the CLI error contract. The standard flag
+// package writes its own error text to fs.Output and calls fs.Usage directly,
+// so both are suppressed during Parse and re-emitted here: parse errors get
+// the "loctl: " prefix followed by the command usage, while -h/--help prints
+// the usage alone and succeeds. The second result tells the caller whether to
+// continue.
+func parseFlags(fs *flag.FlagSet, args []string) (int, bool) {
+	usage := fs.Usage
+
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+
+	err := fs.Parse(args)
+	fs.Usage = usage
+
+	if errors.Is(err, flag.ErrHelp) {
+		if usage != nil {
+			usage()
+		}
+		return exitOK, false
+	}
+
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "loctl: %v\n", err)
+
+		if usage != nil {
+			usage()
+		}
+		return exitUsage, false
+	}
+	return exitOK, true
+}
+
 // parseFileArgs handles interspersed file paths and flags. The second result
 // tells the caller whether to continue after a usage error or help request.
 func parseFileArgs(fs *flag.FlagSet, args []string) (int, bool) {
@@ -24,14 +59,7 @@ func parseFileArgs(fs *flag.FlagSet, args []string) (int, bool) {
 	if err != nil {
 		return failUsage("%v", err), false
 	}
-
-	if err = fs.Parse(reordered); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return exitOK, false
-		}
-		return exitUsage, false
-	}
-	return exitOK, true
+	return parseFlags(fs, reordered)
 }
 
 // reorderArgs moves flags ahead of positional arguments so flags may appear

@@ -35,7 +35,7 @@ type serveConverter interface {
 }
 
 func serveUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: lo-convert serve [--listen IP:port] [--workers N]\n"+
+	fmt.Fprintln(os.Stderr, "Usage: loctl serve [--listen IP:port] [--workers N]\n"+
 		"--workers starts N local LibreOffice processes (standalone only, default 1).\n"+
 		"POST /v1/convert?format=pdf accepts a document as the raw request body.\n"+
 		"GET /healthz reports availability. GET /metrics exposes Prometheus metrics.\n"+
@@ -50,11 +50,8 @@ func cmdServe(ctx context.Context, args []string, cfg *loconvert.Config) int {
 	workerCount := max(1, cfg.Standalone.WorkerCount)
 	flags.IntVar(&workerCount, "workers", workerCount, "local LibreOffice processes (standalone only)")
 
-	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return exitOK
-		}
-		return exitUsage
+	if status, ok := parseFlags(flags, args); !ok {
+		return status
 	}
 
 	workersSet := false
@@ -90,7 +87,7 @@ func cmdServe(ctx context.Context, args []string, cfg *loconvert.Config) int {
 
 	converter, err := newConverter(ctx, loconvert.WithConfig(*cfg), loconvert.WithLimits(httpDocumentLimit, httpDocumentLimit))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		_, _ = fmt.Fprintf(os.Stderr, "loctl: %v\n", err)
 		return exitFailed
 	}
 
@@ -98,7 +95,7 @@ func cmdServe(ctx context.Context, args []string, cfg *loconvert.Config) int {
 
 	client, ok := converter.(serveConverter)
 	if !ok {
-		fmt.Fprintln(os.Stderr, "lo-convert: converter does not expose metrics")
+		fmt.Fprintln(os.Stderr, "loctl: converter does not expose metrics")
 		return exitFailed
 	}
 
@@ -126,7 +123,7 @@ func cmdServe(ctx context.Context, args []string, cfg *loconvert.Config) int {
 	}
 
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
-		fmt.Fprintln(os.Stderr, err)
+		_, _ = fmt.Fprintf(os.Stderr, "loctl: %v\n", err)
 		return exitFailed
 	}
 	return exitOK
@@ -174,7 +171,7 @@ func conversionHandler(c serveConverter, workers int) http.Handler {
 
 				deadlineErr := http.NewResponseController(w).SetReadDeadline(time.Now())
 				if deadlineErr != nil && !errors.Is(deadlineErr, http.ErrNotSupported) {
-					fmt.Fprintln(os.Stderr, "lo-convert: interrupt upload:", deadlineErr)
+					fmt.Fprintln(os.Stderr, "loctl: interrupt upload:", deadlineErr)
 				}
 
 				_ = body.Close()
@@ -195,7 +192,7 @@ func conversionHandler(c serveConverter, workers int) http.Handler {
 		}
 
 		if _, writeErr := output.WriteTo(w); writeErr != nil && r.Context().Err() == nil {
-			fmt.Fprintln(os.Stderr, "lo-convert: write conversion response:", writeErr)
+			fmt.Fprintln(os.Stderr, "loctl: write conversion response:", writeErr)
 		}
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -210,7 +207,7 @@ func conversionHandler(c serveConverter, workers int) http.Handler {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 
 		if err := c.WritePrometheus(w); err != nil {
-			fmt.Fprintln(os.Stderr, "lo-convert: write metrics:", err)
+			fmt.Fprintln(os.Stderr, "loctl: write metrics:", err)
 		}
 	})
 	return mux

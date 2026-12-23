@@ -278,10 +278,10 @@ type InteractionHandler interface {
 | 场景 ID | 验收点 | 前置条件 (Given) | 触发动作 (When) | 预期结果 (Then) |
 | --- | --- | --- | --- | --- |
 | AC-031 | URP 导出对象往返 | 真实 LO 实例，已握手；选定基准客户端（JODConverter，密码场景） | 客户端导出测试 UNO 对象，LO 反向调用其方法；对比基准 | 客户端收到调用、返回正确回复；continuation 选择与加载结果与基准客户端一致；wire capture 留档 |
-| AC-032 | 回调线程安全与队列边界 | 并发 N 个任务同时触发回调 + 人为制造队列溢出/高并发 | 运行 `make race` + 并发压测 + 单回调看门狗超时 + goroutine profile | 0 data race；无死锁（看门狗与 profile 佐证，race detector 不检死锁）；回调不占 readLoop 的锁、readLoop 不阻塞；队列满时不 panic 不挂起；回调级超时/取消按 §8 R5 策略处理 |
+| AC-032 | 回调线程安全与队列边界 | 并发 N 个任务同时触发回调 + 人为制造队列溢出/高并发 | 运行 `make test` + 并发压测 + 单回调看门狗超时 + goroutine profile | 0 data race；无死锁（看门狗与 profile 佐证，race detector 不检死锁）；回调不占 readLoop 的锁、readLoop 不阻塞；队列满时不 panic 不挂起；回调级超时/取消按 §8 R5 策略处理 |
 | AC-033 | 交互类型正确解码 | 准备加密文档、含宏文档、触发 `ErrorCodeRequest` 的损坏文档各一 | 分别加载并在 ObserveHandler 中采集解码结果 | 类型名、字段、continuation 序列与官方 IDL 一致；未知类型降级不 panic；所有类型在 `NewConn` 前注册完毕 |
 | AC-034 | 模块分层与隔离 | 代码审查 + 并发转换 | 检查依赖方向、handler 生命周期 | `urp`/`interaction`/`engine` 单向依赖，`interaction` 不重复定义 `Type`/`Method`（仅依赖 `unotype`/`urp`/`uno` 类型描述）；每任务实例独立；任务结束全部 Unexport 无残留；Unexport 时机满足 §8 P4 顺序 |
-| AC-035 | 质量门通过 | 全仓库 | 运行 `make check` + `make cover` + `make cross` | lint/build/vet/test/race 0 issues；覆盖率 ≥85%（除 `examples/`）；`CGO_ENABLED=0` 纯 Go、零新增第三方依赖；六平台交叉编译通过 |
+| AC-035 | 质量门通过 | 全仓库 | 运行 `make check` + `make cover` + `make cross` | lint/build/test（含 race）0 issues；覆盖率 ≥85%（除 `examples/`）；`CGO_ENABLED=0` 纯 Go、零新增第三方依赖；六平台交叉编译通过 |
 | AC-036 | SDK 可编程策略 | 注入自定义 `InteractionHandler` | 转换含密码/宏的文档；另对既有无密码转换用例集回归 | 回调收到结构化事件；应答被正确执行；对既有用例集，`Result.Code`/输出字节/错误文本与 v1.0 基线一致；策略内调用 `Conn.Call` 被禁止且不死锁 |
 | AC-037 | CLI 差异化输出 | CLI 连接真实 LO | 分别转换「加密无密码」「密码错误」「损坏文件」 | 密码错误输出 `WRONG_PASSWORD`，另两类输出 `DOCUMENT_LOAD_FAILED`（辅以退出码/文本细分）；`--interaction-policy` / `--interaction-log` 生效；密码脱敏 |
 | AC-038 | 密码误判消除 + 优先级修复 | legacy `.doc` 损坏文件、超时、连接中断场景 | 触发加载失败 | 损坏 `.doc` 返回 `IO` 而非 `ENCRYPTED_DOCUMENT`；超时/连接故障不再被标为加密且故障 Worker 被正确摘除；加密 ODT/OOXML 回归仍正确分类；公共码新增 `WRONG_PASSWORD` 后既有 21 码不变 |

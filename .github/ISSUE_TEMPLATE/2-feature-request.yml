@@ -21,7 +21,7 @@ body:
       description: "Which component is this feature intended for? / 该功能建议面向 SDK 还是 CLI 命令行工具？"
       options:
         - "SDK (Go Library / loconvert)"
-        - "CLI (lo-convert binary)"
+        - "CLI (loctl binary)"
         - "Both / Cross-cutting (两者皆有 / 全局)"
     validations:
       required: true

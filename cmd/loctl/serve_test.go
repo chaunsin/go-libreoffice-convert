@@ -84,6 +84,55 @@ func TestServeWorkerOptions(t *testing.T) {
 	}
 }
 
+func TestServeFailurePrefixes(t *testing.T) {
+	t.Run("startup", func(t *testing.T) {
+		original := newConverter
+
+		t.Cleanup(func() { newConverter = original })
+
+		newConverter = func(context.Context, ...loconvert.Option) (cmdConverter, error) {
+			return nil, errors.New("startup failed")
+		}
+
+		var code int
+
+		stderr := captureStderr(t, func() { code = run([]string{"serve"}) })
+		if code != exitFailed {
+			t.Fatalf("startup failure exit = %d, want %d", code, exitFailed)
+		}
+
+		if stderr != "loctl: startup failed\n" {
+			t.Fatalf("stderr = %q, want loctl-prefixed startup failure", stderr)
+		}
+	})
+
+	t.Run("listen", func(t *testing.T) {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("reserve loopback listener: %v", err)
+		}
+
+		defer func() { _ = listener.Close() }()
+
+		withMockConverter(t, &httpTestConverter{fakeConverterClient: fakeConverterClient{
+			caps: &loconvert.Capabilities{},
+		}})
+
+		var code int
+
+		stderr := captureStderr(t, func() {
+			code = run([]string{"serve", "--listen", listener.Addr().String()})
+		})
+		if code != exitFailed {
+			t.Fatalf("listen failure exit = %d, want %d", code, exitFailed)
+		}
+
+		if !strings.HasPrefix(stderr, "loctl: ") {
+			t.Fatalf("stderr = %q, want loctl prefix", stderr)
+		}
+	})
+}
+
 func TestHTTPConversionAndObservability(t *testing.T) {
 	client := &httpTestConverter{fakeConverterClient: fakeConverterClient{
 		caps: &loconvert.Capabilities{},

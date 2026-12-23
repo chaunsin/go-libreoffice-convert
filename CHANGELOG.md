@@ -7,7 +7,7 @@
 
 ## [1.0.0] - 未发布
 
-首个正式发布版本。纯 Go 实现的 LibreOffice 文档转换 SDK（根包 `loconvert`）与 CLI（`cmd/lo-convert`），
+首个正式发布版本。纯 Go 实现的 LibreOffice 文档转换 SDK（根包 `loconvert`）与 CLI（`cmd/loctl`），
 通过 UNO/URP 二进制协议与 LibreOffice 常驻长连接通信，无需 CGO、Python-UNO 或 Java。
 
 ### 新增（Added）
@@ -16,7 +16,7 @@
 - `Request.DirectStream`、SSH 文件传输和共享目录映射。Pipe 地址使用 `pipe://NAME`，端点可配置各自的传输。
 - Standalone RSS 超限回收、Windows Job Object、周期能力刷新与部署侧身份信息。
 - 首页 PDF 预览、Writer 正文及表格段落、Calc 工作表和 Impress 幻灯片文本提取。组合形状按文档顺序读取。
-- `lo-convert serve --workers N` 支持按本地进程数并发转换、限制排队和慢下载。Prometheus 指标兼容 OpenTelemetry Collector 的 Prometheus receiver。
+- `loctl serve --workers N` 支持按本地进程数并发转换、限制排队和慢下载。Prometheus 指标兼容 OpenTelemetry Collector 的 Prometheus receiver。
 - **两种运行模式**：Standalone（SDK 自动发现、启动并回收本机 LibreOffice 进程）与 Remote（SSH 隧道或自定义 `transport.Transport`）。
 - **四种调用入口**：`Convert`、`ConvertBatch`（等长同序）、`ConvertStream`（`<-chan *Request` → `<-chan *Result`）、`ConvertIter`（`iter.Seq2`）。
 - **流式 IO**：`Request.SourceReader` / `Request.DestinationWriter`，私有 staging 目录、临时文件配额与可取消背压。
@@ -25,17 +25,19 @@
 - **结构化错误**：22 个公共 `ErrorCode`（`errors.Is` / `errors.As` 可判），含 2026-12-11 合入的 `WRONG_PASSWORD`。
 - **可观测性**：`Converter.Metrics()`（任务计数、staging 记账、背压、IO 泄漏、Worker 快照、导出耗时分布）与 `Converter.Runtime()` / `Capabilities()` / `RefreshCapabilities()`。
 - **CLI**：`convert` / `batch` / `filters` / `health` / `version`，`--password` / `--passwords` / `--password-file`、`--filter-data` / `--load-options` / `--store-options`、`--interaction-policy` / `--interaction-log`，退出码 0/1/2/3/4。
-- **构建身份注入**：`lo-convert --version` 输出 `version` / `build_time` / `commit`（`-ldflags -X main.version=...` 注入，源码默认 `1.0.0`）。
+- **构建身份注入**：`loctl --version` 输出 `version` / `build_time` / `commit`（`-ldflags -X main.version=...` 注入，源码默认 `1.0.0`）。
 - **示例程序**：`examples/` 提供可直接运行的场景集（`go run ./examples <scene>`）。
 
 ### 破坏性变更（Breaking）
 
+- **CLI 更名为 `loctl`（不保留别名）**：命令行工具及导入路径由 `cmd/lo-convert` / `lo-convert` 更名为 `cmd/loctl` / `loctl`，不提供旧名软链接或包装脚本。迁移：将脚本、CI 与文档中的 `lo-convert` 全部替换为 `loctl`，安装命令改为 `go install github.com/chaunsin/go-libreoffice-convert/cmd/loctl@latest`。SDK 包 `loconvert`、Go Module 路径与 `loconvert_*` 指标不变；CLI 子命令、参数、退出码与运行行为不变，错误输出统一以 `loctl: ` 开头（含 `flag.Parse` 解析错误）。发布产物命名同步调整：旧 `lo-convert-<tag>-<os>-<arch>.(tar.gz|zip)` 改为 `loctl_<version>_<Os>_<arch>.tar.gz`（Windows 为 `.zip`），校验和保持 `SHA256SUMS`。
 - **移除 `Request.Options` 及其 `applyOption`**（提交 `bac3754`）：原 6 键封闭白名单从未透传给 LibreOffice，改由强类型字段承载——`Password` / `FilterName` / `Timeout` / `ReadOnly` / `Overwrite` / `InteractionHandler`；开放式属性走 `LoadOptions` / `StoreOptions` / `FilterData`。
 - **`Request.ReadOnly` 未设置时默认 `true`**（A4，提交 `bac3754`）：与 CLI `-r/--read-only` 默认值及 `docs/design.md` §14.1「只读加载原始文档」一致，避免默认在源文件旁产生 `.~lock`；需要可写加载时显式传 `Request.ReadOnly = new(false)`。`ReadOnly` / `Overwrite` 均为 `*bool`，`nil` 表示未设置。
 - **公共错误码 21 → 22**：新增 `WRONG_PASSWORD`（引擎 `CodeWrongPassword` / `ErrWrongPassword`），既有 21 个码的字符串值与 `errors.Is` 语义不变。
 
 ### 变更（Changed）
 
+- **发布改为 GoReleaser**：新增 `.goreleaser.yaml`，由 GoReleaser 构建多平台矩阵并生成归档（`loctl_<version>_<Os>_<arch>.tar.gz`，Windows 为 `.zip`；归档包含 `loctl`/`loctl.exe` 与 `LICENSE`）、`SHA256SUMS` 与 GitHub Release。构建身份通过 `-X main.version={{ .Tag }}`、`-X main.buildTime={{ .CommitDate }}`、`-X main.commitHash={{ .FullCommit }}` 注入，对应 `.Tag` / `.CommitDate` / `.FullCommit`；`make release-check` 校验发布配置，`make release-snapshot` 生成本地快照归档。
 - 对外版本标识由 `0.1.0` 统一为 `1.0.0`（源码默认不带 `v`；`Makefile` `VERSION ?= v1.0.0` 与 `release.yml` 默认 tag `v1.0.0`）。
 - 加载失败分类改用交互通道的三态证据 + 有界容器兜底探测（CFB 流名 / ODF manifest），损坏的 legacy `.doc` 不再被误判为加密。
 - `codeOf` 错误分类优先级修复：ctx 取消/超时、连接类、`net.OpError`、`io.EOF`、已识别的密码异常前移到加密证据判定之前。

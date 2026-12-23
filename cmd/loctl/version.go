@@ -16,7 +16,7 @@ import (
 // -ldflags "-X main.version=vX.Y.Z -X main.buildTime=... -X main.commitHash=...".
 // Un-injected development builds report "unknown" for time and commit.
 // The default carries the semantic version without the "v" prefix; every
-// injected value equals the git tag (with "v"), so `lo-convert --version`
+// injected value equals the git tag (with "v"), so `loctl --version`
 // prints "1.0.0" un-injected and "v1.0.0" in release builds (docs/release.md §1).
 var (
 	version    = "1.0.0"
@@ -27,14 +27,14 @@ var (
 // buildInfo renders the three-part build identity shared by --version and the
 // version subcommand. The first line keeps the historical output shape.
 func buildInfo() string {
-	return fmt.Sprintf("lo-convert (go-libreoffice-convert) %s\nbuild_time: %s\ncommit: %s",
+	return fmt.Sprintf("loctl (go-libreoffice-convert) %s\nbuild_time: %s\ncommit: %s",
 		version, buildTime, commitHash)
 }
 
 // versionUsage renders the structured help for the version subcommand.
 func versionUsage() {
 	fmt.Fprint(os.Stderr, `Usage:
-  lo-convert version
+  loctl version
 
 Flags:
   -h, --help                 help for version
@@ -43,7 +43,7 @@ Print version and runtime info.
 
 Notes:
   Global flags such as -e/--endpoint must precede the subcommand
-  (e.g. 'lo-convert --remote -e 127.0.0.1:2002 version'). By default the CLI probes a local
+  (e.g. 'loctl --remote -e 127.0.0.1:2002 version'). By default the CLI probes a local
   LibreOffice; -e/--endpoint only applies together with --remote.
   -t/--timeout also bounds the optional runtime probe (capped at 3s).
 `)
@@ -60,7 +60,7 @@ func cmdVersion(ctx context.Context, args []string, cfg func() []loconvert.Optio
 	_, _ = fmt.Fprintln(os.Stdout, buildInfo())
 
 	// Bound the runtime probe with a short timeout (max 3s or user-specified)
-	// so a slow or unreachable endpoint never hangs `lo-convert version`.
+	// so a slow or unreachable endpoint never hangs `loctl version`.
 	probeTimeout := 3 * time.Second
 	if timeout > 0 && timeout < probeTimeout {
 		probeTimeout = timeout

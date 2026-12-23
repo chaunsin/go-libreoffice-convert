@@ -23,7 +23,7 @@ body:
       description: "Which component is your question about? / 您的疑问涉及 SDK 还是 CLI 命令行工具？"
       options:
         - "SDK (Go Library / loconvert)"
-        - "CLI (lo-convert binary)"
+        - "CLI (loctl binary)"
         - "Both / General (两者皆有 / 通用)"
     validations:
       required: true
