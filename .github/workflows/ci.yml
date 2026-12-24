@@ -34,6 +34,9 @@ jobs:
   quality:
     name: quality (go ${{ matrix.go }})
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -48,6 +51,18 @@ jobs:
         run: make lint-install
       - name: make check (lint-config/build/test/cover-check/lint)
         run: make check
+      # Upload coverage once from the Go 1.26 leg via Codecov OIDC (same setup as netease-cloud-music).
+      - name: Generate coverage report
+        if: matrix.go == '1.26.x' && github.repository == 'chaunsin/go-libreoffice-convert'
+        run: make cover
+      - name: Upload coverage to Codecov
+        if: matrix.go == '1.26.x' && github.repository == 'chaunsin/go-libreoffice-convert'
+        uses: codecov/codecov-action@2320916714171c258d01dbd81040d64d798c6f8e # v7.1.1
+        with:
+          files: ./coverage.out
+          flags: unittests
+          name: codecov-umbrella
+          use_oidc: true
 
   # Cross-compile gate: CGO_ENABLED=0 on every supported platform; Windows is compile-only.
   cross:

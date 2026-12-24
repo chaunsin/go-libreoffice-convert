@@ -1,5 +1,7 @@
 # go-libreoffice-convert
 
+[![GoDoc](https://godoc.org/github.com/chaunsin/go-libreoffice-convert?status.svg)](https://godoc.org/github.com/chaunsin/go-libreoffice-convert) [![Release](https://img.shields.io/github/v/release/chaunsin/go-libreoffice-convert)](https://github.com/chaunsin/go-libreoffice-convert/releases) [![ci](https://github.com/chaunsin/go-libreoffice-convert/actions/workflows/ci.yml/badge.svg)](https://github.com/chaunsin/go-libreoffice-convert/actions/workflows/ci.yml) [![coverage](https://codecov.io/gh/chaunsin/go-libreoffice-convert/branch/master/graph/badge.svg)](https://codecov.io/gh/chaunsin/go-libreoffice-convert) [![Go Version](https://img.shields.io/github/go-mod/go-version/chaunsin/go-libreoffice-convert)](https://github.com/chaunsin/go-libreoffice-convert/blob/master/go.mod) [![License](https://img.shields.io/github/license/chaunsin/go-libreoffice-convert)](https://github.com/chaunsin/go-libreoffice-convert/blob/master/LICENSE)
+
 纯 Go 实现的 LibreOffice 文档转换 SDK 与命令行工具：通过 LibreOffice 原生 **UNO/URP** 二进制协议与常驻实例直接通信，把 DOCX、XLSX、PPTX 等常见办公文档转换为 PDF 及其他目标格式。
 
 和调用 `soffice --convert-to` 的传统做法不同，本项目复用长连接完成所有转换，没有每次启动进程的冷启动开销，也不需要 CGO、Python-UNO 桥接或 Java 环境。
