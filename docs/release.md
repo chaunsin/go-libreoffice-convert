@@ -7,12 +7,18 @@
 - 遵循**语义化版本**（SemVer）；Go Module 路径 `github.com/chaunsin/go-libreoffice-convert`（A1），与仓库名一致。
 - 推送 `vX.Y.Z` tag 后，私有仓库的授权用户可通过 `GOPRIVATE` 与已认证的 Git 凭证解析该版本。唯一直接第三方依赖为 `golang.org/x/crypto`（间接依赖 `golang.org/x/sys`）。
 - **CLI 与 SDK 同仓库同 tag 发布**（A15）：`release.yml` 在 tag 推送时调用 GoReleaser（`.goreleaser.yaml`）构建多平台 `loctl` 二进制、归档、生成 `SHA256SUMS` 并创建 GitHub Release；`workflow_dispatch` 只做干跑，不创建 Release。
-- **版本前缀约定**：源码默认值 `cmd/loctl/version.go` 的 `version = "1.0.0"` **不带 `v` 前缀**（语义化版本本体）；一切 `-ldflags -X main.version=` 注入值**等于 git tag（带 `v`）**。`Makefile` 默认 `VERSION ?= v1.0.0`（`VERSION=dev make build-cli` 保留开发构建），`release.yml` 的 `workflow_dispatch` 默认 tag 为 `v1.0.0`。因此 `loctl --version` 在未注入时输出 `1.0.0`、release 构建输出 `v1.0.0`，二者均视为正确。
-- CLI 源码内 `version` / `buildTime` / `commitHash` 均为 `var`（默认 `1.0.0` / `unknown` / `unknown`），由构建时注入，避免手工同步。两种注入方式语义不同：
-  - **GoReleaser 发布/干跑**（`.goreleaser.yaml`）：`-X main.version={{ .Tag }}`（带 `v` 的 tag）、`-X main.buildTime={{ .CommitDate }}`（提交时间，UTC RFC3339；同一 commit 重建结果确定）、`-X main.commitHash={{ .FullCommit }}`（完整 40 位 SHA）。
-  - **本地 `make build-cli`**：`-X main.version=$(VERSION)`、`-X main.buildTime=$$(date -u +%Y-%m-%dT%H:%M:%SZ)`（当前 UTC 时间，每次构建不同）、`-X main.commitHash=$$(git rev-parse HEAD)`。
-  - `loctl --version` 或 `version` 子命令可查看三项构建信息（`version` / `build_time` / `commit`）。
-- **版本标识五处一致**（AC-115）：源码默认值（`cmd/loctl/version.go` 的 `1.0.0`）、`Makefile` `VERSION ?= v1.0.0`、`release.yml` 的 `workflow_dispatch` 默认 tag `v1.0.0`、本文档、`CHANGELOG.md`（条目标题按 Keep a Changelog 惯例写 `## [1.0.0]`，正文说明 tag 为 `v1.0.0`）。
+- **注入变量与版本前缀**：`cmd/loctl/version.go` 定义三个导出 `var`——`Version` / `Commit` / `BuildTime`（源码默认值均为空字符串），通过 `-ldflags -X main.Version=... -X main.Commit=... -X main.BuildTime=...` 注入。带 `v` 前缀的版本串由发布 tag（如 `v1.0.0`）提供：`release.yml` 的 `workflow_dispatch` 默认输入为 `v1.0.0`，正式 release 二进制 `loctl --version` 首行显示 `loctl (go-libreoffice-convert) vX.Y.Z`。源码与 `Makefile` 不再硬编码 `1.0.0` / `v1.0.0` 默认值（原 AC-115「源码默认 1.0.0 + Makefile `VERSION ?= v1.0.0` 五处一致」中的硬编码部分自 2026-12-29 起由本节取代，决策记录见 `docs/decisions-and-open-questions.md` §6.35）。
+- **取值与注入方式**：
+  - **GoReleaser 发布/干跑**（`.goreleaser.yaml`）：`main.Version={{ .Tag }}`（带 `v` 的 tag）、`main.Commit={{ .FullCommit }}`（完整 40 位 SHA）、`main.BuildTime={{ .CommitDate }}`（提交时间，UTC RFC3339；同一 commit 重建结果确定）。
+  - **本地 `make build-cli` 与 `make install`**：仅在执行 `buildinfo` / `build-cli` / `install` 时推导同一组 Make 变量与 `LDFLAGS`（`CGO_ENABLED=0`、`-trimpath`），并先打印 `Current Version` / `Current Branch`（非 git 目录显示 `unknown`）/ `Current Commit Hash` / `Current Build Time`：
+    - `BUILD_VERSION`：取「HEAD 精确 tag（`git describe --tags --exact-match`）→ 当前分支名（排除 `HEAD`）→ `dev`」；
+    - `COMMIT_HASH`：取 7 位短 SHA（`git rev-parse --short=7 HEAD`），工作树有未提交修改或未跟踪文件时追加 `-dirty`（口径与 Go `vcs.modified` 一致），非 git 目录兜底 `unknown`；
+    - `BUILD_TIME`：取 `date "+%Y-%m-%d %H:%M:%S%z"`（本地时间含时区偏移，`:=` 单次求值保证 `buildinfo` 与构建注入一致）；
+    - **覆盖方式**：环境变量与 Make 参数均生效（如 `BUILD_VERSION=v1.0.0 make build-cli` 或 `make build-cli BUILD_VERSION=v1.0.0`，显式传 `COMMIT_HASH=...` 原样生效不追加 `-dirty`）；空白覆盖自动回退到推导值，确保打印值与 `--version` 始终一致。旧 `VERSION=...` 覆盖参数已废弃（原因见 `docs/decisions-and-open-questions.md` §6.35）。
+  - **本地构建与安装产物**：`make build-cli` 输出到 `$(BUILD_DIR)/loctl$(EXE)`（默认 `dist/bin/loctl`，Windows 为 `loctl.exe`）；`make install` 执行 `CGO_ENABLED=0 go install -trimpath -ldflags "$(LDFLAGS)" ./cmd/loctl`，安装到 `GOBIN`（未设置时为 `GOPATH/bin`；`make clean` 只清理仓库 `dist/` 等产物，不删除已安装到 `GOBIN` 的二进制）。`make build` 保持 `CGO_ENABLED=0 $(GO) build ./...` 全包纯 Go 编译门禁不变。
+  - **未通过 ldflags 注入时**（例如直接 `go build ./cmd/loctl`、`go run ./cmd/loctl` 或不带 ldflags 的 `go install github.com/chaunsin/go-libreoffice-convert/cmd/loctl@latest`）：从 `runtime/debug.ReadBuildInfo()` 取值——版本取 `info.Main.Version`（`(devel)` 除外；`go install ...@v1.0.0` 显示 `v1.0.0`，Go 1.24+ 在 git 仓库内直接 `go build` 显示 VCS 派生版本或伪版本如 `v0.0.0-...+dirty`，`go run` / `-buildvcs=false` / 非 git 目录回退 `dev`）；构建时间取 `vcs.time`（提交时间），否则 `unknown`；commit 取 `vcs.revision` 前 7 位（`vcs.modified=true` 时追加 `-dirty`），否则 `unknown`。非空 ldflags 注入值始终优先于 `debug.ReadBuildInfo()`。
+  - `loctl --version` 或 `version` 子命令查看三项构建信息，保持三行格式：`loctl (go-libreoffice-convert) <version>`、`build_time: <buildTime>`、`commit: <commit>`；`version` 子命令随后仍做可选的 LibreOffice Runtime 探测并在成功时追加 `runtime: ...`。
+- **发布文档版本一致性**：`release.yml` `workflow_dispatch` 默认 tag `v1.0.0`、本文发布命令示例与 `CHANGELOG.md` 的 `## [1.0.0]` 条目在首发前保持一致（CHANGELOG 标题按 Keep a Changelog 惯例不带 `v`，对应 tag 带 `v`）；实际发布二进制版本始终以 tag（`{{ .Tag }}`）为准，本地构建版本以 `buildinfo` 打印值和 `loctl --version` 为准。
 
 ## 2. 发布前检查清单
 
@@ -46,7 +52,7 @@ git push origin v1.0.0
 1. `Resolve tag`：核对 tag 格式 `^v[0-9]+\.[0-9]+\.[0-9]+$`，且 tag 解引用后的提交等于 HEAD；
 2. `Verify release commit passed the required CI matrix`（仅 `push`）：要求默认分支同一 SHA 存在成功的 `ci.yml` 运行且硬门禁作业全部成功（当前需 `LO 26.8.x (gate)` 与 `LO 27.2.x (gate)`，矩阵缺口与警告见 §2；`workflow_dispatch` 干跑跳过此步骤）；
 3. `make check` + `make cross` 复核；
-4. GoReleaser 正式发布（`goreleaser-action@v7`，`args: release --clean`）：通过 `GITHUB_TOKEN` 与显式 `GORELEASER_CURRENT_TAG=${{ steps.tag.outputs.tag }}` 构建全矩阵目标（`CGO_ENABLED=0`、`-trimpath`、`-s -w`，注入 `version={{ .Tag }}` / `buildTime={{ .CommitDate }}` / `commitHash={{ .FullCommit }}`）、打包归档（Unix `.tar.gz`、Windows `.zip`）、生成 `SHA256SUMS`、生成按 `docs:`/`test:`/`chore:`/`ci:` 过滤的 changelog 并创建 GitHub Release。`GORELEASER_CURRENT_TAG` 用于锁定已校验的 tag，避免同一 commit 存在多个 tag 时 GoReleaser 自选最高 tag 而绕过 `Resolve tag` 的校验。
+4. GoReleaser 正式发布（`goreleaser-action@v7`，`args: release --clean`）：通过 `GITHUB_TOKEN` 与显式 `GORELEASER_CURRENT_TAG=${{ steps.tag.outputs.tag }}` 构建全矩阵目标（`CGO_ENABLED=0`、`-trimpath`、`-s -w`，注入 `main.Version={{ .Tag }}` / `main.BuildTime={{ .CommitDate }}` / `main.Commit={{ .FullCommit }}`）、打包归档（Unix `.tar.gz`、Windows `.zip`）、生成 `SHA256SUMS`、生成按 `docs:`/`test:`/`chore:`/`ci:` 过滤的 changelog 并创建 GitHub Release。`GORELEASER_CURRENT_TAG` 用于锁定已校验的 tag，避免同一 commit 存在多个 tag 时 GoReleaser 自选最高 tag 而绕过 `Resolve tag` 的校验。
 5. 失败清理（位于 GoReleaser 步骤之后）：发布前先记录该 tag 是否已有 Release（`existing_release` 步骤输出 `exists`）。清理步骤仅当 GoReleaser 发布步骤失败且本次运行前不存在既有 Release 时运行（`if: failure() && github.event_name == 'push' && steps.publish.outcome == 'failure' && steps.existing_release.outputs.exists != 'true'`）：先 `gh release view "$TAG" --repo "$GITHUB_REPOSITORY"` 判断该 tag 是否已有本次产生的 Release；存在才执行 `gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes` 清理半成品 Release，不存在则仅打印提示；**不删除 tag，也不删除既有 Release**。前序步骤（门禁、`make check`、`make cross`）失败时发布步骤被跳过，清理不会执行；修复后由维护者重试。
 
 **`workflow_dispatch` 干跑**：填入候选的完整 40 位 `commit`（必须等于 HEAD）与 `version`（默认 `v1.0.0`，须匹配 `^v[0-9]+\.[0-9]+\.[0-9]+$`）后触发——

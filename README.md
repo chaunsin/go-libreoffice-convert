@@ -1,48 +1,66 @@
 # go-libreoffice-convert
 
+**English** | [简体中文](README.zh-CN.md)
+
 [![GoDoc](https://godoc.org/github.com/chaunsin/go-libreoffice-convert?status.svg)](https://godoc.org/github.com/chaunsin/go-libreoffice-convert) [![Release](https://img.shields.io/github/v/release/chaunsin/go-libreoffice-convert)](https://github.com/chaunsin/go-libreoffice-convert/releases) [![ci](https://github.com/chaunsin/go-libreoffice-convert/actions/workflows/ci.yml/badge.svg)](https://github.com/chaunsin/go-libreoffice-convert/actions/workflows/ci.yml) [![coverage](https://codecov.io/gh/chaunsin/go-libreoffice-convert/branch/master/graph/badge.svg)](https://codecov.io/gh/chaunsin/go-libreoffice-convert) [![Go Version](https://img.shields.io/github/go-mod/go-version/chaunsin/go-libreoffice-convert)](https://github.com/chaunsin/go-libreoffice-convert/blob/master/go.mod) [![License](https://img.shields.io/github/license/chaunsin/go-libreoffice-convert)](https://github.com/chaunsin/go-libreoffice-convert/blob/master/LICENSE)
 
-纯 Go 实现的 LibreOffice 文档转换 SDK 与命令行工具：通过 LibreOffice 原生 **UNO/URP** 二进制协议与常驻实例直接通信，把 DOCX、XLSX、PPTX 等常见办公文档转换为 PDF 及其他目标格式。
+A pure-Go SDK and CLI for converting documents with LibreOffice. It talks directly to a running LibreOffice instance over its native **UNO/URP** binary protocol, instead of launching a fresh `soffice --convert-to` process for every file. There's no per-conversion startup overhead, and you don't need CGO, a Python-UNO bridge, or Java.
 
-和调用 `soffice --convert-to` 的传统做法不同，本项目复用长连接完成所有转换，没有每次启动进程的冷启动开销，也不需要 CGO、Python-UNO 桥接或 Java 环境。
+Turning Word, Excel, and PowerPoint files into PDF is the most common job, but it's far from the only one. Older `.doc` files, OpenDocument (`.odt`), RTF, and web pages load too. PDF isn't the only output either: you can convert between Office formats (like turning `.doc` into `.docx`), or export to HTML, EPUB e-books, plain text, or images. There's no hardcoded list of supported formats here. On connect, the SDK asks LibreOffice which Filters it has (typically 250+ per instance) and matches them at runtime. Set `OutputFormat` to a file extension, or pass `FilterName` when you need a specific filter.
 
-## 核心特性
+## Features
 
-- **两种运行模式**
-  - **Standalone（默认）**：SDK 自动发现、启动并管理本机 LibreOffice 进程（独立配置目录 + 回环地址端口），`Close` 时自动回收。
-  - **Remote**：连接独立部署的 LibreOffice 实例，支持直连、`pipe://` 本机管道或 SSH 隧道（可选经隧道传输文件）。
-- **纯 Go，零 CGO**：`CGO_ENABLED=0`，Linux / macOS / Windows 的 amd64、arm64 均可原生构建；唯一直接依赖是 SSH 隧道使用的 `golang.org/x/crypto`。
-- **自动能力探测**：连接时自动查询 LibreOffice 支持的 Filter 与文档格式，不依赖硬编码的版本分支。
-- **生产级稳定性**：内置 Worker 连接池、健康检查、断线重连、多层超时、输出校验与流式背压控制。
-- **多种调用方式**：单文件、并行批量、`io.Reader`/`io.Writer` 字节流，以及通道与迭代器形式的流式管道；支持文档密码和 PDF 页面范围、压缩质量等导出参数。
+- **Two ways to run**
+  - **Standalone (default)**: The SDK finds LibreOffice on your machine, starts a headless instance with its own profile directory and loopback port, and shuts it down when you call `Close`.
+  - **Remote**: Connect to a LibreOffice instance you're already running, over TCP, a local `pipe://` named pipe, or an SSH tunnel. On cross-host setups without shared folders, files can travel through the tunnel too.
+- **Pure Go, zero CGO**: Compiles with `CGO_ENABLED=0` on Linux, macOS, and Windows (amd64 and arm64). The only direct dependency is `golang.org/x/crypto`, used for SSH tunnels.
+- **Runtime capability detection**: Asks LibreOffice which Filters and document types it supports at connect time, instead of guessing from version numbers.
+- **Built to stay running**: Worker connection pool, health checks, automatic reconnects, layered timeouts, output validation, and stream backpressure.
+- **Fits how you write code**: Convert single files, run batches in parallel, or stream bytes with `io.Reader`/`io.Writer`, Go channels, or iterators. Handles document passwords and PDF export options like page ranges and image quality.
 
-## 环境要求
+## Requirements
 
-| 项目 | 要求 |
+| Item | Requirement |
 | --- | --- |
-| Go | 1.26 及以上 |
-| LibreOffice | 已在 26.8.x、26.2.x 上完成回归验证，实测细节见[兼容性记录](docs/compatibility.md) |
-| 平台 | Linux、macOS、Windows（amd64 / arm64） |
-| 外部依赖 | 纯 Go（`CGO_ENABLED=0`），无运行时 C 库或外部解释器依赖 |
-| 许可证 | Apache-2.0 |
+| Go | 1.26 or later |
+| LibreOffice | Tested in regression suites on 26.8.x and 26.2.x; see [Compatibility](docs/compatibility.md) for measured numbers |
+| Platforms | Linux, macOS, Windows (amd64 / arm64) |
+| External dependencies | Pure Go (`CGO_ENABLED=0`); no runtime C library or external interpreter needed |
+| License | Apache-2.0 |
 
-## 安装
+## Installation
 
-### 作为 Go 库使用
+### As a Go library
 
 ```sh
 go get github.com/chaunsin/go-libreoffice-convert
 ```
 
-### 安装命令行工具
+### Install the CLI
 
 ```sh
 go install github.com/chaunsin/go-libreoffice-convert/cmd/loctl@latest
 ```
 
-## 快速开始
+You can also build or install from source. These commands print the version, branch, commit, and build time first:
 
-默认的 **Standalone** 模式不需要手动启动 LibreOffice：只要本机已安装 LibreOffice（也可用 `LO_EXECUTABLE` 指定 `soffice` 路径），SDK 会自动拉起无头实例，并在关闭时自动清理。
+```sh
+make build-cli   # builds dist/bin/loctl
+make install     # installs into GOBIN or GOPATH/bin
+make buildinfo   # prints only the build info that would be injected
+```
+
+`make build-cli` and `make install` inject that exact build info into the binary, so what `make buildinfo` prints always matches `--version` on the built binary. Here's how each value is picked:
+
+- **Version**: an exact git tag on HEAD if there is one, otherwise the current branch name, otherwise `dev`. Pass `BUILD_VERSION=vX.Y.Z` (as an env var or Make argument) to set it yourself.
+- **Commit**: the 7-character short hash, with `-dirty` appended if the working tree has uncommitted changes or untracked files (`unknown` outside a git repo).
+- **Build time**: when the build ran, in local time.
+
+If you skip the Makefile and run `go build` or `go install ...@version` directly without ldflags, the binary reads module or VCS version and commit info from Go's build info instead (falling back to `dev` / `unknown` when that's missing).
+
+## Quick Start
+
+Standalone is the default, so you don't have to start LibreOffice yourself. As long as LibreOffice is installed on the machine (set `LO_EXECUTABLE` to the `soffice` path if it's somewhere non-standard), the SDK starts a headless instance for you and cleans it up when you close the client.
 
 ```go
 package main
@@ -55,10 +73,10 @@ import (
 )
 
 func main() {
-	// 默认即 Standalone 模式
+	// Standalone is the default mode
 	client, err := loconvert.New()
 	if err != nil {
-		log.Fatalf("初始化客户端失败: %v", err)
+		log.Fatalf("failed to initialize client: %v", err)
 	}
 	defer func() { _ = client.Close() }()
 
@@ -68,16 +86,16 @@ func main() {
 		OutputFormat: "pdf",
 	})
 	if err != nil {
-		log.Fatalf("转换失败: %v", err)
+		log.Fatalf("conversion failed: %v", err)
 	}
 
-	log.Printf("转换成功：%s（%d 字节）", res.OutputPath, res.Size)
+	log.Printf("converted: %s (%d bytes)", res.OutputPath, res.Size)
 }
 ```
 
-运行前准备一个 `input.docx`（或替换成你自己的文件路径）即可。
+Put an `input.docx` in the current directory before running it, or change the path to a file of your own.
 
-如果希望连接已有实例而不是由 SDK 管理进程，请使用 **Remote** 模式，并预先启动一个无头实例：
+Already have a LibreOffice instance running and want to connect to it instead of letting the SDK manage a process? Use **Remote** mode and start a headless instance like this:
 
 ```sh
 soffice --headless --norestore --nodefault --nofirststartwizard \
@@ -85,65 +103,65 @@ soffice --headless --norestore --nodefault --nofirststartwizard \
   '--accept=socket,host=127.0.0.1,port=2002;urp;StarOffice.ComponentContext'
 ```
 
-端口安全、独立 Profile 与生产部署约定见[部署契约](docs/deployment.md)。
+For port security, dedicated user profiles, and production setup conventions, see the [Deployment Contract](docs/deployment.md).
 
-## 命令行工具 loctl
+## Command-line tool: loctl
 
-`loctl` 与 SDK 同仓库发布，默认同样是 Standalone 模式；加上 `--remote --endpoint host:port` 可连接已有实例。
+`loctl` ships from the same repo as the SDK and defaults to Standalone mode too. Add `--remote --endpoint host:port` to connect to an existing instance.
 
 ```sh
-# 单文件转换
+# Convert a single file
 loctl convert --format pdf input.docx output.pdf
 
-# 连接已有实例转换
+# Convert using an existing instance
 loctl --remote --endpoint 127.0.0.1:2002 --timeout 90s convert --format pdf input.docx output.pdf
 
-# 批量转换
+# Batch conversion
 loctl batch --format pdf --outdir ./out a.docx b.xlsx c.pptx
 
-# 转换加密文档
+# Convert an encrypted document
 loctl convert --format pdf --password 'secret' encrypted.docx out.pdf
 
-# 批量转换并为各文件分别指定密码（空项表示无密码）
+# Batch conversion with a per-file password (an empty entry means no password)
 loctl batch --format pdf --passwords 'pass1,,pass3' a.odt plain.docx b.docx
 
-# 查看实例支持的格式与 Filter
+# List formats and Filters supported by the instance
 loctl filters
 
-# 检查实例连通性与健康状态
+# Check instance connectivity and health
 loctl --remote --endpoint 127.0.0.1:2002 health
 
-# 导出首页 PDF、提取文本、启动本机 HTTP 转换服务
+# Export first-page PDF, extract text, start a local HTTP conversion server
 loctl preview input.docx preview.pdf
 loctl extract input.xlsx
 loctl serve --listen 127.0.0.1:8080 --workers 2
 
-# 查看版本信息
+# Print version information
 loctl --version
 ```
 
-说明：
+A few things worth knowing:
 
-- 全局选项（`--remote`、`--endpoint`、`--timeout`、SSH 相关选项等）写在子命令之前；各子命令的完整参数可用 `loctl help <command>` 查看。
-- `--endpoint` 接受 `host:port` 或 `pipe://NAME`，默认 `127.0.0.1:2002`，可用环境变量 `LO_ENDPOINT` 覆盖；`--timeout` 默认 90s。
-- 通过 SSH 连接时，同时指定 `--remote --ssh-address HOST:22 --ssh-user USER --ssh-key FILE --ssh-known-hosts FILE`；跨主机且没有共享目录时再加 `--transfer-files`。
-- 密码建议通过 `-P`/`--password-file` 从文件读取（文件权限须为 `0600`），避免留在命令行历史或进程列表中：`convert` 读取首行（支持 `LO_PASSWORD` 兜底），`batch` 按文件顺序逐行读取，`-` 表示从标准输入读取。密码只传给负责解密的 LibreOffice 进程（本地或经 `--remote`/SSH 配置的远端），不落盘、不写日志。
-- `serve` 仅监听回环地址，单次请求输入输出各限 64 MiB；`--workers` 设置本地 LibreOffice 进程数（默认 1）。
+- Global flags (`--remote`, `--endpoint`, `--timeout`, SSH flags, etc.) go **before** the subcommand. Run `loctl help <command>` to see all flags for a subcommand.
+- `--endpoint` takes `host:port` or `pipe://NAME`. It defaults to `127.0.0.1:2002` and can be overridden with `LO_ENDPOINT`. `--timeout` defaults to `90s`.
+- For SSH, pass these together: `--remote --ssh-address HOST:22 --ssh-user USER --ssh-key FILE --ssh-known-hosts FILE`. Add `--transfer-files` when the two hosts don't share a filesystem.
+- Try not to put passwords directly on the command line, where they end up in shell history and process lists. Use `-P`/`--password-file` (the file must be `0600`): `convert` reads its first line (falling back to `LO_PASSWORD` if you pass no password flag or file), `batch` reads one password per line in file order, and `-` reads from stdin. Passwords go only to the LibreOffice process that decrypts the file (local, or remote over `--remote`/SSH) — never to disk or logs.
+- `serve` listens on loopback only and caps each request's input and output at 64 MiB each. `--workers` sets the number of local LibreOffice processes (default 1).
 
-退出码：
+Exit codes:
 
-| 退出码 | 含义 |
+| Exit code | Meaning |
 | --- | --- |
-| 0 | 成功 |
-| 1 | 参数或配置错误 |
-| 2 | 转换任务失败 |
-| 3 | 批量任务部分失败 |
-| 4 | 健康检查不健康（仅 `health` 子命令） |
+| 0 | Success |
+| 1 | Bad flags or configuration |
+| 2 | Conversion failed |
+| 3 | Some files in a batch failed |
+| 4 | Health check unhealthy (`health` subcommand only) |
 
-## 进阶用法
+## Advanced Usage
 
-- **加密文档**：把密码填到 `Request.Password`，解密在 LibreOffice 进程内完成，不会在磁盘留存，也不会出现在日志或错误信息中。
-- **导出参数**：通过 `Request.FilterData` 传递过滤器级参数（如 PDF 页面范围、图片压缩质量），可用类型化的 `PDFExportOptions` 构建：
+- **Encrypted documents**: Put the password in `Request.Password`. Decryption happens inside LibreOffice; nothing is written to disk, and passwords never show up in logs or error messages.
+- **Export options**: Pass filter-level settings (like PDF page ranges or image compression quality) through `Request.FilterData`. There's a typed `PDFExportOptions` helper to build them:
 
   ```go
   filterData := loconvert.PDFExportOptions{
@@ -151,58 +169,58 @@ loctl --version
   }.FilterData()
   ```
 
-  `Request.LoadOptions` / `Request.StoreOptions` 用于传递更底层的加载与保存属性。
-- **错误处理**：所有错误统一封装为 `*loconvert.Error`，保留完整的底层因果链，可按错误码判断类型：
+  For lower-level control, `Request.LoadOptions` and `Request.StoreOptions` pass load and save properties directly.
+- **Errors**: All errors are wrapped as `*loconvert.Error` with the full cause chain intact, so you can match on error codes with `errors.Is`:
 
   ```go
   if errors.Is(err, &loconvert.Error{Code: loconvert.ErrDocumentLoad}) { ... }
   ```
-- **批量与流式**：`ConvertBatch` 并行处理一批请求；`ConvertStream` 接收 `<-chan *Request` 并返回 `<-chan *Result`（按提交顺序交付，最多同时缓冲 `MaxWorkers + Prefetch` 项）；`ConvertIter` 提供 `iter.Seq2` 迭代形式。字节流输入输出使用 `Request.SourceReader` / `Request.DestinationWriter`。
+- **Batch and streaming**: `ConvertBatch` runs a batch of requests in parallel. `ConvertStream` takes a `<-chan *Request` and gives back a `<-chan *Result` in submission order (buffering at most `MaxWorkers + Prefetch` items at a time). `ConvertIter` gives you an `iter.Seq2` you can use in a `for ... range` loop. For byte streams, use `Request.SourceReader` and `Request.DestinationWriter`.
 
-更多可直接运行的示例见 [examples/](examples/README.md)，涵盖流式管道、多密码批量、交互策略、能力探测、监控指标与 Worker 调优等 15 个场景（除 `standalone` 外，示例需要先按上文启动一个无头实例）：
+You'll find more runnable examples in [examples/](examples/README.md) — 15 scenarios covering streaming pipelines, per-file passwords in batches, interaction handlers, capability discovery, metrics, and Worker tuning. (Every scenario except `standalone` expects a headless instance already running, started as shown above.)
 
 ```sh
-go run ./examples scenes    # 查看全部场景
-go run ./examples basic     # 运行基础转换
+go run ./examples scenes    # list all scenarios
+go run ./examples basic     # run a basic conversion
 ```
 
-## 使用须知
+## Things to Know
 
-- **文件可见性**：默认文件通道要求 LibreOffice 能访问源文件、暂存目录与输出目录。Remote 跨主机时可配置 `Remote.SharedPaths` 映射共享目录，或开启 `Remote.TransferFiles` 通过 SSH 隧道传输文件。
-- **加密与损坏文档**：密码错误或文件损坏时，SDK 会直接返回加载错误，不会弹窗挂起进程。需要程序化应答交互（如由回调提供密码）时可注入 `InteractionHandler`，未注入时保持默认的无头处理行为。
-- **重试**：`Config.Retry.MaxAttempts` 默认为 0。开启后，仅当路径型任务在首次派发前确认连接中断时，才会换一个空闲 Worker 重试，且所有尝试共享同一截止时间；遇到 `TaskUnknown` 时请先确认目标文件状态再决定是否重试。
-- **Windows**：Standalone 子进程纳入 Job Object 管理，关闭时先请求 UNO 退出，超时后回收自有进程树；导出刷新数据后在同卷内替换目标文件。
-- **远程 SSH**：经 SSH 隧道连接远端实例的行为已在 CI 中用真实 sshd 与 LibreOffice 覆盖（正常转换、host key 不匹配、认证失败、转发被拒），详见[兼容性记录](docs/compatibility.md)。
+- **File visibility**: When converting by file path, the LibreOffice process itself needs access to the source file, the staging directory, and the output directory. For cross-host Remote setups, either map shared folders with `Remote.SharedPaths` or turn on `Remote.TransferFiles` to send files over the SSH tunnel.
+- **Encrypted or broken files**: A wrong password or corrupted file returns a load error right away — no pop-up dialog hanging the process. If you want to handle prompts in code (like supplying a password from a callback), set an `InteractionHandler`. Without one, default headless behavior applies.
+- **Retries**: `Config.Retry.MaxAttempts` is `0` by default (no retries). If you enable it, a task is retried on an idle Worker only when a path-based task hits a confirmed connection drop before its first dispatch, and all attempts share the same deadline. When you get `TaskUnknown`, check the target file's state before retrying.
+- **Windows**: Standalone child processes run inside a Job Object. On close, the SDK asks LibreOffice to shut down over UNO first and reclaims its own process tree if that times out. After flushing exported data to disk, the target file is replaced on the same volume.
+- **Remote over SSH**: Connecting through an SSH tunnel is tested in CI against a real `sshd` and LibreOffice (normal conversions, host key mismatches, auth failures, and refused forwarding). See [Compatibility](docs/compatibility.md) for details.
 
-## 文档
+## Documentation
 
-| 我想… | 文档 |
+| If you want to… | Document |
 | --- | --- |
-| 了解完整 SDK API、配置项与错误码 | [SDK 开发指南](docs/sdk-guide.md) |
-| 运行现成的示例场景 | [可运行示例集](examples/README.md) |
-| 处理大文件、流式传输与内存配额 | [流式与缓冲策略](docs/streaming.md) |
-| 部署远程实例、端口与目录约定 | [部署契约](docs/deployment.md) |
-| 查看 LibreOffice 版本与平台兼容性 | [兼容性记录](docs/compatibility.md) |
-| 了解内部架构与协议实现 | [系统架构](docs/architecture.md) · [URP 协议](docs/protocol.md) · [技术设计](docs/design.md) |
-| 参与贡献或了解发布流程 | [贡献指南](.github/CONTRIBUTING.md) · [发布流程](docs/release.md) |
+| Read the full SDK API, config options, and error codes | [SDK Development Guide](docs/sdk-guide.md) |
+| Run the ready-made example scenarios | [Runnable Examples](examples/README.md) |
+| Handle large files, streaming, and memory quotas | [Streaming and Buffering](docs/streaming.md) |
+| Deploy remote instances, ports, and directory conventions | [Deployment Contract](docs/deployment.md) |
+| Check LibreOffice version and platform compatibility | [Compatibility](docs/compatibility.md) |
+| Dig into the architecture and protocol implementation | [System Architecture](docs/architecture.md) · [URP Protocol](docs/protocol.md) · [Technical Design](docs/design.md) |
+| Contribute or see how releases are cut | [Contributing Guide](.github/CONTRIBUTING.md) · [Release Process](docs/release.md) |
 
-## 本地开发
+## Local Development
 
-提交代码前请通过以下本地门禁：
+Run these locally before submitting a change:
 
 ```sh
-# 安装仓库锁定的 golangci-lint 版本
+# Install the repository-pinned golangci-lint version
 make lint-install
 
-# 完整质量门禁（配置校验、构建、golangci-lint 代码检查、含竞态检测的单元测试与覆盖率）
+# Full gate: config check, build, golangci-lint, unit tests with race detector, and coverage
 make check
 
-# 六平台 CGO_ENABLED=0 交叉编译
+# Six-platform CGO_ENABLED=0 cross-compilation
 make cross
 ```
 
-需要运行依赖真实 LibreOffice 的集成测试时，用环境变量 `LO_TEST_ENDPOINT` 指向专用测试实例，详细说明见 [SDK 开发指南 · 测试](docs/sdk-guide.md#8-测试)。
+To run integration tests that need a real LibreOffice instance, point `LO_TEST_ENDPOINT` at a dedicated test instance. See [SDK Development Guide · Testing](docs/sdk-guide.md#8-测试) for details.
 
-## 许可证
+## License
 
-本项目基于 [Apache-2.0](LICENSE) 许可发布。
+Released under the [Apache-2.0](LICENSE) license.

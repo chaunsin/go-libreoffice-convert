@@ -25,7 +25,8 @@
 - **结构化错误**：22 个公共 `ErrorCode`（`errors.Is` / `errors.As` 可判），含 2026-12-11 合入的 `WRONG_PASSWORD`。
 - **可观测性**：`Converter.Metrics()`（任务计数、staging 记账、背压、IO 泄漏、Worker 快照、导出耗时分布）与 `Converter.Runtime()` / `Capabilities()` / `RefreshCapabilities()`。
 - **CLI**：`convert` / `batch` / `filters` / `health` / `version`，`--password` / `--passwords` / `--password-file`、`--filter-data` / `--load-options` / `--store-options`、`--interaction-policy` / `--interaction-log`，退出码 0/1/2/3/4。
-- **构建身份注入**：`loctl --version` 输出 `version` / `build_time` / `commit`（`-ldflags -X main.version=...` 注入，源码默认 `1.0.0`）。
+- **构建身份注入**：`loctl --version` 输出 `version` / `build_time` / `commit`（`-ldflags` 注入 `main.Version` / `main.Commit` / `main.BuildTime`；未注入时回退 `runtime/debug.ReadBuildInfo()` 的模块/VCS 信息，再兜底 `dev` / `unknown`）。
+- **本地构建/安装入口**：新增 `make buildinfo` 与 `make install`（安装 `loctl` 到 `GOBIN`/`GOPATH/bin`），与 `make build-cli` 共享同一组 git 推导的 `LDFLAGS`（支持环境变量或 Make 参数传 `BUILD_VERSION=...` 覆盖）并在执行前打印 `buildinfo`；`make build` 仍为 `CGO_ENABLED=0 go build ./...` 纯 Go 编译门禁。
 - **示例程序**：`examples/` 提供可直接运行的场景集（`go run ./examples <scene>`）。
 
 ### 破坏性变更（Breaking）
@@ -37,8 +38,8 @@
 
 ### 变更（Changed）
 
-- **发布改为 GoReleaser**：新增 `.goreleaser.yaml`，由 GoReleaser 构建多平台矩阵并生成归档（`loctl_<version>_<Os>_<arch>.tar.gz`，Windows 为 `.zip`；归档包含 `loctl`/`loctl.exe` 与 `LICENSE`）、`SHA256SUMS` 与 GitHub Release。构建身份通过 `-X main.version={{ .Tag }}`、`-X main.buildTime={{ .CommitDate }}`、`-X main.commitHash={{ .FullCommit }}` 注入，对应 `.Tag` / `.CommitDate` / `.FullCommit`；`make release-check` 校验发布配置，`make release-snapshot` 生成本地快照归档。
-- 对外版本标识由 `0.1.0` 统一为 `1.0.0`（源码默认不带 `v`；`Makefile` `VERSION ?= v1.0.0` 与 `release.yml` 默认 tag `v1.0.0`）。
+- **发布改为 GoReleaser**：新增 `.goreleaser.yaml`，由 GoReleaser 构建多平台矩阵并生成归档（`loctl_<version>_<Os>_<arch>.tar.gz`，Windows 为 `.zip`；归档包含 `loctl`/`loctl.exe` 与 `LICENSE`）、`SHA256SUMS` 与 GitHub Release。构建身份通过 `-X main.Version={{ .Tag }}`、`-X main.Commit={{ .FullCommit }}`、`-X main.BuildTime={{ .CommitDate }}` 注入，对应 `.Tag` / `.FullCommit` / `.CommitDate`；`make release-check` 校验发布配置，`make release-snapshot` 生成本地快照归档。
+- 版本标识约定：发布产物版本等于 git tag（带 `v`，如 `v1.0.0`，`release.yml` 默认 tag 为 `v1.0.0`），CHANGELOG 标题不带 `v`（`## [1.0.0]`）；ldflags 变量统一为 `main.Version` / `main.Commit` / `main.BuildTime`（取代早期 `main.version` / `main.buildTime` / `main.commitHash`），源码与 Makefile 不再硬编码默认版本。
 - 加载失败分类改用交互通道的三态证据 + 有界容器兜底探测（CFB 流名 / ODF manifest），损坏的 legacy `.doc` 不再被误判为加密。
 - `codeOf` 错误分类优先级修复：ctx 取消/超时、连接类、`net.OpError`、`io.EOF`、已识别的密码异常前移到加密证据判定之前。
 - Standalone 进程在 acceptor 就绪前退出时映射为公共码 `PROCESS_EXITED`（提交 `9d4a523`）。

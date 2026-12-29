@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -16,25 +17,142 @@ import (
 // TestBuildInfo checks the three-part build identity used by both --version
 // and the version subcommand, including ldflags-injected values.
 func TestBuildInfo(t *testing.T) {
-	origVersion, origTime, origHash := version, buildTime, commitHash
+	origVersion, origCommit, origTime := Version, Commit, BuildTime
 
 	t.Cleanup(func() {
-		version, buildTime, commitHash = origVersion, origTime, origHash
+		Version, Commit, BuildTime = origVersion, origCommit, origTime
 	})
 
-	version = "v1.2.3"
-	buildTime = "2026-11-15T07:46:09Z"
-	commitHash = "0123456789abcdef0123456789abcdef01234567"
+	Version = "v1.2.3"
+	BuildTime = "2026-11-15T07:46:09Z"
+	Commit = "0123456789abcdef0123456789abcdef01234567"
 
 	got := buildInfo()
 
-	for _, want := range []string{
-		"loctl (go-libreoffice-convert) v1.2.3",
-		"build_time: 2026-11-15T07:46:09Z",
-		"commit: 0123456789abcdef0123456789abcdef01234567",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("buildInfo() = %q, missing %q", got, want)
+	want := "loctl (go-libreoffice-convert) v1.2.3\nbuild_time: 2026-11-15T07:46:09Z\ncommit: 0123456789abcdef0123456789abcdef01234567"
+	if got != want {
+		t.Fatalf("buildInfo() = %q, want %q", got, want)
+	}
+}
+
+func TestResolveBuildInfo(t *testing.T) {
+	fullRev := "0123456789abcdef0123456789abcdef01234567"
+	vcsInfo := &debug.BuildInfo{
+		Main: debug.Module{Version: "(devel)"},
+		Settings: []debug.BuildSetting{
+			{Key: "vcs.revision", Value: fullRev},
+			{Key: "vcs.time", Value: "2026-12-29T06:00:00Z"},
+			{Key: "vcs.modified", Value: "false"},
+		},
+	}
+
+	cases := []struct {
+		name string
+		in   buildIdentity
+		info *debug.BuildInfo
+		want buildIdentity
+	}{
+		{
+			name: "ldflags take precedence",
+			in:   buildIdentity{version: "v9.9.9", commit: "abc1234", buildTime: "2026-01-02 03:04:05+0800"},
+			info: vcsInfo,
+			want: buildIdentity{version: "v9.9.9", commit: "abc1234", buildTime: "2026-01-02 03:04:05+0800"},
+		},
+		{
+			name: "nil build info defaults to dev and unknown",
+			want: buildIdentity{version: "dev", commit: "unknown", buildTime: "unknown"},
+		},
+		{
+			name: "devel module with VCS settings falls back to dev, short revision and commit time",
+			info: vcsInfo,
+			want: buildIdentity{version: "dev", commit: "0123456", buildTime: "2026-12-29T06:00:00Z"},
+		},
+		{
+			name: "Go 1.24+ local VCS build uses stamped pseudo-version and dirty revision",
+			info: &debug.BuildInfo{
+				Main: debug.Module{Version: "v0.0.0-20261229060000-0123456789ab+dirty"},
+				Settings: []debug.BuildSetting{
+					{Key: "vcs.revision", Value: fullRev},
+					{Key: "vcs.time", Value: "2026-12-29T06:00:00Z"},
+					{Key: "vcs.modified", Value: "true"},
+				},
+			},
+			want: buildIdentity{
+				version:   "v0.0.0-20261229060000-0123456789ab+dirty",
+				commit:    "0123456-dirty",
+				buildTime: "2026-12-29T06:00:00Z",
+			},
+		},
+		{
+			name: "dirty VCS build marks short revision",
+			info: &debug.BuildInfo{
+				Main: debug.Module{Version: "(devel)"},
+				Settings: []debug.BuildSetting{
+					{Key: "vcs.revision", Value: fullRev},
+					{Key: "vcs.modified", Value: "true"},
+				},
+			},
+			want: buildIdentity{version: "dev", commit: "0123456-dirty", buildTime: "unknown"},
+		},
+		{
+			name: "short revision is not padded",
+			info: &debug.BuildInfo{
+				Settings: []debug.BuildSetting{
+					{Key: "vcs.revision", Value: "abc"},
+					{Key: "vcs.modified", Value: "true"},
+				},
+			},
+			want: buildIdentity{version: "dev", commit: "abc-dirty", buildTime: "unknown"},
+		},
+		{
+			name: "dirty flag without revision stays unknown",
+			info: &debug.BuildInfo{
+				Settings: []debug.BuildSetting{{Key: "vcs.modified", Value: "true"}},
+			},
+			want: buildIdentity{version: "dev", commit: "unknown", buildTime: "unknown"},
+		},
+		{
+			name: "module version used for go install at version",
+			in:   buildIdentity{version: " ", commit: " ", buildTime: " "},
+			info: &debug.BuildInfo{Main: debug.Module{Version: "v1.0.0"}},
+			want: buildIdentity{version: "v1.0.0", commit: "unknown", buildTime: "unknown"},
+		},
+		{
+			name: "partial ldflags only fill missing fields from build info",
+			in:   buildIdentity{version: " master "},
+			info: vcsInfo,
+			want: buildIdentity{version: "master", commit: "0123456", buildTime: "2026-12-29T06:00:00Z"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveBuildInfo(tc.in, tc.info)
+			if got != tc.want {
+				t.Fatalf("resolveBuildInfo() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildInfoFallbackWithoutLdflags(t *testing.T) {
+	origVersion, origCommit, origTime := Version, Commit, BuildTime
+
+	t.Cleanup(func() {
+		Version, Commit, BuildTime = origVersion, origCommit, origTime
+	})
+
+	Version, Commit, BuildTime = "", "", ""
+	lines := strings.Split(buildInfo(), "\n")
+
+	prefixes := []string{"loctl (go-libreoffice-convert) ", "build_time: ", "commit: "}
+	if len(lines) != len(prefixes) {
+		t.Fatalf("uninjected buildInfo() = %q, want %d lines", lines, len(prefixes))
+	}
+
+	for i, prefix := range prefixes {
+		if value, ok := strings.CutPrefix(lines[i], prefix); !ok || strings.TrimSpace(value) == "" {
+			t.Fatalf("uninjected buildInfo() line %d = %q, want non-empty %q value", i, lines[i], prefix)
 		}
 	}
 }

@@ -1485,3 +1485,19 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 - 发布改为 `.goreleaser.yaml`（v2）与 `goreleaser-action@v7`：31 个平台归档（含 `LICENSE`）、`SHA256SUMS`、changelog 与 GitHub Release；push 与 `workflow_dispatch` 均显式设置 `GORELEASER_CURRENT_TAG`；`ci.yml` 新增 `release-config` job；`Makefile` 新增 `release-check`/`release-snapshot`，`clean` 清理 `dist/`。
 - 失败清理步骤：发布前预检该 tag 是否已有 Release；仅当 GoReleaser 发布步骤自身失败（`steps.publish.outcome == 'failure'`）且运行前不存在既有 Release 时删除本次产生的半成品 Release（不删 tag、不删既有 Release）；前序步骤失败不会触发清理。
 - 新增 `skills/loctl/SKILL.md` 用户操作技能；当前文档、Issue 模板同步为 `loctl`，9 份历史快照保留原文并加更名提示。详见 `docs/release.md` 与 `docs/spec/spec-007-loctl-cli-goreleaser.md`。
+
+<a id="build-identity-unification-2026-12-29"></a>
+
+### 6.35 本地构建/安装版本信息统一与 ldflags 变量更名（2026-12-29）
+
+参考维护者另一项目 `netease-cloud-music` 的 Makefile 与版本处理，统一 `loctl` 本地构建和安装体验：
+
+- **Makefile**：`make build` 保持 `CGO_ENABLED=0 go build ./...` 全包纯 Go 门禁不变。`make build-cli` 改为依赖 `buildinfo`、使用共享 `LDFLAGS` 构建到 `"$(BUILD_DIR)/loctl$(EXE)"`（默认 `dist/bin/loctl`）；新增 `make install` 与 `make buildinfo`，共享 `BUILD_VERSION`、`COMMIT_HASH`、`BUILD_TIME`（`date "+%Y-%m-%d %H:%M:%S%z"`）与 `LDFLAGS`，并在编译/安装前打印 `Current Version` / `Current Branch`（非 git 目录显示 `unknown`）/ `Current Commit Hash` / `Current Build Time`。
+  - **2026-12-29 审核复核修订（未发布正式版前提）**：
+    1. `BUILD_VERSION` 采用非空取值链「HEAD 精确 tag → 当前分支（`filter-out HEAD`）→ `dev`」，`COMMIT_HASH` 取 `git rev-parse --short=7 HEAD` 并在 `git status --porcelain` 非空时追加 `-dirty`、非 git 目录兜底 `unknown`；通过 `ifeq ($(strip $(VAR)),)` + `override ... :=` 同时支持环境变量（`BUILD_VERSION=v1.0.0 make build-cli`）与 Make 参数（`make build-cli BUILD_VERSION=v1.0.0`）覆盖，并保证单次求值及空白覆盖自动回退，使 `buildinfo` 打印值与二进制 `--version` 始终一致；显式传非空 `COMMIT_HASH` 原样生效、不强加 `-dirty`。
+    2. 将该组 git/date `$(shell ...)` 推导限定在 `ifneq ($(filter buildinfo build-cli install,$(MAKECMDGOALS)),)` 内，避免 `make help`/`test`/`lint`/`check` 等无关目标额外 fork 子进程；合并重复的 `GOLANGCI_LINT_EXE` 到 `EXE` 并为 `BUILD_DIR` 补齐引号。
+    3. 旧 `VERSION=...` 覆盖参数**不做兼容映射也不加 `$(error)` 拦截**：项目尚未发布正式版本，无外部脚本契约负担，仓库内 CI/文档已全部改用 `BUILD_VERSION`；保留 `VERSION` 兼容映射违背 YAGNI，单独拦截 `VERSION` 又与 Make 对其他未使用/拼错变量静默忽略的固有语义不一致。
+- **CLI 变量与兜底**：`cmd/loctl/version.go` 改为导出空默认 `var Version, Commit, BuildTime string`，ldflags 键改为 `main.Version` / `main.Commit` / `main.BuildTime`；内部用未导出 `buildIdentity` 结构体替代三串位置参数并消除旧参数名 `commitHash`。`resolveBuildInfo` 对空值依次回退 `runtime/debug.ReadBuildInfo()` 的 `Main.Version`（排除 `(devel)`，同时覆盖 `go install ...@vX.Y.Z` 与 Go 1.24+ 本地 VCS 构建的自动版本/伪版本）、`vcs.time`、`vcs.revision`（截断 7 位，`vcs.modified=true` 加 `-dirty`），最终兜底 `dev` / `unknown`。输出保留 `loctl (go-libreoffice-convert) <version>` / `build_time:` / `commit:` 三行格式，`version` 子命令保留 LibreOffice Runtime 探测。
+- **发布契约**：`.goreleaser.yaml` 同步改用新变量名，注入值仍为 `.Tag` / `.CommitDate` / `.FullCommit`（发布二进制注入版本带 `v`、完整 40 位 commit、UTC RFC3339 提交时间）。`release.yml` 默认 `v1.0.0` 与 CHANGELOG `[1.0.0]` 不变。
+- **取代的旧约定**：本节取代 §6.29 / PRD-003 FR-01 / SPEC-006 AC-115 中「源码硬编码默认 `1.0.0` + Makefile `VERSION ?= v1.0.0`」的前缀一致条款，以及 PRD-004 / SPEC-007 中的小写 `main.version` / `main.buildTime` / `main.commitHash` 变量名和 `make build-cli` 的 `VERSION` 变量；相关历史文档保留原文并加变更注记，`docs/release.md` §1、`AGENTS.md`、`README.md`、`CHANGELOG.md` 已同步。
+- **验证结果（2026-12-29，Go 1.27.5 / GNU Make 3.81）**：`make check` 全绿（总语句覆盖率 **87.9%** ≥ 85.0%，`cmd/loctl` 95.0%，`cmd/loctl/version.go` 100.0%，`golangci-lint` 0 issues）、`make cross`（六平台 `CGO_ENABLED=0`）通过、`make release-check` 通过；已实测 `make build-cli`、`make install`、环境变量/Make 参数/空值覆盖、含空格 `BUILD_DIR`、非 git 目录、detached HEAD、精确 tag 及直接 `go build` / `go build -buildvcs=false` / `go run`。

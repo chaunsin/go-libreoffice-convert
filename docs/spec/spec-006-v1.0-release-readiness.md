@@ -8,6 +8,7 @@
 > **状态注记（2026-12-11 晚）**：W0~W8 已执行完毕；PRD-003 已修订为 v0.5（FR-02 延期至 v1.1），本规格中的「前置 W0」「PRD v0.4 冲突」均为定稿时历史描述，不再表示当前未决。CI 新增作业/`lo-matrix` 新 step 已于 2026-12-11 run `48779221869` 全绿，相关 AC 状态见 §9.4 表内注记。
 > **状态注记（2026-12-15）**：已删除 `scripts/check-purego.sh` 与 `make purego`；纯 Go 约束以 `CGO_ENABLED=0` 构建通过为准，`make cross` 仅执行六平台交叉编译。正文涉及静态检查脚本的描述保留为历史基线。
 > **状态注记（2026-12-23）**：当前 `make check` 已移除独立 `vet` 目标，静态分析由仓库锁定版本的 `golangci-lint` 统一承担；`make test` 现执行 `go test -race ./...`，独立 `race` 步骤已合并。正文中的 `make check` 命令链保留为历史验收基线。
+> **状态注记（2026-12-29）**：原 AC-115 中「源码默认 `1.0.0`、Makefile `VERSION ?= v1.0.0`」的硬编码版本约定已调整——源码变量改为 `Version` / `Commit` / `BuildTime`（默认空，未注入时走 `debug.ReadBuildInfo()` 再兜底 `dev`/`unknown`），Makefile `build-cli`/`install` 改取 git tag 或分支并支持 `BUILD_VERSION` 覆盖；发布 tag、`release.yml` 默认 tag `v1.0.0` 与 CHANGELOG `[1.0.0]` 不变。当前版本策略见 `docs/release.md` §1 与 `docs/decisions-and-open-questions.md` §6.35。
 
 ## 1. 概述
 

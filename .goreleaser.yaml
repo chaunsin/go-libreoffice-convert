@@ -51,7 +51,7 @@ builds:
     goriscv64:
       - rva22u64
     ldflags:
-      - -s -w -X main.version={{ .Tag }} -X main.buildTime={{ .CommitDate }} -X main.commitHash={{ .FullCommit }}
+      - -s -w -X main.Version={{ .Tag }} -X main.Commit={{ .FullCommit }} -X main.BuildTime={{ .CommitDate }}
 
 archives:
   - formats:

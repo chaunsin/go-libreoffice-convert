@@ -3,17 +3,36 @@
 
 GO ?= go
 GORELEASER ?= goreleaser
+EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 GOLANGCI_LINT_VERSION_FILE := .golangci-version
 GOLANGCI_LINT_DIR ?= .
-GOLANGCI_LINT_EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
-GOLANGCI_LINT ?= $(GOLANGCI_LINT_DIR)/golangci-lint$(GOLANGCI_LINT_EXE)
+GOLANGCI_LINT ?= $(GOLANGCI_LINT_DIR)/golangci-lint$(EXE)
 GOLANGCI_LINT_VERSION_RAW := $(strip $(shell [ -f "$(GOLANGCI_LINT_VERSION_FILE)" ] && tr -d '\r' < "$(GOLANGCI_LINT_VERSION_FILE)"))
 GOLANGCI_LINT_VERSION := $(if $(GOLANGCI_LINT_VERSION_RAW),v$(patsubst V%,%,$(patsubst v%,%,$(GOLANGCI_LINT_VERSION_RAW))),)
 LINT_CONFIG := .golangci.yaml
-# VERSION is the ldflags-injected build identity and equals the git tag (with
-# the "v" prefix), matching release.yml artifacts. VERSION=dev make build-cli
-# keeps a development build.
-VERSION ?= v1.0.0
+# Shared local build identity (evaluated only for buildinfo/build-cli/install).
+# BUILD_VERSION is the exact tag on HEAD, else the current branch, else "dev"
+# (detached HEAD without a tag or a non-git source tree). COMMIT_HASH is the
+# 7-char short SHA with "-dirty" when the worktree differs (matching Go's
+# vcs.modified), or "unknown" outside git. Non-empty overrides via env or Make
+# arguments (e.g. `BUILD_VERSION=v1.2.3 make build-cli` or
+# `make build-cli BUILD_VERSION=v1.2.3`) win verbatim; empty/blank overrides
+# fall back so printed buildinfo always matches the binary.
+ifneq ($(filter buildinfo build-cli install,$(MAKECMDGOALS)),)
+CURRENT_BRANCH := $(shell git rev-parse --abbrev-ref HEAD 2>/dev/null)
+ifeq ($(strip $(BUILD_VERSION)),)
+override BUILD_VERSION := $(or $(shell git describe --tags --exact-match 2>/dev/null),$(filter-out HEAD,$(CURRENT_BRANCH)),dev)
+endif
+ifeq ($(strip $(COMMIT_HASH)),)
+override COMMIT_HASH := $(shell rev=$$(git rev-parse --short=7 HEAD 2>/dev/null) || { echo unknown; exit 0; }; \
+	if [ -n "$$(git status --porcelain 2>/dev/null)" ]; then rev="$$rev-dirty"; fi; \
+	printf '%s\n' "$$rev")
+endif
+ifeq ($(strip $(BUILD_TIME)),)
+override BUILD_TIME := $(shell date "+%Y-%m-%d %H:%M:%S%z")
+endif
+LDFLAGS := -X 'main.Version=$(BUILD_VERSION)' -X 'main.Commit=$(COMMIT_HASH)' -X 'main.BuildTime=$(BUILD_TIME)' -s -w
+endif
 BUILD_DIR ?= dist/bin
 MIN_COVERAGE ?= 85.0
 # examples/ is a runnable demo program that needs a live LibreOffice instance,
@@ -136,12 +155,21 @@ lintfix: lint-check ## 代码质量检查 + 自动修复问题代码
 fmt: lint-check ## 按配置格式化代码
 	"$(GOLANGCI_LINT)" fmt --config $(LINT_CONFIG)
 
+.PHONY: buildinfo
+buildinfo: ## 打印当前版本、分支、提交哈希和构建时间
+	@echo "Current Version: $(BUILD_VERSION)"
+	@echo "Current Branch: $(or $(CURRENT_BRANCH),unknown)"
+	@echo "Current Commit Hash: $(COMMIT_HASH)"
+	@echo "Current Build Time: $(BUILD_TIME)"
+
 .PHONY: build-cli
-build-cli: ## 构建带版本/构建时间/commit hash 的 CLI 二进制
-	mkdir -p $(BUILD_DIR)
-	CGO_ENABLED=0 $(GO) build -trimpath \
-		-ldflags "-s -w -X main.version=$(VERSION) -X main.buildTime=$$(date -u +%Y-%m-%dT%H:%M:%SZ) -X main.commitHash=$$(git rev-parse HEAD 2>/dev/null || echo unknown)" \
-		-o $(BUILD_DIR)/loctl ./cmd/loctl
+build-cli: buildinfo ## 构建带版本信息的 CLI 到 BUILD_DIR/loctl（默认 dist/bin/loctl）
+	mkdir -p "$(BUILD_DIR)"
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o "$(BUILD_DIR)/loctl$(EXE)" ./cmd/loctl
+
+.PHONY: install
+install: buildinfo ## 安装 loctl 到 GOBIN / GOPATH/bin（与 build-cli 共享版本信息）
+	CGO_ENABLED=0 $(GO) install -trimpath -ldflags "$(LDFLAGS)" ./cmd/loctl
 
 .PHONY: cross
 cross: ## 六平台 CGO_ENABLED=0 交叉编译

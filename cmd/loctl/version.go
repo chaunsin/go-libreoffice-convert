@@ -4,31 +4,94 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
+	"runtime/debug"
+	"strings"
 	"time"
 
 	loconvert "github.com/chaunsin/go-libreoffice-convert"
 )
 
-// Build identity. These are vars so release builds inject them with
-// -ldflags "-X main.version=vX.Y.Z -X main.buildTime=... -X main.commitHash=...".
-// Un-injected development builds report "unknown" for time and commit.
-// The default carries the semantic version without the "v" prefix; every
-// injected value equals the git tag (with "v"), so `loctl --version`
-// prints "1.0.0" un-injected and "v1.0.0" in release builds (docs/release.md §1).
-var (
-	version    = "1.0.0"
-	buildTime  = "unknown"
-	commitHash = "unknown"
+const (
+	defaultBuildVersion = "dev"
+	unknownBuildValue   = "unknown"
+	shortCommitLen      = 7
 )
+
+// Version, Commit and BuildTime are build identity vars injected via
+// -ldflags "-X main.Version=... -X main.Commit=... -X main.BuildTime=...".
+// Unset values fall back to runtime/debug build info and then dev/unknown.
+var (
+	Version   string
+	Commit    string
+	BuildTime string
+)
+
+type buildIdentity struct {
+	version   string
+	commit    string
+	buildTime string
+}
 
 // buildInfo renders the three-part build identity shared by --version and the
 // version subcommand. The first line keeps the historical output shape.
 func buildInfo() string {
+	info, _ := debug.ReadBuildInfo()
+	id := resolveBuildInfo(buildIdentity{
+		version:   Version,
+		commit:    Commit,
+		buildTime: BuildTime,
+	}, info)
+
 	return fmt.Sprintf("loctl (go-libreoffice-convert) %s\nbuild_time: %s\ncommit: %s",
-		version, buildTime, commitHash)
+		id.version, id.buildTime, id.commit)
+}
+
+// resolveBuildInfo fills values not injected via ldflags from Go build info:
+// the module version (from `go install ...@version` or Go 1.24+ local VCS
+// builds), VCS revision (shortened to 7 chars, with "-dirty" on modified
+// trees) and VCS commit time. Remaining gaps default to dev / unknown.
+func resolveBuildInfo(in buildIdentity, info *debug.BuildInfo) buildIdentity {
+	in.version = strings.TrimSpace(in.version)
+	in.commit = strings.TrimSpace(in.commit)
+	in.buildTime = strings.TrimSpace(in.buildTime)
+
+	var mainVer, vcsRev, vcsTime string
+
+	if info != nil && (in.version == "" || in.commit == "" || in.buildTime == "") {
+		if v := strings.TrimSpace(info.Main.Version); v != "(devel)" {
+			mainVer = v
+		}
+
+		var vcsModified bool
+
+		for _, setting := range info.Settings {
+			switch setting.Key {
+			case "vcs.revision":
+				vcsRev = strings.TrimSpace(setting.Value)
+			case "vcs.time":
+				vcsTime = strings.TrimSpace(setting.Value)
+			case "vcs.modified":
+				vcsModified = setting.Value == "true"
+			}
+		}
+
+		if vcsRev != "" {
+			vcsRev = vcsRev[:min(len(vcsRev), shortCommitLen)]
+			if vcsModified {
+				vcsRev += "-dirty"
+			}
+		}
+	}
+
+	return buildIdentity{
+		version:   cmp.Or(in.version, mainVer, defaultBuildVersion),
+		commit:    cmp.Or(in.commit, vcsRev, unknownBuildValue),
+		buildTime: cmp.Or(in.buildTime, vcsTime, unknownBuildValue),
+	}
 }
 
 // versionUsage renders the structured help for the version subcommand.

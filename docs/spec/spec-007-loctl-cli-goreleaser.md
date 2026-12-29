@@ -6,6 +6,8 @@
 > 评审修订：2026-12-22 按独立子 agent 审查复核并修订——锁定 `GORELEASER_CURRENT_TAG`、发布失败清理残留 Release、补齐原始错误 `loctl:` 前缀、归档含 `LICENSE`、修正技能/模板/快照边界与验证命令
 > 复核修订（2026-12-22，二轮独立复核）：失败清理增加 `existing_release` 预检并限定仅 `steps.publish.outcome == 'failure'` 时执行（不删既有 Release）；`flag.Parse` 错误统一 `loctl: ` 前缀；技能/文档/架构图按实测补正
 > 安全加固修订（2026-12-22）：技能置顶第 0 节「安全防护与授权（必须遵守）」——禁止读取/暴露 SSH 私钥及其它私钥/凭据（仅传路径），敏感读取、网络/SSH、写入/删除、服务与批量操作须用户明确授权，补充数据外传与不可信输入边界
+>
+> **构建身份变更注记（2026-12-29）**：CLI ldflags 注入变量已由 `main.version` / `main.buildTime` / `main.commitHash` 更名为 `main.Version` / `main.Commit` / `main.BuildTime`；本地 `Makefile` 不再使用 `VERSION ?= v1.0.0` 与 UTC RFC3339 `date -u`，`build-cli` 与新增 `install` 共享 git tag/分支 + 7 位短 commit + 本地时间格式 `LDFLAGS` 并打印 `buildinfo`，未注入时走 `debug.ReadBuildInfo()` 兜底。GoReleaser 的 `.Tag` / `.CommitDate` / `.FullCommit` 注入值来源不变。下文旧变量名与旧 `build-cli` 命令仅作历史基线，当前约定见 `docs/release.md` §1 与 `docs/decisions-and-open-questions.md` §6.35。
 
 ## 1. 概述
 

@@ -7,6 +7,8 @@
 - 编号约定: 本 PRD 使用 `FR-01~FR-05`（独立编号，引用时须带文档名）与 `AC-201~AC-219`，避开既有 PRD 的 `FR-01~FR-13`、`AC-001~AC-130`
 - 修订记录: v0.1 初稿（2026-12-22）；v0.2 按维护者评审确认——仅改 CLI 包名、保留旧命令无别名、技能改放仓库根 `skills/loctl/SKILL.md` 且定位为用户操作指南、GoReleaser 平台矩阵照搬参考配置、产物命名采用 GoReleaser 风格 + `SHA256SUMS`、构建身份采用 `.Tag`/`.CommitDate`/`.FullCommit`、历史文档保留原文并加提示；v0.3 确认 `LO 27.2.x (gate)` 处理——保持门禁不动，27.2 gate 另案补入 CI
 
+> **构建身份变更注记（2026-12-29）**：CLI ldflags 变量名已改为 `main.Version` / `main.Commit` / `main.BuildTime`；本地 `Makefile` 的 `build-cli` 与新增 `install` 共享 git tag/分支 + 7 位短 commit + 本地时间 `LDFLAGS` 并打印 `buildinfo`（`BUILD_VERSION` 可通过环境变量或 Make 参数覆盖，不再用 `VERSION ?= v1.0.0`），未注入时走 `debug.ReadBuildInfo()` 兜底。GoReleaser 仍注入 `.Tag` / `.FullCommit` / `.CommitDate`。下文相关旧变量名与 `VERSION` 描述保留为历史基线，当前约定见 `docs/release.md` §1 与 `docs/decisions-and-open-questions.md` §6.35。
+
 ## 1. 背景与目标
 
 当前状态存在三处不一致：
