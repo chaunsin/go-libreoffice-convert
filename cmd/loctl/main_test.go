@@ -141,7 +141,7 @@ func TestGlobalUsage(t *testing.T) {
 		"-t, --timeout",
 		"-v, --version",
 		"-h, --help",
-		"convert  SRC DST --format F [flags]",
+		"convert  SRC DST [--format F] [flags]",
 		"batch    --format F [flags] FILE...",
 		"filters",
 		"health",
@@ -487,7 +487,7 @@ func TestHelpCommand(t *testing.T) {
 			mustHave: []string{
 				"Usage:\n  loctl [global flags] <command> [command flags]",
 				"-h, --help",
-				"help     [command]                    display help for a command",
+				"help     [command]                     display help for a command",
 				"--store-options",
 			},
 		},
@@ -496,7 +496,7 @@ func TestHelpCommand(t *testing.T) {
 			args:     []string{"help", "convert"},
 			wantCode: exitOK,
 			mustHave: []string{
-				"Usage:\n  loctl convert SRC DST --format F [flags]",
+				"Usage:\n  loctl convert SRC DST [--format F] [flags]",
 				"--store-options",
 			},
 		},

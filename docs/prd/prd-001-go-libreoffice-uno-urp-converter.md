@@ -375,7 +375,7 @@ Application / CLI
 | A13 | 错误码枚举 | 与 13 个哨兵 **1:1**：`CLOSED` / `WORKER_UNAVAILABLE` / `UNSUPPORTED_FORMAT` / `FILTER_NOT_FOUND` / `INVALID_REQUEST` / `AMBIGUOUS_FILTER` / `TIMEOUT` / `PROTOCOL` / `CONNECTION` / `OUTPUT_INVALID` / `IO` / `ENCRYPTED_DOCUMENT` / `CLEANUP_FAILED`；`INTERNAL` 仅兜底码 / 日志用 |
 | A14 | 能力表刷新 | v1.0 仅「连接/重连成功后」+ 显式 `RefreshCapabilities()` 两个触发点，**不做周期性自动刷新**；空表/探测失败**明确报错**；不可变快照、原子替换、singleflight |
 | A15 | CLI 子命令与发布 | `convert` / `batch` / `filters`（别名 `capabilities`）/ `health` / `version`；**随 SDK 同仓库同 tag 发布**，CI 产出多平台 `CGO_ENABLED=0` 二进制 |
-| A16 | 多 Filter 命中 | 同一文档服务内优先 `Flags` 含 DEFAULT 位者；仍多命中返回 `ErrAmbiguousFilter`，要求显式 `FilterName`，不静默挑选 |
+| A16 | 多 Filter 命中 | 同一文档服务内依次按 `Flags` 含 DEFAULT 位、`TypeDetection.Preferred`、`Flags` 含 PREFERED 位消歧（仅非空且严格缩小时采用，2026-12-29 D23 修订）；仍多命中（如 `html`/`xml` 多方言）返回 `ErrAmbiguousFilter`，要求显式 `FilterName`，不硬编码静态 Filter 映射表 |
 | A17 | 稳定性量化阈值 | 连续 1000 次、**SDK 侧无失败**、无 Worker / 临时文件泄漏；内存增长阈值在**里程碑 M4** 实测后写入兼容性记录，PRD 不预先虚构数字 |
 | A18 | 流式接口形态（D5） | v1.0 提供**基于 channel 的流式接口**（请求通道 → 结果通道，逐项产出、背压、`ctx` 可取消）；保留 `Convert` / `ConvertBatch`；`iter.Seq2` 等形态由 SPEC 决定是否追加 |
 | A19 | 缓冲区默认值（D5） | `StreamBufferSize` 默认 **64 KiB**、`MaxBufferSize` 默认 **8 MiB**（防误配 OOM）、`StreamPrefetch` 默认 `min(MaxWorkers, 2)`；均可配置，M2 基准后校准 |

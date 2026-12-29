@@ -64,6 +64,11 @@ func TestContentCommands(t *testing.T) {
 	if status := run([]string{"preview", "bad.docx", "preview.pdf"}); status != exitFailed {
 		t.Errorf("failed preview: exit %d", status)
 	}
+
+	client.destination = ""
+	if status := run([]string{"preview", "source.docx", "preview.jpg"}); status != exitUsage || client.destination != "" {
+		t.Errorf("preview with non-pdf DST extension: exit %d, called Preview (dst=%q), want usage exit before converter", status, client.destination)
+	}
 }
 
 func TestContentFailurePrefix(t *testing.T) {

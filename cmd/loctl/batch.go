@@ -96,9 +96,15 @@ func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option)
 			"e.g. loctl batch --format pdf FILE...")
 	}
 
-	common, err := flags.validate("batch")
+	common, err := flags.validate()
 	if err != nil {
 		return failUsage("%v", err)
+	}
+
+	// Batch synthesizes destination names from --format, so there is no
+	// per-file destination extension to infer from (FilterName-only stays valid).
+	if flags.format == "" && flags.filterName == "" {
+		return failUsage("batch requires --format or --filter")
 	}
 
 	expandedFiles := make([]string, len(files))

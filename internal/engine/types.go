@@ -33,8 +33,11 @@ type Request struct {
 	DestinationWriter io.Writer
 
 	// Format is the user-facing target format (".PDF", " PDF ", "pdf" are
-	// equivalent). It participates in capability-table matching only and is
-	// never used as a Filter name (D4).
+	// equivalent). It participates in capability-table matching and output
+	// signature selection only, never used as a Filter name (D4). Optional when
+	// FilterName is empty and Destination has a file extension (inferred from
+	// it, and validated for consistency when both are given); required with
+	// DestinationWriter unless FilterName is set.
 	Format string
 	// FilterName optionally forces an exact internal Filter name (FR-04
 	// priority 1).

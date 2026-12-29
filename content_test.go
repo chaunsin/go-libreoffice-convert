@@ -45,6 +45,13 @@ func TestPreviewValidationAndRequestIsolation(t *testing.T) {
 	if len(opts) != 2 || opts["Quality"] != int32(90) || opts["PageRange"] != "2" {
 		t.Fatalf("Preview mutated FilterData: %v", opts)
 	}
+
+	// Preview forces OutputFormat="pdf", so a non-.pdf destination extension
+	// fails format/extension consistency before touching LibreOffice.
+	nonPDF := &Request{InputPath: req.InputPath, OutputPath: filepath.Join(t.TempDir(), "preview.jpg")}
+	if _, err := c.Preview(context.Background(), nonPDF); !errors.Is(err, &Error{Code: ErrInvalidConfig}) {
+		t.Fatalf("Preview with .jpg OutputPath err = %v, want INVALID_CONFIG", err)
+	}
 }
 
 func TestPreviewClosed(t *testing.T) {

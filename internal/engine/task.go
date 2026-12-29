@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -91,11 +92,20 @@ func (c *Converter) convert(ctx context.Context, req Request, worker *workerpkg.
 		return *res
 	}
 
-	var err error
+	var (
+		resolvedFormat string
+		err            error
+	)
 
-	task.source, err = c.validateRequestWithSource(req)
+	task.source, resolvedFormat, err = c.validateRequestWithSource(req)
 	if err != nil {
 		return fail(OpValidate, err)
+	}
+
+	if resolvedFormat != "" {
+		req.Format = resolvedFormat
+		task.req.Format = resolvedFormat
+		res.Format = resolvedFormat
 	}
 
 	if req.SourceReader != nil && !task.direct {
@@ -552,6 +562,51 @@ func (c *Converter) classifyLoadFailure(err error, srcPath string, handler *inte
 	return err
 }
 
+// ResolveFormat resolves the target format when FilterName is not forcing a
+// filter: an explicit format wins (normalized like uno.NormalizeFormat) and must
+// agree with the destination file extension when both are present; otherwise
+// the destination extension supplies it. A non-blank format that normalizes to
+// empty (such as "." or "..") is rejected as invalid instead of falling back to
+// the destination extension. Dotfiles (".hidden"), trailing dots ("out.") and
+// trailing path separators ("dir.pdf/") have no extension. Returns
+// ErrInvalidRequest on conflict, invalid format, or when neither a format nor
+// an extension is available.
+func ResolveFormat(format, destination string) (string, error) {
+	trimmed := strings.TrimSpace(format)
+
+	normalized := uno.NormalizeFormat(trimmed)
+	if trimmed != "" && normalized == "" {
+		return "", fmt.Errorf("%w: invalid OutputFormat %q", ErrInvalidRequest, format)
+	}
+
+	ext := ""
+
+	if destination != "" && !strings.HasSuffix(destination, "/") && !strings.HasSuffix(destination, "\\") {
+		base := filepath.Base(destination)
+		if raw := filepath.Ext(base); raw != "" && raw != base {
+			ext = uno.NormalizeFormat(raw)
+		}
+	}
+
+	if normalized != "" {
+		if ext != "" && ext != normalized {
+			return "", fmt.Errorf(
+				"%w: OutputFormat %q conflicts with OutputPath extension %q (omit OutputFormat to infer it from OutputPath, or use FilterName)",
+				ErrInvalidRequest, normalized, ext,
+			)
+		}
+		return normalized, nil
+	}
+
+	if ext == "" {
+		if destination == "" {
+			return "", fmt.Errorf("%w: OutputFormat or FilterName is required with DestinationWriter stream output", ErrInvalidRequest)
+		}
+		return "", fmt.Errorf("%w: OutputFormat or FilterName is required when OutputPath has no file extension", ErrInvalidRequest)
+	}
+	return ext, nil
+}
+
 // isExplicitLoadFault reports errors that must NOT be reclassified as an
 // encryption/password failure: caller cancellation, deadline, connection
 // loss, or a password exception already recognized by codeOf (R2 layer 1).
@@ -617,34 +672,45 @@ func uncertainStage(op string) bool {
 // (FR-03/FR-04/FR-12) and captures the source identity pin. For path-mode
 // sources the returned sourceRef is threaded to sourcePath and re-verified
 // immediately before the load; for byte-stream sources it is nil.
-func (c *Converter) validateRequestWithSource(req Request) (*sourceRef, error) {
+func (c *Converter) validateRequestWithSource(req Request) (*sourceRef, string, error) {
 	if req.DirectStream && (req.SourceReader == nil || req.DestinationWriter == nil) {
-		return nil, fmt.Errorf("%w: direct streaming requires both a source reader and a destination writer", ErrInvalidRequest)
+		return nil, "", fmt.Errorf("%w: direct streaming requires both a source reader and a destination writer", ErrInvalidRequest)
 	}
 
 	if err := ValidatePropertyMaps(req); err != nil {
-		return nil, err
-	}
-
-	format := uno.NormalizeFormat(req.Format)
-
-	if !req.ExtractText && format == "" && req.FilterName == "" {
-		return nil, fmt.Errorf("%w: Format and FilterName are both empty", ErrInvalidRequest)
-	}
-
-	if !req.ExtractText && !req.AutoDetectFilter && req.FilterName == "" {
-		return nil, fmt.Errorf(
-			"%w: AutoDetectFilter is disabled without FilterName (set AutoDetectFilter: true or choose a FilterName)",
-			ErrInvalidRequest,
-		)
+		return nil, "", err
 	}
 
 	if (req.Source == "") == (req.SourceReader == nil) {
-		return nil, fmt.Errorf("%w: exactly one of Source or SourceReader is required", ErrInvalidRequest)
+		return nil, "", fmt.Errorf("%w: exactly one of Source or SourceReader is required", ErrInvalidRequest)
 	}
 
 	if !req.ExtractText && (req.Destination == "") == (req.DestinationWriter == nil) {
-		return nil, fmt.Errorf("%w: exactly one of Destination or DestinationWriter is required", ErrInvalidRequest)
+		return nil, "", fmt.Errorf("%w: exactly one of Destination or DestinationWriter is required", ErrInvalidRequest)
+	}
+
+	var resolvedFormat string
+
+	if !req.ExtractText {
+		if req.FilterName != "" {
+			if strings.TrimSpace(req.FilterName) != req.FilterName {
+				return nil, "", fmt.Errorf("%w: FilterName has surrounding whitespace", ErrInvalidRequest)
+			}
+		} else {
+			if !req.AutoDetectFilter {
+				return nil, "", fmt.Errorf(
+					"%w: AutoDetectFilter is disabled without FilterName (set AutoDetectFilter: true or choose a FilterName)",
+					ErrInvalidRequest,
+				)
+			}
+
+			var err error
+
+			resolvedFormat, err = ResolveFormat(req.Format, req.Destination)
+			if err != nil {
+				return nil, "", err
+			}
+		}
 	}
 
 	// Resolve both paths once and operate on the canonical form: the whitelist
@@ -659,12 +725,12 @@ func (c *Converter) validateRequestWithSource(req Request) (*sourceRef, error) {
 	if req.Source != "" {
 		src, err := c.resolveWhitelisted(req.Source)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		info, err := c.checkSourcePath(src)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		srcResolved = src
@@ -674,11 +740,11 @@ func (c *Converter) validateRequestWithSource(req Request) (*sourceRef, error) {
 	if req.Destination != "" {
 		dst, err := c.resolveWhitelisted(req.Destination)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		if err := refuseExistingDest(dst, req.Overwrite); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		dstResolved = dst
@@ -692,15 +758,15 @@ func (c *Converter) validateRequestWithSource(req Request) (*sourceRef, error) {
 	if srcResolved != "" && dstResolved != "" {
 		same, err := sameFileOrPath(srcResolved, dstResolved)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		if same {
-			return nil, fmt.Errorf("%w: source and destination refer to the same file %q", ErrInvalidRequest, req.Source)
+			return nil, "", fmt.Errorf("%w: source and destination refer to the same file %q", ErrInvalidRequest, req.Source)
 		}
 	}
 
-	return srcRef, nil
+	return srcRef, resolvedFormat, nil
 }
 
 // formatKey picks the signature-table key: the normalized Format when given,

@@ -158,6 +158,118 @@ func TestResolveFilter(t *testing.T) {
 	}
 }
 
+func TestResolveFilterDisambiguation(t *testing.T) {
+	const (
+		legacyType = "writer_MS_Word_2007"
+		ooxmlType  = "writer_OOXML"
+	)
+
+	docxFilters := func() []Filter {
+		return []Filter{
+			{
+				Name: "MS Word 2007 XML", DocumentService: textDocumentService, Type: legacyType,
+				Flags: FilterExport | FilterImport, Extensions: []string{"docx"},
+			},
+			{
+				Name: "Office Open XML Text", DocumentService: textDocumentService, Type: ooxmlType,
+				Flags: FilterExport | FilterImport, Extensions: []string{"docx"}, TypePreferred: true,
+			},
+		}
+	}
+
+	t.Run("TypePreferred resolves same-extension OOXML pair", func(t *testing.T) {
+		c := NewCapabilities(RuntimeInfo{}, docxFilters())
+
+		got, err := c.ResolveFilter([]string{textDocumentService}, ".DOCX", "", true)
+		if err != nil {
+			t.Fatalf("ResolveFilter(docx): %v", err)
+		}
+
+		if got.Name != "Office Open XML Text" || !got.TypePreferred {
+			t.Fatalf("ResolveFilter(docx) = %+v, want Office Open XML Text", got)
+		}
+	})
+
+	t.Run("FilterPreferred resolves same-Type plain text pair", func(t *testing.T) {
+		c := NewCapabilities(RuntimeInfo{}, []Filter{
+			{
+				Name: "Text (encoded)", DocumentService: textDocumentService, Type: "generic_Text",
+				Flags: FilterExport, Extensions: []string{"txt"},
+			},
+			{
+				Name: "Text", DocumentService: textDocumentService, Type: "generic_Text",
+				Flags: FilterExport | FilterPreferred, Extensions: []string{"txt"},
+			},
+		})
+
+		got, err := c.ResolveFilter([]string{textDocumentService}, "txt", "", true)
+		if err != nil || got.Name != "Text" {
+			t.Fatalf("ResolveFilter(txt) = %+v, err=%v, want Text", got, err)
+		}
+	})
+
+	t.Run("TypePreferred stage runs before FilterPreferred stage", func(t *testing.T) {
+		// Mirrors Calc xlsx where both filters carry PREFERRED or only the
+		// non-TypePreferred legacy candidate carries the flag: TypePreferred
+		// still narrows to one before FilterPreferred is consulted.
+		c := NewCapabilities(RuntimeInfo{}, []Filter{
+			{
+				Name: "Legacy", DocumentService: textDocumentService, Type: "legacy",
+				Flags: FilterExport | FilterPreferred, Extensions: []string{"xlsx"},
+			},
+			{
+				Name: "Preferred", DocumentService: textDocumentService, Type: "ooxml",
+				Flags: FilterExport, Extensions: []string{"xlsx"}, TypePreferred: true,
+			},
+		})
+
+		got, err := c.ResolveFilter([]string{textDocumentService}, "xlsx", "", true)
+		if err != nil || got.Name != "Preferred" {
+			t.Fatalf("ResolveFilter(xlsx) = %+v, err=%v, want Preferred", got, err)
+		}
+	})
+
+	t.Run("DEFAULT flag wins before TypePreferred", func(t *testing.T) {
+		filters := docxFilters()
+		filters[0].Flags |= FilterDefault
+		c := NewCapabilities(RuntimeInfo{}, filters)
+
+		got, err := c.ResolveFilter([]string{textDocumentService}, "docx", "", true)
+		if err != nil || got.Name != "MS Word 2007 XML" {
+			t.Fatalf("ResolveFilter(docx) = %+v, err=%v, want MS Word 2007 XML", got, err)
+		}
+	})
+
+	t.Run("non-narrowing stages keep candidates and stay ambiguous", func(t *testing.T) {
+		// Both share TypePreferred=true and neither carries DEFAULT/PREFERRED.
+		filters := docxFilters()
+		filters[0].TypePreferred = true
+		c := NewCapabilities(RuntimeInfo{}, filters)
+
+		_, err := c.ResolveFilter([]string{textDocumentService}, "docx", "", true)
+		if !errors.Is(err, ErrAmbiguousFilter) {
+			t.Fatalf("ResolveFilter error = %v, want ErrAmbiguousFilter", err)
+		}
+	})
+
+	t.Run("TypePreferred narrows subset then FilterPreferred resolves remainder", func(t *testing.T) {
+		filters := docxFilters()
+		// TypePreferred filters out Legacy; two preferred-Type filters remain,
+		// and the third stage (PREFERRED flag) picks the final one.
+		third := Filter{
+			Name: "Third OOXML", DocumentService: textDocumentService, Type: ooxmlType,
+			Flags: FilterExport | FilterPreferred, Extensions: []string{"docx"}, TypePreferred: true,
+		}
+		filters = append(filters, third)
+		c := NewCapabilities(RuntimeInfo{}, filters)
+
+		got, err := c.ResolveFilter([]string{textDocumentService}, "docx", "", true)
+		if err != nil || got.Name != "Third OOXML" {
+			t.Fatalf("ResolveFilter(docx) = %+v, err=%v, want Third OOXML", got, err)
+		}
+	})
+}
+
 func TestCapabilitiesAccessorsReturnDeepCopies(t *testing.T) {
 	c := &Capabilities{
 		runtime: RuntimeInfo{ProductName: "LibreOffice", Version: "26.8.3.1"},

@@ -81,9 +81,8 @@ func main() {
 	defer func() { _ = client.Close() }()
 
 	res, err := client.Convert(context.Background(), &loconvert.Request{
-		InputPath:    "input.docx",
-		OutputPath:   "output.pdf",
-		OutputFormat: "pdf",
+		InputPath:  "input.docx",
+		OutputPath: "output.pdf", // 省略 OutputFormat 时自动从 .pdf 推断
 	})
 	if err != nil {
 		log.Fatalf("转换失败: %v", err)
@@ -94,6 +93,8 @@ func main() {
 ```
 
 跑之前在当前目录放一个 `input.docx` 就行（也可以换成你自己的文件路径）。
+
+目标格式按 `FilterName` > `OutputFormat` > `OutputPath` 文件扩展名确定：`OutputPath` 带扩展名（如 `.pdf`/`.docx`/`.xlsx`）时 `OutputFormat` 可省略；两者同时指定需一致（不一致报 `ErrInvalidConfig`）；`OutputPath` 无扩展名或使用 `DestinationWriter` 流模式时需至少给出 `OutputFormat` 或 `FilterName`。
 
 如果你已经有一个在跑的 LibreOffice 实例，想让 SDK 直接连上去用、而不是自己管进程，改用 **Remote** 模式即可。手动启动一个无头实例的命令如下：
 
@@ -110,8 +111,8 @@ soffice --headless --norestore --nodefault --nofirststartwizard \
 `loctl` 和 SDK 在同一个仓库发布，默认也是 Standalone 模式（自己拉起本地实例）；加上 `--remote --endpoint host:port` 就会去连已有实例。
 
 ```sh
-# 单文件转换
-loctl convert --format pdf input.docx output.pdf
+# 单文件转换（DST 带扩展名时可省略 --format）
+loctl convert input.docx output.pdf
 
 # 连接已有实例转换
 loctl --remote --endpoint 127.0.0.1:2002 --timeout 90s convert --format pdf input.docx output.pdf

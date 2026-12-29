@@ -17,6 +17,9 @@ type TextSection = engine.TextSection
 
 // Preview exports the first page as PDF using the request's input, destination
 // and load options. Other PDF filter properties are kept where applicable.
+// Because OutputFormat is forced to "pdf", a path-mode OutputPath must have a
+// .pdf extension or no extension (ErrInvalidConfig otherwise); DestinationWriter
+// output is unaffected.
 func (c *Converter) Preview(ctx context.Context, req *Request) (*Result, error) {
 	if c.closed.Load() {
 		return nil, newError(ErrClosed, "preview", "", engine.ErrClosed)

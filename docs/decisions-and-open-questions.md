@@ -353,6 +353,26 @@ FR-03 起的转换链路、池、流式、CLI 属 M2~M4，**尚未实现**，不
 - `readBoundedEntry` 的 `UncompressedSize64 > limit` 拒绝被探针误用——原探针用 `io.LimitReader` 扫描前 1 MiB、不检查声明大小。表现为 >1 MiB 且标记位于前 1 MiB 的 ODF 清单由「已加密」退化为「IO 假阴性」。修复：新增 `readEntryPrefix`（只按实际读取字节限界、不按声明大小拒绝）供探针使用，`readBoundedEntry` 保留严格检查供分类器使用；`TestProbeEncryptedLargeManifest` 的首个用例改为真正 >1 MiB 且标记在前 1 MiB（原夹具 `<!-- comment -->\n` 是转义、仅约 170 KiB，从未触发该分支）。已用临时回退验证该用例在旧实现下失败、修复后通过。
 - CFB 目录链上限的 off-by-one：原探针是 `seen > maxDirSectors`（最多访问 16385 扇区），合并后写成 `seen >= maxCFBDirSectors`（16384）。修复：恢复 `>`，与探针原行为一致；分类器与探针共用该骨架。
 
+### D23 [已定] `OutputFormat` 条件选填与 `ResolveFilter` 三级运行时快照消歧（2026-12-29）
+
+**背景**：用户希望 `loconvert.Request.OutputFormat` 改为选填：`OutputPath` 带文件后缀时可省略，无后缀时可显式指定。对于“无后缀且不指定格式时能否按文件内容魔术探测目标格式”，调研结论是**不做输出格式内容魔术探测**：输出格式是导出目标选择而非输入识别问题（既有 `internal/container` 魔数仅用于输入类型提示与加密探测），无后缀无格式的输出在语义上不确定；业界方案（LibreOffice `--convert-to`、JODConverter、Gotenberg、CloudConvert 等）均以显式目标格式或目标文件名后缀表达导出格式，而不靠输出内容反推目标格式。
+
+**决策**：
+1. **目标格式优先级与校验**：`FilterName` > `OutputFormat` > `OutputPath` 文件扩展名（`FilterName` 非空时跳过 `Format` 解析与后缀回填/冲突检查，避免把与 Filter 无关的路径后缀写入 `Format` 从而误驱动 `formatKey` 魔数校验；`Format` 保持为空时 `formatKey` 回退用 Filter 的唯一扩展名做签名校验）。后缀用 `filepath.Ext(filepath.Base(path))` 提取并经 `uno.NormalizeFormat` 规范化；点文件（`.hidden`）与尾点（`out.`）视为无扩展名。冲突采用 **fail-fast 方案 (b)**：`OutputFormat` 与后缀归一化后不一致（含 `jpeg` vs `.jpg` 别名差异）返回 `ErrInvalidRequest`（根包映射 `ErrInvalidConfig`/`INVALID_CONFIG`）。`OutputPath` 无有效后缀且 `OutputFormat`/`FilterName` 均空时报错；`DestinationWriter` 流模式同理；`ExtractText` 豁免。引擎在 `c.convert` 入口回填 `req.Format`，使 `Result.Format` 反映实际生效格式。
+2. **不做内容魔术推断输出格式**：无后缀无 `OutputFormat`/`FilterName` 明确报错；也不支持“探测输入文件内容格式作为输出格式”的隐式同格式转换（避免用户误以为转成了 PDF 等目标格式）。
+3. **CLI 契约**：`loctl convert SRC DST [--format F]` 的 `--format` 在 `DST` 有扩展名时可省略，校验在启动/连接 LibreOffice 前完成；`loctl batch` 仍要求 `--format` 或 `--filter`（批量输出文件名由 `--format` 合成，无逐文件目标后缀可推断）；`loctl serve` 保持原契约。
+4. **A2-lite 三级运行时快照消歧（不硬编码 FilterName 映射表、不改 `ResolveFilter` 纯函数约定）**：`ResolveFilter` 多命中时依次按 `FilterDefault` → `Filter.TypePreferred`（来自 `TypeDetection` 条目的 `Preferred` 布尔属性）→ `FilterPreferred`（`SfxFilterFlags::PREFERED` = `0x10000000`）消歧，每级仅当子集非空且严格小于当前候选集时收窄，仍多命中报 `ErrAmbiguousFilter` 并列出候选。`readFilters` 原本就对每个唯一 `filter.Type` 调用一次 `TypeDetection.getByName` 取 `Extensions`，顺带读取 `Preferred` **零额外 URP 往返**；`Preferred` 为可选属性（缺失视为 `false`，非 boolean 报错；属 `filtercache.cxx` `sTypeProps` 运行时配置属性，未列于 `TypeDetection.idl` 文档字段表，实测属性集见 Q4）。
+
+**实测依据（LibreOffice 26.8.3.1）**：
+- `Filter.Flags` 的 `PREFERED` 位可消歧 `txt`（`Text` vs `Text (encoded)`）与 `doc`（`MS Word 97` vs `MS Word 2003 XML`），但消不掉 `docx`/`xlsx`/`pptx`（候选该位同为 true 或同为 false），这正是此前显式 `OutputFormat: "docx"` 也报 `ErrAmbiguousFilter` 的原因。
+- `TypeDetection` 条目的 `URLPattern` 基本为空（仅 `private:factory/...`），不能用于后缀通配符消歧；`Preferred` 布尔属性对应官方 `filtercache.cxx` 构建 `m_lExtensions2Types` 时的首选类型排序（`queryTypeByURL` 取首个匹配类型）。
+- `soffice --convert-to docx` 在 26.8.3.1 实测选用 `Office Open XML Text`，与 `writer_OOXML` 条目的 `Preferred=true` 一致。对全量 Writer/Calc/Impress/Draw 扩展名模拟三级规则后：`docx`→`Office Open XML Text`、`docm`→`Office Open XML Text VBA`、`xlsx`→`Calc Office Open XML`、`pptx`→`Impress Office Open XML` 等均唯一命中，仅真正多方言后缀（`html`/`xhtml`/`xml`、Draw `apng`）保留歧义报错。
+- 真实实例集成验证（Remote 模式连接隔离 LO 26.8.3.1）：省略 `OutputFormat` 输出到 `.pdf`/`.docx`/`.txt`/`.xlsx`/`.pptx`（含大写 `.PDF`）全部成功，`Result.OutputFormat`、Filter 名与产物魔数一致；无后缀 + `OutputFormat`、无后缀缺格式、后缀冲突、`FilterName` 单独指定且与后缀不同、显式 `OutputFormat: "docx"` 共 12 项 SDK 场景全部符合预期；CLI 6 项用例（省略 `--format`、无后缀显式 `--format`、两类报错、batch 报错）全部通过。
+
+**影响与兼容说明**：旧调用显式传 `OutputFormat` 且 `OutputPath` 后缀一致的请求行为不变；旧调用若 `OutputFormat` 与 `OutputPath` 后缀不一致（以前静默按 `OutputFormat` 写文件）现在会在校验期快速失败，属有意的契约收紧，错误消息引导省略 `OutputFormat`。冲突比较是规范化字符串严格相等，因此 `jpeg` vs `.jpg` 别名差异，以及用内部 Type 名作 `OutputFormat`（如 `writer_OOXML`）搭配不同名的文件后缀（如 `out.docx`）也会判为冲突——使用内部 Type 名时应直接传 `FilterName`，或省略 `OutputFormat` 由后缀推断。`Preview` 强制 `OutputFormat="pdf"`，路径模式 `OutputPath` 若带非 `.pdf` 后缀同样报 `ErrInvalidConfig`（CLI `preview` 在启动 LO 前预检）。另注意两个既有行为不变：`FilterName` 单独指定时 `Result.OutputFormat` 为空（不反填 Filter 扩展名）；若同时显式传了 `FilterName` 和 `OutputFormat`，魔数签名 key 仍优先取显式 `Format`（既有 `formatKey` 语义，本次未改）。`ExtractText` 豁免格式校验不变。
+
+**同批次文档同步**：`README.md`、`CHANGELOG.md`、`docs/sdk-guide.md`、`docs/design.md`（§8.6/§9.4）、`docs/architecture.md`（§6）、`docs/protocol.md`（§5）、`docs/prd/prd-001-fr-ac.md`（FR-03/FR-04/CLI 表/AC-006）、`docs/prd/prd-001-go-libreoffice-uno-urp-converter.md`（A16）、`docs/spec/spec-001-m2-minimal-conversion.md`（§3.1~3.2/§4.3/测试清单）、`docs/spec/spec-002-m3-sdk-pool-cli-stream.md`（§2.5/CLI 表）、`skills/loctl/SKILL.md` 与 `guides/commands.md`，以及 `cmd/loctl` usage/注释。
+
 ---
 
 ## 2. 问题与验证记录
@@ -739,6 +759,7 @@ Linux 包是 `.tar.gz` 内含 `.deb`，解包后 `dpkg -i` 安装，不需要 ap
 | 2026-11-24 至 2026-11-25 | 完成 Runtime、Worker、引擎、UNO/URP、SDK 与 CLI 审查修复。接入 `PROCESS_EXITED` 映射并登记 `XInteractionHandler2`，保留加载失败的远程异常链。详见 §6.26。 |
 | 2026-12-11 | 回填 LibreOffice 26.2.7.2 CI 实测结果（运行 `48538321165`），按方案 A 将 CI 矩阵中的 26.2.7.2 升级为硬门禁，登记 26.2 EOL 后的 27.2.0 替换策略并同步全量兼容文档。详见 §6.27。 |
 | 2026-12-11 | 落地 85% 覆盖率自动门禁（方案 1A：`make cover-check` 接入 `make check` / CI / release）；A4 将根包 `Request.ReadOnly` 默认值统一为 `true`（与 CLI 及 `design.md §14.1` 对齐）；A5 确认维持 `Config` 公开结构与值传递；A2 采纳方案二移除 `Request.Options` 并新增顶层导出扩展 `Request.StoreOptions` 与 CLI `--store-options`（配齐安全/保留键边界、根包前置 `ValidatePropertyMaps` 与 `maps.Clone` 隔离）。Q11 暂不改动。详见 §6.28。 |
+| 2026-12-29 | **D23**：`OutputFormat` 条件选填（`FilterName` > `OutputFormat` > `OutputPath` 后缀，冲突/缺失报 `INVALID_CONFIG`，不做输出内容魔术探测）；`loctl convert` 的 `--format` 在 `DST` 带后缀时可省略，`batch` 契约不变；`ResolveFilter` 新增 `TypeDetection.Preferred`（`Filter.TypePreferred`）与 `PREFERED` 位三级消歧，顺带修复显式 `docx` 在真实 LO 上的歧义报错。详见 D23 与 §6.36。 |
 
 ---
 
@@ -1501,3 +1522,11 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 - **发布契约**：`.goreleaser.yaml` 同步改用新变量名，注入值仍为 `.Tag` / `.CommitDate` / `.FullCommit`（发布二进制注入版本带 `v`、完整 40 位 commit、UTC RFC3339 提交时间）。`release.yml` 默认 `v1.0.0` 与 CHANGELOG `[1.0.0]` 不变。
 - **取代的旧约定**：本节取代 §6.29 / PRD-003 FR-01 / SPEC-006 AC-115 中「源码硬编码默认 `1.0.0` + Makefile `VERSION ?= v1.0.0`」的前缀一致条款，以及 PRD-004 / SPEC-007 中的小写 `main.version` / `main.buildTime` / `main.commitHash` 变量名和 `make build-cli` 的 `VERSION` 变量；相关历史文档保留原文并加变更注记，`docs/release.md` §1、`AGENTS.md`、`README.md`、`CHANGELOG.md` 已同步。
 - **验证结果（2026-12-29，Go 1.27.5 / GNU Make 3.81）**：`make check` 全绿（总语句覆盖率 **87.9%** ≥ 85.0%，`cmd/loctl` 95.0%，`cmd/loctl/version.go` 100.0%，`golangci-lint` 0 issues）、`make cross`（六平台 `CGO_ENABLED=0`）通过、`make release-check` 通过；已实测 `make build-cli`、`make install`、环境变量/Make 参数/空值覆盖、含空格 `BUILD_DIR`、非 git 目录、detached HEAD、精确 tag 及直接 `go build` / `go build -buildvcs=false` / `go run`。
+
+### 6.36 `OutputFormat` 选填与三级消歧落地（2026-12-29）
+
+- 决策与实测依据见 **D23**。
+- 代码改动：`internal/uno/capabilities.go`（采集 `TypeDetection.Preferred`、新增 `FilterPreferred = 0x10000000`，对应上游 `SfxFilterFlags::PREFERED`）、`internal/uno/filter.go`（`Filter.TypePreferred` 字段 + `ResolveFilter` 三级 `filterDisambiguators`/`narrowFilters` 消歧，保持纯函数与深拷贝）、`internal/engine/task.go`（纯函数 `ResolveFormat`，收拢进 `validateRequestWithSource` 并在 `c.convert` 校验通过后回填 `req.Format`/`res.Format`，同时提前拦截首尾空白 `FilterName`、纯点 `Format` 与尾斜杠目录路径）、`internal/engine/types.go` 与根 `request.go`（`toEngineRequest` 接入 `engine.ResolveFormat` 及 `FilterName` 空白预检并包装为 `ErrInvalidConfig`）、`cmd/loctl/convert.go`（`commonConvertFlags.validate` 去掉强制 `--format` 检查并拦截纯点 `--format` 与含首尾空白 `--filter`，合并出 `validateTargetFormat` 供 `convert` 与 `preview` 共用）、`cmd/loctl/content.go`（`preview` 在 `newConverter` 前通过 `validateTargetFormat` 预检非 `.pdf` 目标后缀）、`cmd/loctl/batch.go`（显式保留 `batch` 必须给 `--format` 或 `--filter` 的校验）、`cmd/loctl/main.go`（帮助文本同步与列对齐）、`content.go`（`Preview` 契约注释）、`examples/single.go`（`errors` 场景改用无后缀目标避免被冲突预检拦截）。
+- 既有测试适配：原先将“`.pdf` 后缀 + 空 `OutputFormat`”视为非法的根包流校验测试改为无后缀目标路径；原先 `Format="docx"` 但目标为 `.pdf` 以测试 Filter 解析失败的脚本化测试改为目标后缀同步 `.docx`；`TestValidateRequestWithSource`/`TestValidateRequestWithSourceSelfOverwrite` 同步为合并后的引擎校验契约；CLI usage/校验测试同步新口径。
+- 新增单测：`TestResolveFilterDisambiguation`、`TestDiscoverCapabilitiesReadsTypePreferred`、`TestResolveFormat`、`TestConvertResolvesFormatFromDestinationExtension`、`TestToConverterRequestOptionalOutputFormat`、`TestConvertStreamItemInfersFormatFromExtension`、`TestValidateTargetFormat`、`TestCmdConvertInfersFormatFromDST` 及 CLI 冲突/纯点格式/空白 Filter/`preview` 后缀预检/`Preview` 冲突/`ConvertBatch` 全非法顺序用例。
+- 真实 LibreOffice 26.8.3.1（隔离 profile、端口 21100）集成验证：SDK 12 项与 CLI 6 项场景全部通过（详见 D23 实测依据），验证后已关闭该临时实例并清理临时 profile/产物。

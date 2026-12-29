@@ -749,8 +749,8 @@ func TestConvertStreamValidationErrorsVisible(t *testing.T) {
 
 	dst := filepath.Join(dir, "out.pdf")
 	reqs := []*Request{
-		{InputPath: src, OutputPath: dst},                      // no format/filter: root validation
-		{InputPath: src, OutputPath: dst, OutputFormat: "pdf"}, // valid root, fails in engine
+		{InputPath: src, OutputPath: filepath.Join(dir, "noext")}, // no format/filter and extensionless output: root validation
+		{InputPath: src, OutputPath: dst, OutputFormat: "pdf"},    // valid root, fails in engine
 		{InputPath: src, OutputPath: dst, OutputFormat: "pdf", StoreOptions: map[string]any{"FilterName": "bogus"}},
 	}
 
@@ -1088,7 +1088,7 @@ func TestConvertStreamInvalidRequestsBypassEngineMetrics(t *testing.T) {
 	out := c.ConvertStream(t.Context(), in)
 
 	reqs := []*Request{
-		{InputPath: src, OutputPath: filepath.Join(dir, "0.pdf")},                      // invalid
+		{InputPath: src, OutputPath: filepath.Join(dir, "0-noext")},                    // invalid: no format/filter and no extension
 		{InputPath: src, OutputPath: filepath.Join(dir, "1.pdf"), OutputFormat: "pdf"}, // valid -> engine
 		nil, // invalid
 		{InputPath: src, OutputPath: filepath.Join(dir, "3.pdf"), FilterName: "f"},                  // valid -> engine

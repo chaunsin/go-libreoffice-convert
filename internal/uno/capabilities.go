@@ -25,6 +25,10 @@ const (
 	FilterImport  int32 = 0x00000001
 	FilterExport  int32 = 0x00000002
 	FilterDefault int32 = 0x00000100
+	//nolint:misspell // SfxFilterFlags::PREFERED is the upstream spelling in documentconstants.hxx.
+	// FilterPreferred mirrors SfxFilterFlags::PREFERED (upstream spelling in
+	// include/comphelper/documentconstants.hxx).
+	FilterPreferred int32 = 0x10000000
 )
 
 // RuntimeInfo describes the connected LibreOffice Runtime. BuildID and
@@ -155,9 +159,14 @@ func (s *Session) DiscoverCapabilities(ctx context.Context) (caps *Capabilities,
 	return &Capabilities{runtime: runtime, filters: filters}, nil
 }
 
+type typeDetectionInfo struct {
+	extensions []string
+	preferred  bool
+}
+
 func readFilters(ctx context.Context, factory, detection *Object, names []string) ([]Filter, error) {
 	filters := make([]Filter, 0, len(names))
-	typeExtensions := make(map[string][]string)
+	typeInfos := make(map[string]typeDetectionInfo)
 
 	for _, name := range names {
 		value, _, err := factory.Call(ctx, GetByName, name)
@@ -179,17 +188,18 @@ func readFilters(ctx context.Context, factory, detection *Object, names []string
 			return nil, fmt.Errorf("uno: Filter %q declares inconsistent Name %q", name, filter.Name)
 		}
 
-		extensions, ok := typeExtensions[filter.Type]
+		info, ok := typeInfos[filter.Type]
 		if !ok {
-			extensions, err = readTypeExtensions(ctx, detection, filter.Type)
+			info, err = readTypeInfo(ctx, detection, filter.Type)
 			if err != nil {
 				return nil, err
 			}
 
-			typeExtensions[filter.Type] = extensions
+			typeInfos[filter.Type] = info
 		}
 
-		filter.Extensions = slices.Clone(extensions)
+		filter.Extensions = slices.Clone(info.extensions)
+		filter.TypePreferred = info.preferred
 		filters = append(filters, filter)
 	}
 
@@ -236,25 +246,38 @@ func filterFromProperties(properties map[string]any) (Filter, error) {
 	}, nil
 }
 
-func readTypeExtensions(ctx context.Context, detection *Object, typeName string) ([]string, error) {
+func readTypeInfo(ctx context.Context, detection *Object, typeName string) (typeDetectionInfo, error) {
 	value, _, err := detection.Call(ctx, GetByName, typeName)
 	if err != nil {
-		return nil, fmt.Errorf("uno: join Filter Type %q with TypeDetection: %w", typeName, err)
+		return typeDetectionInfo{}, fmt.Errorf("uno: join Filter Type %q with TypeDetection: %w", typeName, err)
 	}
 
 	properties, err := decodePropertyValues(value)
 	if err != nil {
-		return nil, fmt.Errorf("uno: read TypeDetection entry %q: %w", typeName, err)
+		return typeDetectionInfo{}, fmt.Errorf("uno: read TypeDetection entry %q: %w", typeName, err)
 	}
 
-	value, ok := properties["Extensions"]
+	var info typeDetectionInfo
+
+	// Extensions and Preferred are both optional runtime properties of a
+	// TypeDetection entry (filtercache sTypeProps, verified on LO 26.8.3.1).
+	if raw, ok := properties["Preferred"]; ok {
+		preferred, ok := raw.(bool)
+		if !ok {
+			return typeDetectionInfo{}, fmt.Errorf("uno: TypeDetection entry %q Preferred is %T, want boolean", typeName, raw)
+		}
+
+		info.preferred = preferred
+	}
+
+	rawExts, ok := properties["Extensions"]
 	if !ok {
-		return nil, nil
+		return info, nil
 	}
 
-	extensions, err := stringsFromSequence(value)
+	extensions, err := stringsFromSequence(rawExts)
 	if err != nil {
-		return nil, fmt.Errorf("uno: TypeDetection entry %q Extensions: %w", typeName, err)
+		return typeDetectionInfo{}, fmt.Errorf("uno: TypeDetection entry %q Extensions: %w", typeName, err)
 	}
 
 	seen := make(map[string]struct{}, len(extensions))
@@ -266,7 +289,9 @@ func readTypeExtensions(ctx context.Context, detection *Object, typeName string)
 
 		seen[extension] = struct{}{}
 	}
-	return slices.Sorted(maps.Keys(seen)), nil
+
+	info.extensions = slices.Sorted(maps.Keys(seen))
+	return info, nil
 }
 
 func decodePropertyValues(value any) (map[string]any, error) {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"strings"
 	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
@@ -18,6 +19,15 @@ import (
 // a local path (OutputPath) or a byte stream (DestinationWriter). The engine
 // detects the input type, so InputFormat is informational only.
 //
+// Output format selection follows FilterName > OutputFormat > OutputPath file
+// extension. When FilterName is set it alone determines the export filter and
+// OutputFormat is optional. When FilterName is empty, OutputFormat may be
+// omitted if OutputPath has a file extension (e.g. "report.pdf" implies pdf);
+// if both are given their normalized forms must match or validation fails with
+// ErrInvalidConfig. OutputPath without a usable extension (including stream
+// mode via DestinationWriter) requires at least one of OutputFormat or
+// FilterName.
+//
 // The typed fields on Request control the SDK's common per-task behavior.
 // LoadOptions carries open-ended LibreOffice load properties. StoreOptions
 // carries open-ended top-level LibreOffice store properties. FilterData carries
@@ -25,9 +35,12 @@ import (
 // added by newer LibreOffice versions without expanding the root API for every
 // filter or office release.
 type Request struct {
-	InputPath    string
-	OutputPath   string
-	InputFormat  string
+	InputPath   string
+	OutputPath  string
+	InputFormat string
+	// OutputFormat is the target format extension (e.g. "pdf", ".docx"; case
+	// and leading dots are ignored). Optional when FilterName is set or
+	// OutputPath carries a non-conflicting file extension.
 	OutputFormat string
 
 	// Per-task typed controls. ReadOnly and Overwrite both default to true when
@@ -185,8 +198,22 @@ func (r *Request) toEngineRequest(extract bool) (engine.Request, error) {
 		out.InteractionHandler = toInternalPolicy(r.InteractionHandler)
 	}
 
-	if !extract && out.Format == "" && out.FilterName == "" {
-		return engine.Request{}, newError(ErrInvalidConfig, "validate", "", errors.New("OutputFormat or FilterName is required"))
+	if !extract {
+		if out.FilterName != "" {
+			if strings.TrimSpace(out.FilterName) != out.FilterName {
+				return engine.Request{}, newError(
+					ErrInvalidConfig, "validate", "",
+					fmt.Errorf("%w: FilterName has surrounding whitespace", engine.ErrInvalidRequest),
+				)
+			}
+		} else {
+			format, err := engine.ResolveFormat(r.OutputFormat, r.OutputPath)
+			if err != nil {
+				return engine.Request{}, newError(ErrInvalidConfig, "validate", "", err)
+			}
+
+			out.Format = format
+		}
 	}
 
 	if err := engine.ValidatePropertyMaps(out); err != nil {

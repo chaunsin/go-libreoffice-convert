@@ -348,6 +348,7 @@ func TestConvertPipelineFilterFailure(t *testing.T) {
 	)
 
 	req.Format = "docx"
+	req.Destination = strings.TrimSuffix(req.Destination, filepath.Ext(req.Destination)) + ".docx"
 
 	res, err := c.Convert(context.Background(), req)
 	if err == nil || res.Status != StatusFailed {
@@ -456,6 +457,7 @@ func TestConvertPipelineFilterFailureAndCloseVeto(t *testing.T) {
 	c := newScriptedConverter(t, tr, scriptedCapabilities())
 	req := scriptedRequest(t)
 	req.Format = "docx"
+	req.Destination = strings.TrimSuffix(req.Destination, filepath.Ext(req.Destination)) + ".docx"
 
 	res, err := c.Convert(t.Context(), req)
 	if !errors.Is(err, ErrUnsupportedFormat) || res.Status != StatusFailed || tr.closeCount() != closeRetryAttempts {

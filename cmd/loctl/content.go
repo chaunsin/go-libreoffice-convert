@@ -61,6 +61,14 @@ func cmdContent(ctx context.Context, command string, args []string, options func
 		return failUsage("%v", err)
 	}
 
+	// Preview forces OutputFormat="pdf", so reject a conflicting DST extension
+	// before starting LibreOffice.
+	if command == "preview" {
+		if err = validateTargetFormat("preview", "pdf", "", req.OutputPath); err != nil {
+			return failUsage("%v", err)
+		}
+	}
+
 	cmdCtx, cancel := defaultCtx(ctx)
 	defer cancel()
 

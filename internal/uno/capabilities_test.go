@@ -327,6 +327,124 @@ func TestDiscoverCapabilitiesNilSession(t *testing.T) {
 	}
 }
 
+func TestDiscoverCapabilitiesReadsTypePreferred(t *testing.T) {
+	typeProps := func(preferred *any, includeExtensions bool) []any {
+		props := []*unotype.Struct{}
+
+		if preferred != nil {
+			pv := *preferred
+
+			typ := unotype.TypeBoolean
+			if _, isStr := pv.(string); isStr {
+				typ = unotype.TypeString
+			}
+
+			props = append(props, PropertyValueOf("Preferred", unotype.Any{Type: typ, Value: pv}))
+		}
+
+		if includeExtensions {
+			props = append(props, PropertyValueOf("Extensions", unotype.Any{
+				Type: unotype.SequenceOf(unotype.TypeString), Value: []any{".DOCX", "docx", "  "},
+			}))
+		}
+		return []any{propertySequenceValue(props...)}
+	}
+
+	filterProps := func(name, typeName string) any {
+		return propertySequenceValue(
+			PropertyValueOf("Name", unotype.Any{Type: unotype.TypeString, Value: name}),
+			PropertyValueOf("UIName", unotype.Any{Type: unotype.TypeString, Value: name}),
+			PropertyValueOf("DocumentService", unotype.Any{Type: unotype.TypeString, Value: textDocumentService}),
+			PropertyValueOf("Type", unotype.Any{Type: unotype.TypeString, Value: typeName}),
+			PropertyValueOf("Flags", unotype.Any{Type: unotype.TypeLong, Value: FilterExport}),
+		)
+	}
+
+	newCaps := func(t *testing.T, preferredA, preferredB *any, includeExtensions bool) (*Capabilities, error) {
+		t.Helper()
+
+		f := newFakeTransport()
+		f.handle = func(call fakeCall) (any, []any, error) {
+			switch call.method {
+			case GetElementNames:
+				if call.oid == "factory-1" {
+					return []any{"f-a", "f-b"}, nil, nil
+				}
+
+				if call.oid == "detection-1" {
+					return []any{"type-a", "type-b"}, nil, nil
+				}
+			case GetByName:
+				if call.oid == "factory-1" {
+					name, _ := call.args[0].(string)
+
+					typeName := "type-a"
+					if name == "f-b" {
+						typeName = "type-b"
+					}
+					return filterProps(name, typeName), nil, nil
+				}
+
+				if call.oid == "detection-1" {
+					pref := preferredA
+					if call.args[0] == "type-b" {
+						pref = preferredB
+					}
+					return typeProps(pref, includeExtensions)[0], nil, nil
+				}
+			}
+			return discoverHandle(call)
+		}
+
+		s := testSession(t, f)
+		t.Cleanup(func() { _ = s.Close() })
+		return s.DiscoverCapabilities(context.Background())
+	}
+
+	boolAny := func(b bool) any { return b }
+	strAny := func(s string) any { return s }
+
+	t.Run("Preferred bool drives TypePreferred", func(t *testing.T) {
+		caps, err := newCaps(t, new(boolAny(false)), new(boolAny(true)), true)
+		if err != nil {
+			t.Fatalf("DiscoverCapabilities: %v", err)
+		}
+
+		filters := caps.Filters()
+		if len(filters) != 2 || filters[0].TypePreferred || !filters[1].TypePreferred {
+			t.Fatalf("TypePreferred flags = %+v", filters)
+		}
+
+		if !slices.Equal(filters[0].Extensions, []string{"docx"}) {
+			t.Fatalf("Extensions = %v, want [docx] normalized and deduplicated", filters[0].Extensions)
+		}
+
+		got, err := caps.ResolveFilter([]string{textDocumentService}, "docx", "", true)
+		if err != nil || got.Name != "f-b" {
+			t.Fatalf("ResolveFilter(docx) = %+v, err=%v, want f-b", got, err)
+		}
+	})
+
+	t.Run("missing Preferred and missing Extensions are optional", func(t *testing.T) {
+		caps, err := newCaps(t, nil, new(boolAny(true)), false)
+		if err != nil {
+			t.Fatalf("DiscoverCapabilities: %v", err)
+		}
+
+		filters := caps.Filters()
+		if filters[0].TypePreferred || !filters[1].TypePreferred || len(filters[0].Extensions) != 0 {
+			t.Fatalf("unexpected filters = %+v", filters)
+		}
+	})
+
+	t.Run("wrong Preferred type fails discovery", func(t *testing.T) {
+		_, err := newCaps(t, new(strAny("yes")), nil, true)
+		if err == nil || !strings.Contains(err.Error(), "Preferred is string") {
+			t.Fatalf("DiscoverCapabilities error = %v, want Preferred type error", err)
+		}
+	})
+}
+
 // discoverHandle scripts the full DiscoverCapabilities chain: the bootstrap,
 // the FilterFactory/TypeDetection/ConfigurationProvider services and the
 // product configuration node. Every service instance gets a distinct OID so

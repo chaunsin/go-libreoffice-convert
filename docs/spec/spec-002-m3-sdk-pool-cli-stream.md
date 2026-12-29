@@ -78,7 +78,8 @@ urp/                 不改动
 
 ```
 Convert(ctx, req)
- 1. 校验（Format 词法、Source/Destination、白名单、大小上限）→ ErrInvalidRequest
+ 1. 校验（Format 词法与选填推断/冲突检查、Source/Destination、白名单、大小上限）→ ErrInvalidRequest
+    （FilterName 为空时 Format 可省略并由 Destination 扩展名推断；两者不一致或无扩展名且缺 Format/FilterName 报错；见 D23）
  2. 输入 staging（字节流 → L2/L3 数据通道，配额背压）
  3. 有效超时 = min(L1 ctx, L2 req.Timeout, L3 WorkerTimeout)（A9）
  4. pool.Acquire(ctx) → Worker + 发起时刻能力快照
@@ -232,8 +233,8 @@ Code 枚举（字符串常量）：`CLOSED / WORKER_UNAVAILABLE / UNSUPPORTED_FO
 
 | 子命令 | 行为 | 退出码 |
 | --- | --- | --- |
-| `convert SRC DST --format F [--filter N]` | 单文件转换 | 0 成功；1 参数/配置错；2 转换失败（错误码 stderr 输出） |
-| `batch --format F [--outdir D] FILE...` | 基于 ConvertStream 逐项输出 `OK/FAIL src -> dst (err)` | 全部成功 0；任一失败 3；整体不可用 2 |
+| `convert SRC DST [--format F] [--filter N]` | 单文件转换；优先级 `--filter` > `--format` > `DST` 扩展名（`--format` 与 `DST` 扩展名不一致或 `DST` 无扩展名且缺 `--format`/`--filter` 时报用法错，退出 1） | 0 成功；1 参数/配置错；2 转换失败（错误码 stderr 输出） |
+| `batch --format F [--outdir D] FILE...` | 基于 ConvertStream 逐项输出 `OK/FAIL src -> dst (err)`；仍要求 `--format` 或 `--filter` 至少其一（不从文件名推断批量格式） | 全部成功 0；任一失败 3；整体不可用 2 |
 | `filters`（别名 `capabilities`） | 输出 Runtime 信息 + Filter 表（Name/UIName/Service/Type/Flags/Extensions） | 0/2 |
 | `health` | 探测 + 能力非空校验 | 0 健康；4 不健康（1 为用法错误） |
 | `version` | SDK 版本 +（--endpoint 时）Runtime 版本 | 0/2 |

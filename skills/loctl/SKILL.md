@@ -70,7 +70,7 @@ description: 使用 loctl 命令行完成 LibreOffice 文档转换、批量转�
 - 全局 flag 必须写在子命令之前。正确形式是 `loctl [global flags] <command> [command flags]`。
 - `--remote` 连接已有实例。`-e/--endpoint` 默认是 `127.0.0.1:2002`，也可以用 `LO_ENDPOINT` 覆盖，只在 Remote 模式生效。
 - `-t/--timeout` 默认 `1m30s`。`-v/--version` 只打印构建信息，不启动 LibreOffice。
-- `convert` 和 `batch` 至少指定 `--format` 或 `--filter` 之一。flag 可以放在路径之前或之后，使用 `--` 结束 flag 解析。
+- `batch` 至少指定 `--format` 或 `--filter` 之一。`convert` 在 `DST` 带文件扩展名（如 `out.pdf`）时可省略 `--format`（优先级 `--filter` > `--format` > `DST` 扩展名；`--format` 与 `DST` 后缀不一致，或 `DST` 无扩展名且未指定 `--format`/`--filter` 时报用法错退出 1）。flag 可以放在路径之前或之后，使用 `--` 结束 flag 解析。
 - 路径支持绝对路径、相对路径和当前用户的 `~/...`，`~<username>` 会被拒绝。
 - `--filter-data`、`--load-options` 和 `--store-options` 都要求 JSON 对象，值只能是字符串、布尔值或数字。数组、嵌套对象和 `null` 会被拒绝，需要精确 UNO 类型时使用 SDK。
 
@@ -81,7 +81,7 @@ description: 使用 loctl 命令行完成 LibreOffice 文档转换、批量转�
 ### 单文件与批量转换
 
 ```sh
-loctl convert --format pdf input.docx output.pdf
+loctl convert input.docx output.pdf
 
 mkdir -p ./out
 loctl batch --format pdf --outdir ./out a.docx b.xlsx c.pptx

@@ -24,6 +24,136 @@ import (
 	"github.com/chaunsin/go-libreoffice-convert/internal/worker"
 )
 
+func TestResolveFormat(t *testing.T) {
+	tests := []struct {
+		name        string
+		format      string
+		destination string
+		want        string
+		wantErr     bool
+	}{
+		{name: "explicit and extension match", format: "pdf", destination: "out.pdf", want: "pdf"},
+		{name: "normalized explicit matches uppercase extension", format: " .PDF ", destination: "/tmp/out.PDF", want: "pdf"},
+		{name: "explicit with extensionless destination", format: "pdf", destination: "out", want: "pdf"},
+		{name: "explicit with empty destination stream mode", format: "docx", destination: "", want: "docx"},
+		{name: "inferred from lowercase extension", format: "", destination: "report.docx", want: "docx"},
+		{name: "inferred from uppercase extension", format: "", destination: "report.PDF", want: "pdf"},
+		{name: "inferred ignoring dot in parent directory", format: "", destination: "/tmp/dir.with.dot/report.odt", want: "odt"},
+		{name: "inferred multi-dot basename uses last suffix", format: "", destination: "archive.tar.gz", want: "gz"},
+		{name: "explicit with trailing dot destination", format: "pdf", destination: "out.", want: "pdf"},
+		{name: "explicit with dotfile destination", format: "pdf", destination: ".hidden", want: "pdf"},
+		{name: "explicit with internal type name", format: "pdf_Portable_Document_Format", destination: "out.pdf", wantErr: true},
+		{name: "conflicting format and extension", format: "pdf", destination: "out.docx", wantErr: true},
+		{name: "alias strings are treated as conflict", format: "jpeg", destination: "out.jpg", wantErr: true},
+		{name: "both empty", format: "", destination: "", wantErr: true},
+		{name: "empty format with extensionless path", format: "", destination: "/tmp/dir.with.dot/out", wantErr: true},
+		{name: "empty format with dotfile path", format: "", destination: ".hidden", wantErr: true},
+		{name: "empty format with dot path", format: "", destination: ".", wantErr: true},
+		{name: "empty format with dot-dot path", format: "", destination: "..", wantErr: true},
+		{name: "dot-extension-only filename is a dotfile", format: "", destination: ".docx", wantErr: true},
+		{name: "inferred from double-dot filename", format: "", destination: "out..pdf", want: "pdf"},
+		{name: "empty format with trailing dot path", format: "", destination: "out.", wantErr: true},
+		{name: "dot-only format with noext rejected", format: " .. ", destination: "noext", wantErr: true},
+		{name: "dot-only format with extension destination rejected", format: ".", destination: "out.pdf", wantErr: true},
+		{name: "whitespace-only format infers from destination", format: "   ", destination: "out.pdf", want: "pdf"},
+		{name: "trailing slash directory path has no extension", format: "", destination: "dir.pdf/", wantErr: true},
+		{name: "trailing backslash directory path has no extension", format: "", destination: "dir.pdf\\", wantErr: true},
+		{name: "explicit format with trailing slash path does not conflict", format: "docx", destination: "dir.pdf/", want: "docx"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ResolveFormat(tt.format, tt.destination)
+			if tt.wantErr {
+				if !errors.Is(err, ErrInvalidRequest) {
+					t.Fatalf("ResolveFormat(%q, %q) err = %v, want ErrInvalidRequest", tt.format, tt.destination, err)
+				}
+				return
+			}
+
+			if err != nil || got != tt.want {
+				t.Fatalf("ResolveFormat(%q, %q) = %q, err=%v, want %q", tt.format, tt.destination, got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestConvertResolvesFormatFromDestinationExtension(t *testing.T) {
+	tr := newScriptedTransport()
+	c := newScriptedConverter(t, tr, scriptedCapabilities())
+
+	t.Run("empty format inferred and reported in result", func(t *testing.T) {
+		req := scriptedRequest(t)
+		req.Format = ""
+
+		res, err := c.Convert(t.Context(), req)
+		if err != nil {
+			t.Fatalf("Convert with inferred format failed: %v", err)
+		}
+
+		if res.Format != "pdf" || res.FilterName != "writer_pdf_Export" || !res.OutputValidated {
+			t.Fatalf("unexpected result metadata: %+v", res)
+		}
+	})
+
+	t.Run("conflict fails at validate before dispatch", func(t *testing.T) {
+		req := scriptedRequest(t)
+		req.Format = "docx"
+		req.Destination = strings.TrimSuffix(req.Destination, filepath.Ext(req.Destination)) + ".odt"
+
+		res, err := c.Convert(t.Context(), req)
+		if err == nil || res.Status != StatusFailed {
+			t.Fatalf("expected failure, got res=%+v err=%v", res, err)
+		}
+
+		classified, ok := errors.AsType[*Error](err)
+		if !ok || classified.Code != CodeInvalidRequest || classified.Op != OpValidate || !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("classified error = %+v, want INVALID_REQUEST at validate", classified)
+		}
+
+		if res.Format != "docx" {
+			t.Fatalf("conflict result Format = %q, want preserved docx", res.Format)
+		}
+
+		if _, statErr := os.Stat(req.Destination); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("destination must not be created on validation failure, stat err=%v", statErr)
+		}
+	})
+
+	t.Run("extensionless stream without format or filter fails validation", func(t *testing.T) {
+		res, err := c.Convert(t.Context(), Request{
+			Source: scriptedRequest(t).Source, DestinationWriter: &strings.Builder{},
+			AutoDetectFilter: true, ReadOnly: true,
+		})
+
+		classified, ok := errors.AsType[*Error](err)
+		if !ok || classified.Op != OpValidate || classified.Code != CodeInvalidRequest || res.Status != StatusFailed || !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("expected ErrInvalidRequest at OpValidate, got res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("missing destination reports destination error before format check", func(t *testing.T) {
+		_, err := c.Convert(t.Context(), Request{
+			Source: scriptedRequest(t).Source, AutoDetectFilter: true, ReadOnly: true,
+		})
+		if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "Destination or DestinationWriter") {
+			t.Fatalf("missing destination err = %v, want Destination/DestinationWriter error", err)
+		}
+	})
+
+	t.Run("surrounding whitespace FilterName fails at validate before dispatch", func(t *testing.T) {
+		req := scriptedRequest(t)
+		req.FilterName = " writer_pdf_Export "
+
+		res, err := c.Convert(t.Context(), req)
+
+		classified, ok := errors.AsType[*Error](err)
+		if !ok || classified.Op != OpValidate || classified.Code != CodeInvalidRequest || res.Status != StatusFailed {
+			t.Fatalf("padded FilterName = res=%+v err=%v, want INVALID_REQUEST at OpValidate", res, err)
+		}
+	})
+}
+
 func TestStatusString(t *testing.T) {
 	cases := []struct {
 		status Status
@@ -333,28 +463,41 @@ func TestValidateRequestWithSource(t *testing.T) {
 
 	t.Run("valid requests pass", func(t *testing.T) {
 		cases := []struct {
-			name string
-			req  Request
+			name       string
+			req        Request
+			wantFormat string
 		}{
-			{"format", Request{Source: sourceFile, Destination: destFile, Format: "pdf", AutoDetectFilter: true}},
-			{"normalized format", Request{Source: sourceFile, Destination: destFile, Format: "  .PDF ", AutoDetectFilter: true}},
-			{"filter name only", Request{Source: sourceFile, Destination: destFile, FilterName: "writer_pdf_Export"}},
+			{"format", Request{Source: sourceFile, Destination: destFile, Format: "pdf", AutoDetectFilter: true}, "pdf"},
+			{"normalized format", Request{Source: sourceFile, Destination: destFile, Format: "  .PDF ", AutoDetectFilter: true}, "pdf"},
+			{"inferred from destination extension", Request{Source: sourceFile, Destination: destFile, AutoDetectFilter: true}, "pdf"},
+			{"filter name only", Request{Source: sourceFile, Destination: destFile, FilterName: "writer_pdf_Export"}, ""},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				if _, err := c.validateRequestWithSource(tc.req); err != nil {
+				_, gotFormat, err := c.validateRequestWithSource(tc.req)
+				if err != nil {
 					t.Fatalf("valid request rejected: %v", err)
+				}
+
+				if gotFormat != tc.wantFormat {
+					t.Fatalf("resolved format = %q, want %q", gotFormat, tc.wantFormat)
 				}
 			})
 		}
 	})
 
 	t.Run("invalid requests are rejected", func(t *testing.T) {
+		noExtDest := filepath.Join(dir, "output-noext")
+
 		cases := []struct {
 			name string
 			req  Request
 		}{
-			{"empty format and filter name", Request{Source: sourceFile, Destination: destFile}},
+			{"empty format and filter name on extensionless dest", Request{Source: sourceFile, Destination: noExtDest, AutoDetectFilter: true}},
+			{"conflicting format and destination extension", Request{Source: sourceFile, Destination: destFile, Format: "docx", AutoDetectFilter: true}},
+			{"dot-only format", Request{Source: sourceFile, Destination: destFile, Format: ".", AutoDetectFilter: true}},
+			{"whitespace-only filter name", Request{Source: sourceFile, Destination: destFile, FilterName: "   "}},
+			{"padded filter name", Request{Source: sourceFile, Destination: destFile, FilterName: " writer_pdf_Export "}},
 			{"autodetect false without filter name", Request{Source: sourceFile, Destination: destFile, Format: "pdf", AutoDetectFilter: false}},
 			{"no source or source reader", Request{Destination: destFile, Format: "pdf", AutoDetectFilter: true}},
 			{"both source and source reader", Request{Source: sourceFile, SourceReader: strings.NewReader("data"), Destination: destFile, Format: "pdf", AutoDetectFilter: true}},
@@ -365,7 +508,7 @@ func TestValidateRequestWithSource(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				if _, err := c.validateRequestWithSource(tc.req); !errors.Is(err, ErrInvalidRequest) {
+				if _, _, err := c.validateRequestWithSource(tc.req); !errors.Is(err, ErrInvalidRequest) {
 					t.Fatalf("err = %v, want ErrInvalidRequest chain", err)
 				}
 			})
@@ -379,7 +522,7 @@ func TestValidateRequestWithSource(t *testing.T) {
 				AutoDetectFilter: true,
 				StoreOptions:     map[string]any{key: "override"},
 			}
-			if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
+			if _, _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
 				t.Fatalf("reserved StoreOptions[%q] err = %v, want ErrInvalidRequest", key, err)
 			}
 		}
@@ -391,12 +534,12 @@ func TestValidateRequestWithSource(t *testing.T) {
 		conv.allowedDirs = resolveAllowedDirs(conv.opts.Limits.AllowedDirs)
 
 		good := Request{Source: sourceFile, Destination: destFile, Format: "pdf", AutoDetectFilter: true}
-		if _, err := conv.validateRequestWithSource(good); err != nil {
+		if _, _, err := conv.validateRequestWithSource(good); err != nil {
 			t.Fatalf("inside whitelist rejected: %v", err)
 		}
 
 		outside := Request{Source: sourceFile, Destination: filepath.Join(t.TempDir(), "forbidden.pdf"), Format: "pdf", AutoDetectFilter: true}
-		if _, err := conv.validateRequestWithSource(outside); !errors.Is(err, ErrInvalidRequest) {
+		if _, _, err := conv.validateRequestWithSource(outside); !errors.Is(err, ErrInvalidRequest) {
 			t.Fatalf("destination outside whitelist err = %v, want ErrInvalidRequest", err)
 		}
 	})

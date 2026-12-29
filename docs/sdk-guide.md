@@ -94,9 +94,9 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `DestinationWriter` | `io.Writer` 字节流输出。SDK 在文档关闭且输出校验通过后写入，每次最多 `Stream.BufferSize` 字节 |
 | `DirectStream` | 转换或预览时同时提供上述两个流，设为 `true` 后经 UNO 回调传输，完整输入和输出在内存缓冲。大小限制见[流式处理](streaming.md) |
 | `InputFormat` | 仅信息性；引擎自动探测输入类型 |
-| `OutputFormat` | 目标格式，`.PDF` / ` PDF ` / `pdf` 等价；只参与能力表匹配 |
+| `OutputFormat` | 目标格式，`.PDF` / ` PDF ` / `pdf` 等价；参与能力表匹配，显式给出时同时作为输出魔数签名校验 key。目标格式优先级为 `FilterName` > `OutputFormat` > `OutputPath` 文件扩展名：`FilterName` 为空时，`OutputPath` 带文件扩展名（如 `out.pdf`、`out.docx`）可省略 `OutputFormat`，由后缀推断并回填 `Result.OutputFormat`；两者同时给出且归一化后不一致（如 `pdf` vs `.docx`，或 `jpg` vs `.jpeg` 这类别名组合）返回 `INVALID_CONFIG`；`OutputPath` 无文件扩展名（含 `.hidden` 这类点文件、`out.` 尾点）或使用 `DestinationWriter` 流模式时，必须至少给出 `OutputFormat` 或 `FilterName` 之一，否则返回 `INVALID_CONFIG` |
 | `Password` | 加密文档密码（`string`），作为 `MediaDescriptor.Password` 传给 LO；**解密在 LO 进程内完成**，SDK 不接触明文/密钥、不落盘/缓存/记录日志 |
-| `FilterName` | 显式内部 FilterName（`string`，优先级最高，覆盖格式匹配） |
+| `FilterName` | 显式内部 FilterName（`string`，优先级最高，覆盖格式匹配；非空时不从 `OutputPath` 推断 `OutputFormat`、不校验后缀一致性，单独指定即可） |
 | `Timeout` | 每任务期限（`time.Duration`，L2；负值在校验阶段以 `INVALID_CONFIG` 拒绝） |
 | `ReadOnly` | 只读加载（`*bool`，默认 `true`，与 `loctl` CLI 及 `design.md §14.1` 一致，避免 LO 在源文件旁生成锁文件）；传 `new(false)` 或 `Ptr(false)` 以可写方式加载 |
 | `Overwrite` | 是否允许替换已存在的目标路径（`*bool`，默认 `true`）；为 `false` 时若 path 模式的目标已存在则拒绝替换（`INVALID_CONFIG`）。`DestinationWriter` 模式没有目标路径，该字段不适用 |
@@ -104,6 +104,8 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `FilterData` | 过滤器级导出参数 `map[string]any`（编码为 `storeToURL` 的嵌套 `FilterData` `sequence<PropertyValue>`；空白键与非法标量类型在根校验阶段即以 `INVALID_CONFIG` 拒绝） |
 | `LoadOptions` | 开放式顶层加载 `MediaDescriptor` 属性 `map[string]any`；引擎安全固定键（`Hidden`/`MacroExecutionMode`/`OpenFlags`/`UpdateDocMode`）、强类型字段专有键（`InputStream`/`InteractionHandler`/`Password`/`ReadOnly`/`Stream`）及源 URL/结构化加密保留键（`EncryptionData`/`FileName`/`URL`）会被拒绝 |
 | `StoreOptions` | 开放式顶层导出 `MediaDescriptor` 属性 `map[string]any`（如 `FilterOptions`、`SelectionOnly`、`NoThumbnail`）；强类型字段专有键（`FilterData`/`FilterName`/`OutputStream`/`Overwrite`/`Stream`）及破坏暂存输出/校验/输出加密/交互契约的保留键（`AsTemplate`/`CopyStreamIfPossible`/`DocumentOpenPassword`/`EncryptFile`/`EncryptionData`/`ExportDirectory`/`FileName`/`InputStream`/`InteractionHandler`/`ModifyPasswordInfo`/`Password`/`PasswordToModify`/`SaveACopy`/`SaveTo`/`StreamForOutput`/`Unpacked`/`URL`）会被拒绝 |
+
+> 格式校验补充说明：冲突比较是规范化字符串**严格相等**，所以别名差异（`jpeg` vs `.jpg`）或把内部 Type 名当 `OutputFormat`（如 `writer_OOXML` 配 `out.docx`）也会判为冲突——这类场景请省略 `OutputFormat` 由后缀推断，或直接指定 `FilterName`。`FilterName` 单独指定且省略 `OutputFormat` 时，`Result.OutputFormat` 为空；若同时显式传了 `FilterName` 与 `OutputFormat`，魔数签名 key 仍取显式 `OutputFormat`（既有 `formatKey` 行为）。`Preview` 强制 PDF 导出，路径模式的 `OutputPath` 后缀须为 `.pdf` 或留空，否则报 `INVALID_CONFIG`（`loctl preview` 在启动 LibreOffice 前做同样预检）。
 
 `Result`：`InputPath/OutputPath/InputFormat/OutputFormat`、`FilterName`（引擎实际解析使用的内部过滤器）、`Size`、`Duration`（端到端墙钟）、`LoadDuration`/`ExportDuration`（加载/导出阶段耗时，FR-06 基准用）、`OutputValidated`（静态签名表是否校验了输出；未注册格式降级为存在+非空并标 false，A10）、`WorkerID`、`LibreOfficeVersion`、`Err`（批量/流式/迭代器的单项失败，nil 即成功）、`Status`（终态 `TaskStatus`，见 §3.2）。`Convert` 同时把失败作为第二个返回值。
 
@@ -118,7 +120,7 @@ LibreOffice 不同过滤器接受不同导出/加载参数。SDK 采用**动态 
 
 ```go
 req := &loconvert.Request{
-    InputPath: "report.docx", OutputPath: "report.pdf", OutputFormat: "pdf",
+    InputPath: "report.docx", OutputPath: "report.pdf", // OutputFormat 省略时从 .pdf 推断
     FilterData: loconvert.PDFExportOptions{
         PageRange:       loconvert.Ptr("1-3"),
         Quality:         loconvert.Ptr(int32(90)),

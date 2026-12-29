@@ -20,6 +20,17 @@ var (
 	ErrAmbiguousFilter   = errors.New("uno: ambiguous export filter")
 )
 
+// filterDisambiguators narrows multi-match export filters in stages using
+// LibreOffice's own preference metadata only (FilterDefault ->
+// TypeDetection.Preferred -> FilterPreferred). No static format-to-filter
+// table is consulted; extensions that still have multiple genuinely distinct
+// candidates (e.g. html, xml) stay ErrAmbiguousFilter.
+var filterDisambiguators = [...]func(Filter) bool{
+	func(f Filter) bool { return f.Flags&FilterDefault != 0 },
+	func(f Filter) bool { return f.TypePreferred },
+	func(f Filter) bool { return f.Flags&FilterPreferred != 0 },
+}
+
 // Filter is one FilterFactory record joined with TypeDetection extension hints.
 // Extensions never come from a hard-coded format-to-filter mapping.
 type Filter struct {
@@ -29,6 +40,11 @@ type Filter struct {
 	Type            string
 	Flags           int32
 	Extensions      []string
+	// TypePreferred mirrors the TypeDetection.Preferred property of this
+	// filter's Type entry (true when LibreOffice prefers this Type among
+	// registrations sharing an extension, e.g. writer_OOXML over
+	// writer_MS_Word_2007 for docx).
+	TypePreferred bool
 }
 
 // NormalizeFormat returns the canonical user-facing format identifier. A UNO
@@ -85,16 +101,11 @@ func (c *Capabilities) ResolveFilter(documentServices []string, format, filterNa
 		return cloneFilter(&matches[0]), nil
 	}
 
-	defaults := make([]Filter, 0, 1)
-
-	for _, f := range matches {
-		if f.Flags&FilterDefault != 0 {
-			defaults = append(defaults, f)
+	for _, keep := range filterDisambiguators {
+		matches = narrowFilters(matches, keep)
+		if len(matches) == 1 {
+			return cloneFilter(&matches[0]), nil
 		}
-	}
-
-	if len(defaults) == 1 {
-		return cloneFilter(&defaults[0]), nil
 	}
 
 	names := make([]string, 0, len(matches))
@@ -182,4 +193,21 @@ func cloneFilter(f *Filter) Filter {
 	filter := *f
 	filter.Extensions = slices.Clone(f.Extensions)
 	return filter
+}
+
+// narrowFilters adopts a preferred subset only when it is non-empty and
+// strictly smaller than the input, so a disambiguation stage never invents a
+// choice or discards every candidate.
+func narrowFilters(filters []Filter, keep func(Filter) bool) []Filter {
+	subset := make([]Filter, 0, len(filters))
+	for _, f := range filters {
+		if keep(f) {
+			subset = append(subset, f)
+		}
+	}
+
+	if len(subset) == 0 || len(subset) == len(filters) {
+		return filters
+	}
+	return subset
 }

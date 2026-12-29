@@ -1145,6 +1145,8 @@ type Request struct {
 第一版只支持文件路径，不要求直接支持 Reader、Writer。
 
 > **实现现状（2026-12-11，见 [决策 §6.28](decisions-and-open-questions.md#gate-a4-a5-2026-12-11)）**：上文为最初设计基线。实际公开 `Request` 已支持 `SourceReader`/`DestinationWriter` 字节流，并移除弱类型 `Options` map——将 6 个高频任务参数收敛为强类型字段（`Password`/`FilterName`/`Timeout`/`ReadOnly`/`Overwrite`/`InteractionHandler`，其中 `ReadOnly`/`Overwrite` 默认 `true`），同时通过 `LoadOptions`、`StoreOptions` 与 `FilterData`（加 `PDFExportOptions` 助手）保留对 LibreOffice 开放式 `MediaDescriptor` 与过滤器属性的跨版本扩展能力。
+>
+> **输出格式选填（2026-12-29，见 D23）**：`OutputFormat` 改为条件选填，优先级 `FilterName` > `OutputFormat` > `OutputPath` 文件扩展名。`FilterName` 为空且 `OutputPath` 带有效扩展名时可省略 `OutputFormat`（后缀规范化后回填引擎 `req.Format` 并体现在 `Result.OutputFormat`；`FilterName` 单独指定时 `Result.OutputFormat` 仍为空）；两者同时给出须归一化一致，否则报 `INVALID_CONFIG`；无扩展名（含 `.hidden`/`out.`）及 `DestinationWriter` 流模式须给 `OutputFormat` 或 `FilterName` 之一。
 
 ## 8.7 Result
 
@@ -1264,7 +1266,7 @@ Filter 通过 LibreOffice 的 FilterFactory 运行时发现。
 
 不能假设所有 LibreOffice 版本都具有完全一致的 Filter 属性。
 
-应以实际运行时查询结果为准。
+应以实际运行时查询结果为准（表中静态 Filter 名仅为 M2 初始示例；现行 `ResolveFilter` 不查静态映射表，按 `DocumentService` + 规范化 `Format`/`Extensions`/`Type` 匹配，多命中依次按 `DEFAULT` → `TypeDetection.Preferred` → `PREFERED` 消歧，见 D23）。
 
 ## 9.5 文档资源管理
 

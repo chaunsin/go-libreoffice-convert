@@ -27,7 +27,7 @@
 
 | flag | 说明 |
 | --- | --- |
-| `-f, --format F` | 目标格式，例如 `pdf` |
+| `-f, --format F` | 目标格式，例如 `pdf`；`convert` 在 `DST` 带文件扩展名时可省略 |
 | `-n, --filter N` | 显式指定内部过滤器名 |
 | `-r, --read-only` | 只读方式加载源文件，默认 `true`。需要可编辑加载时写 `-r=false` |
 | `--filter-data JSON` | 过滤器导出选项 |
@@ -39,7 +39,7 @@
 
 `convert` 另有 `-p, --password P`，`batch` 另有 `--passwords P` 和 `-o, --outdir D`。
 
-`convert` 和 `batch` 至少需要 `--format` 或 `--filter` 之一。flag 可以出现在路径之前或之后，使用 `--` 可把以 `-` 开头的路径作为位置参数。
+`batch` 至少需要 `--format` 或 `--filter` 之一。`convert` 的目标格式优先级为 `--filter` > `--format` > `DST` 文件扩展名：`DST` 带有效扩展名（如 `out.docx`）时可省略 `--format`（`.html`/`xml` 等多方言后缀若解析出多个 Filter 仍需显式 `--filter`）；`--format` 与 `DST` 后缀归一化不一致（含 `jpg`/`.jpeg` 等别名差异）会报用法错退出 1；`DST` 无扩展名（含 `.hidden`、`out.`）且未给 `--format`/`--filter` 也报用法错退出 1。flag 可以出现在路径之前或之后，使用 `--` 可把以 `-` 开头的路径作为位置参数。
 
 ### JSON 选项
 

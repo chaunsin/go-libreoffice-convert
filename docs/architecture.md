@@ -126,8 +126,8 @@ Config 校验（校验 ModeRemote 端点/传输与 MaxWorkers 上限；WithConfi
 
 ## 6. 能力快照（FR-04 / FR-14 / AC-022）
 
-- `uno.DiscoverCapabilities` 从 `FilterFactory`（`getElementNames` / `getByName`）读取 Filter 属性，用 `TypeDetection` 关联扩展名，构造**不可变快照**；访问器深拷贝（`NewCapabilities` 也深拷贝输入，供测试脚本注入）。
-- 属性只取官方 IDL 字段，不虚构运行时不存在的属性；探测失败或空集明确报错，不降级为空表（AC-023）。
+- `uno.DiscoverCapabilities` 从 `FilterFactory`（`getElementNames` / `getByName`）读取 Filter 属性，用 `TypeDetection` 关联扩展名（`Extensions`）与类型首选标记（`Preferred` → `Filter.TypePreferred`），构造**不可变快照**；访问器深拷贝（`NewCapabilities` 也深拷贝输入，供测试脚本注入）。纯函数 `ResolveFilter` 多命中时依次按 `DEFAULT` 位、`TypePreferred`、`PREFERED` 位消歧（不硬编码 Filter 映射表），仍歧义报 `ErrAmbiguousFilter`。
+- 属性只取运行时真实存在的属性，不虚构属性：Filter 属性取自官方 IDL 字段，`TypeDetection` 的 `Extensions` 为 IDL 字段、`Preferred` 为其运行时配置布尔属性（`filtercache.cxx` `sTypeProps`，未列于 `TypeDetection.idl` 文档字段表，实测属性集见 [决策 Q4](decisions-and-open-questions.md)）；探测失败或空集明确报错，不降级为空表（AC-023）。
 - 支持 `RefreshCapabilities()`、重连刷新及通过 `CapabilityRefreshInterval` 启用的定时刷新。显式刷新并发遍历所有未移除 Worker 并用 `errors.Join` 汇总失败。每项任务绑定发起时的快照。
 - `RuntimeInfo` 读 `/org.openoffice.Setup/Product` 的 `ooName` / `ooSetupVersionAboutBox`；BuildID 与 Platform 缺失时，SDK 使用对应 Worker 的部署元数据，未配置时保留空值。
 - 协议边界错误统一由 `urp.MarkProtocol` / `uno` 标记，`codeOf` 只看类型与哨兵，不依赖 `"urp: "` / `"uno: "` 文本前缀。

@@ -320,14 +320,15 @@ func TestValidateRequestWithSourceSelfOverwrite(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	base := Request{Source: src, Format: "pdf", AutoDetectFilter: true}
+	base := Request{Source: src, Format: "pdf", AutoDetectFilter: true, Overwrite: true}
 
 	t.Run("same path rejected", func(t *testing.T) {
 		req := base
+		req.Format = "docx"
 		req.Destination = src
 
-		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("same path err = %v, want ErrInvalidRequest", err)
+		if _, _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "same file") {
+			t.Fatalf("same path err = %v, want ErrInvalidRequest mentioning same file", err)
 		}
 	})
 
@@ -340,8 +341,8 @@ func TestValidateRequestWithSourceSelfOverwrite(t *testing.T) {
 		req := base
 		req.Destination = hard
 
-		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("hard link err = %v, want ErrInvalidRequest", err)
+		if _, _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "same file") {
+			t.Fatalf("hard link err = %v, want ErrInvalidRequest mentioning same file", err)
 		}
 	})
 
@@ -354,8 +355,8 @@ func TestValidateRequestWithSourceSelfOverwrite(t *testing.T) {
 		req := base
 		req.Destination = sym
 
-		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("symlink err = %v, want ErrInvalidRequest", err)
+		if _, _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "same file") {
+			t.Fatalf("symlink err = %v, want ErrInvalidRequest mentioning same file", err)
 		}
 	})
 
@@ -366,10 +367,11 @@ func TestValidateRequestWithSourceSelfOverwrite(t *testing.T) {
 		}
 
 		req := base
+		req.Format = "docx"
 		req.Destination = filepath.Join(alias, "input.docx")
 
-		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("symlinked dir err = %v, want ErrInvalidRequest", err)
+		if _, _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "same file") {
+			t.Fatalf("symlinked dir err = %v, want ErrInvalidRequest mentioning same file", err)
 		}
 	})
 
@@ -384,9 +386,9 @@ func TestValidateRequestWithSourceSelfOverwrite(t *testing.T) {
 			t.Fatalf("symlink src: %v", err)
 		}
 
-		req := Request{Source: srcLink, Destination: target, Format: "pdf", AutoDetectFilter: true}
-		if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("source symlink err = %v, want ErrInvalidRequest", err)
+		req := Request{Source: srcLink, Destination: target, Format: "pdf", AutoDetectFilter: true, Overwrite: true}
+		if _, _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "same file") {
+			t.Fatalf("source symlink err = %v, want ErrInvalidRequest mentioning same file", err)
 		}
 	})
 
@@ -394,7 +396,7 @@ func TestValidateRequestWithSourceSelfOverwrite(t *testing.T) {
 		req := base
 		req.Destination = filepath.Join(dir, "output.pdf")
 
-		if _, err := c.validateRequestWithSource(req); err != nil {
+		if _, _, err := c.validateRequestWithSource(req); err != nil {
 			t.Fatalf("distinct destination rejected: %v", err)
 		}
 	})
@@ -418,12 +420,12 @@ func TestValidateRequestWithSourceOverwrite(t *testing.T) {
 	}
 
 	req := Request{Source: src, Destination: dest, Format: "pdf", AutoDetectFilter: true}
-	if _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
+	if _, _, err := c.validateRequestWithSource(req); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("existing dest with Overwrite=false err = %v, want ErrInvalidRequest", err)
 	}
 
 	req.Overwrite = true
-	if _, err := c.validateRequestWithSource(req); err != nil {
+	if _, _, err := c.validateRequestWithSource(req); err != nil {
 		t.Fatalf("existing dest with Overwrite=true rejected: %v", err)
 	}
 }

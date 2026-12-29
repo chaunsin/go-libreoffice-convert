@@ -156,9 +156,10 @@ func sceneErrors(ctx context.Context, args []string) error {
 		return fmt.Errorf("missing source: want INVALID_CONFIG, got %w", missingErr)
 	}
 
-	// 2. A format absent from the runtime Filter table.
+	// 2. A format absent from the runtime Filter table (extensionless DST so
+	// the explicit format is not rejected by the extension conflict check).
 	_, formatErr := c.Convert(ctx, &loconvert.Request{
-		InputPath: src, OutputPath: filepath.Join(dir, "unknown.pdf"),
+		InputPath: src, OutputPath: filepath.Join(dir, "unknown"),
 		OutputFormat: "does_not_exist",
 	})
 	showError("unknown format", formatErr, loconvert.ErrUnsupportedFormat)

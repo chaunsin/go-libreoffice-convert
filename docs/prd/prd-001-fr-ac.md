@@ -85,8 +85,9 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 **状态说明**: 任务状态 `queued → running → succeeded | failed | timed_out`；`timed_out` **一律摘除 Worker 并标记不可复用**，不放回池（FR-08）；`failed` 按 FR-08「失败闭环映射表」判定。
 
 **规则边界**:
-- `Request` 字段：`Source`、`Destination`（本地路径，D3）、`Format`（目标格式标识，如 `pdf`）、可选 `FilterName`（显式覆盖）、可选 `Options`（ReadOnly / Overwrite / Timeout / AutoDetectFilter）。
-- `Format` 与 `FilterName` 均为空 → `ErrInvalidRequest`。
+- `Request` 字段：`Source`、`Destination`（本地路径，D3）、可选 `Format`（目标格式标识，如 `pdf`）、可选 `FilterName`（显式覆盖）、可选 `Options`（ReadOnly / Overwrite / Timeout / AutoDetectFilter）。
+- 目标格式优先级：`FilterName` > `Format` > `Destination` 文件扩展名（2026-12-29 起，见 D23）。`FilterName` 为空时 `Destination` 带文件扩展名（如 `out.pdf`）可省略 `Format`，由后缀规范化推断；`Format` 与 `FilterName` 均为空且 `Destination` 无有效扩展名（含点文件 `.hidden`、尾点 `out.`、流模式无目标路径）→ `ErrInvalidRequest`。
+- `FilterName` 为空且 `Format` 与 `Destination` 扩展名归一化后不一致（如 `Format=pdf` 配 `out.docx`，或 `jpeg` 配 `.jpg` 别名）→ `ErrInvalidRequest`；`FilterName` 非空时不从 `Destination` 回填 `Format`、不做冲突检查。
 - `Format` 词法：大小写不敏感、忽略前导点（`.pdf` 与 `pdf` 等价）、去除首尾空白；**仅作为目标格式标识参与能力表匹配**，不得当作 Filter 名或文件扩展名硬编码（D4）。
 - `AutoDetectFilter` 默认开启；显式关闭且 `FilterName` 为空时，即使 `Format` 非空也返回 `ErrInvalidRequest`（FR-04 解析表 2a）。
 - `Result` 至少含：`Source`、`Destination`、`Format`、`FilterName`（本次实际使用）、`Duration`、`Size`、`Err`（A6：单项错误，`nil` 表示成功）。
@@ -109,7 +110,7 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 **能力表构建（数据来源经官方文档复核，H8）**:
 - 官方 `FilterFactory` 实现 `XNameAccess`，`getByName` 返回 `sequence<PropertyValue>`；官方属性表为 `Name`、`UIName`、`UINames`、`Type`、`DocumentService`、`FilterService`、`Flags`、`UserData`、`FileFormatVersion`、`TemplateName`。**官方属性表未列出 `Extensions`**；扩展名线索位于 `TypeDetection` 的类型条目中，`Type` 也是内部类型名（如 `pdf_Portable_Document_Format`）而非 `pdf` 这类友好标识。
 - 因此能力表 = `FilterFactory` 的 Filter 记录 **联合** `com.sun.star.document.TypeDetection` 的类型条目构建。每条记录至少含 `Name`、`UIName`、`DocumentService`、`Type`、`Flags`，以及**经关联得到并标注来源**的扩展名线索（允许部分缺失）。
-- `Flags` 的 IMPORT / EXPORT / DEFAULT 位值与常量须查官方源码确认跨版本稳定性，**PRD 不指定具体数值**，由 SPEC 定稿。
+- `Flags` 的 IMPORT / EXPORT / DEFAULT / PREFERED 位值与常量须查官方源码确认跨版本稳定性，**PRD 不指定具体数值**，由 SPEC 定稿。`TypeDetection` 类型条目的 `Preferred` 布尔属性同时关联到对应 Filter 记录，作为导出后缀/格式消歧依据之一。
 - **M0 PoC 必验项**：实测目标版本 `getByName` 运行时返回的完整属性集，确认扩展名线索的实际获取路径；若运行时确实返回扩展名类属性，以实测结果为准并写入兼容性记录。**不得把官方 IDL 未列出的属性写成确定字段**。
 - 能力表同时采集 `ProductName`、`Version`、`BuildID`，供 FR-14 使用。
 - **并发口径**：能力表为不可变快照，刷新时原子替换；任务绑定其发起时刻的快照；重连刷新采用 singleflight 避免惊群；Worker 状态转换互斥（`go test -race` 无竞争）。
@@ -122,10 +123,10 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 | 1 | `Request.FilterName` 非空 | 校验能力表中存在、具备 EXPORT 能力、且与已加载文档服务匹配；通过后直接使用 |
 | 2a | `FilterName` 空、`AutoDetectFilter=false` | `ErrInvalidRequest`（即使 `Format` 非空），要求显式指定 `FilterName` |
 | 2 | `FilterName` 空、`Format` 非空、`AutoDetectFilter=true` | 在能力表中筛 **EXPORT + `DocumentService` 匹配当前已加载文档 + `Format` 与扩展名线索/`Type` 语义匹配**，推导 `FilterName`。匹配采用**运行时反查能力表**，不设静态 `Format→FilterName` 映射；具体匹配算法由 SPEC 定义 |
-| 3 | 唯一命中 | 使用该 Filter，`Result.FilterName` 回填实际值；同一文档服务内多命中时优先 `Flags` 含 DEFAULT 位者，仍多命中转 4 |
+| 3 | 唯一命中 | 使用该 Filter，`Result.FilterName` 回填实际值；同一文档服务内多命中时依次按 `Flags` 含 DEFAULT 位 → `TypeDetection.Preferred` → `Flags` 含 PREFERED 位逐级收窄（仅当子集非空且严格小于当前候选集时采用），收窄到 1 个即采用，仍多命中转 4（见 D23） |
 | 4 | 多个命中 | `ErrAmbiguousFilter`，要求调用方显式指定 `FilterName`（不静默选错，见 A16） |
 | 5 | 零命中 | `ErrUnsupportedFormat`，错误上下文附当前可用的目标格式线索 |
-| 6 | 都为空 | `ErrInvalidRequest` |
+| 6 | `FilterName` 为空且 `Format`（含 `Destination` 后缀推断结果）为空 | `ErrInvalidRequest` |
 
 **规则边界**:
 - 「LO 支持哪些我就支持哪些」的准确含义：**导出侧**由能力表决定；**导入侧**由 LO 自身类型检测决定，SDK 不维护输入格式白名单。
@@ -298,7 +299,7 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 
 | 子命令 | 用途 |
 | --- | --- |
-| `convert` | 单文件转换，参数：源、目标、`--format`、可选 `--filter`、endpoint、超时 |
+| `convert` | 单文件转换，参数：源、目标、可选 `--format`（目标路径无扩展名且未指定 `--filter` 时必填）、可选 `--filter`、endpoint、超时 |
 | `batch` | 批量转换，输入为文件/清单，输出逐项结果 |
 | `filters`（别名 `capabilities`） | 列出当前 LO 运行时支持的转换能力（D4 可发现性） |
 | `health` | 健康检查，返回可判断的退出码（0 健康；4 不健康；1 为用法错误） |
@@ -483,7 +484,7 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 | AC-003 | 中文与特殊字符路径 | 输入路径含中文/空格/`#` | 执行转换 | `FileURL` 正确编码，输出文件落在目标路径 |
 | AC-004 | 文档生命周期 | 转换成功或导出失败 | 检查远程文档对象 | 所有路径都尝试关闭；清理错误只记日志、不覆盖原始错误；**主流程成功但清理失败**时按 AC-024 处理 |
 | AC-005 | 能力查询 | 连接成功 | 调用 `Capabilities()` / CLI `filters` | 返回实际可用 Filter 列表与版本信息；与 FR-04 同一份能力表快照，扩展名线索标注来源 |
-| AC-006 | 显式 Filter 覆盖与歧义 | `FilterName` 指定；或能力表存在多个匹配 EXPORT Filter | 执行转换 | 显式指定时校验存在 + EXPORT + 文档服务匹配后使用；不存在 → `ErrFilterNotFound`，无 EXPORT → `ErrUnsupportedFormat`；未指定且同一服务内多命中 → DEFAULT 优先，仍多命中 → `ErrAmbiguousFilter` |
+| AC-006 | 显式 Filter 覆盖与歧义 | `FilterName` 指定；或能力表存在多个匹配 EXPORT Filter | 执行转换 | 显式指定时校验存在 + EXPORT + 文档服务匹配后使用；不存在 → `ErrFilterNotFound`，无 EXPORT → `ErrUnsupportedFormat`；未指定且同一服务内多命中 → 依次按 `DEFAULT` 位、`TypeDetection.Preferred`、`PREFERED` 位消歧，仍多命中 → `ErrAmbiguousFilter` |
 | AC-007 | 不支持的目标格式 | 能力表不含该目标格式 | `Convert` 传入未知 `Format` | 返回 `ErrUnsupportedFormat`，错误含可用目标格式线索，不写入任何输出文件 |
 | AC-008 | 输出校验与落盘 | 导出正常完成 | 校验输出 | 文件存在、非空、签名正确（PDF `%PDF-`）；临时文件与目标同目录 + 随机后缀、成功后原子替换；`Result.Size` 与落盘一致；Windows 降级行为已文档化 |
 | AC-009 | 任务超时 | 转换超过任务期限 | `ctx` 或 `Options.Timeout` 到期（三层取最严格者） | 返回 `ErrTimeout`；该 Worker **一律摘除、标记不可复用**；超时任务不默认重试；不直接对存活 endpoint 发起重连 |

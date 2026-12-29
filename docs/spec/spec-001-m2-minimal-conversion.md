@@ -83,11 +83,11 @@ type Capabilities struct { /* 私有 Runtime 与已排序、去重的 Filter 切
 
 `Capabilities.Runtime()` 返回值拷贝；`Capabilities.Filters()` 返回 Filter 切片及每个 Extensions 的深拷贝。枚举结果按 Filter.Name 排序，Extensions 规范化后排序去重，不能依赖 XNameAccess 未定义的返回顺序。
 
-Flags 使用位测试：`IMPORT=0x00000001`、`EXPORT=0x00000002`、`DEFAULT=0x00000100`。来源：`include/comphelper/documentconstants.hxx`。
+Flags 使用位测试：`IMPORT=0x00000001`、`EXPORT=0x00000002`、`DEFAULT=0x00000100`、`PREFERED=0x10000000`（`FilterPreferred`，上游 `SfxFilterFlags` 拼写）。前三个来源：`include/comphelper/documentconstants.hxx`；`PREFERED` 对应上游 `SfxFilterFlags::PREFERED`（`0x10000000`），并经 26.8.3.1 运行时 `Filter.Flags` 属性实测核对。
 
 ### 3.2 数据关系与迁移
 
-`Filter.Type == TypeDetection` 条目内部名；`Extensions` 只经该关系获得。`PreferredFilter` 是导入首选，不参与导出解析。无数据库、无迁移。
+`Filter.Type == TypeDetection` 条目内部名；`Extensions` 与 `TypePreferred`（取自类型条目的 `Preferred` 布尔属性，可选）只经该关系获得。`Preferred` 是 `TypeDetection` 配置条目的运行时布尔属性（`filtercache.cxx` `sTypeProps`/`PROPNAME_PREFERRED`，未列于 `TypeDetection.idl` 文档字段表，实测存在）。类型条目的 `PreferredFilter`（字符串，指明该类型的首选 Filter）不参与导出解析。无数据库、无迁移。（2026-12-29 D23 修订：`Preferred` 布尔属性用于导出格式消歧；官方 `filtercache.cxx` 同样按 `bPreferred` 将类型排在扩展名候选首位，`soffice --convert-to docx` 实测选中 `Office Open XML Text`，与 `writer_OOXML` 条目的 `Preferred=true` 一致。）
 
 ## 4. 接口与交互契约
 
@@ -122,7 +122,7 @@ Flags 使用位测试：`IMPORT=0x00000001`、`EXPORT=0x00000002`、`DEFAULT=0x0
 - `FilterName` 与 Format 均空，或 `autoDetect=false` 且 FilterName 空：`ErrInvalidRequest`。
 - 显式 Filter 不存在：`ErrFilterNotFound`；存在但无 EXPORT 或文档服务不匹配：`ErrUnsupportedFormat`。
 - 自动解析仅保留 EXPORT 且 DocumentService 与已加载文档服务相交的 Filter。Format 与规范化 Extensions 之一相等，或与完整内部 Type 的规范化形式相等才命中；不解析 MIME、UIName、FilterName 后缀或静态别名。
-- 多命中时仅保留 DEFAULT：恰好一个则采用；零个或多个 DEFAULT 均为 `ErrAmbiguousFilter`。
+- 多命中时依次按三级快照属性消歧（2026-12-29 D23 修订，替代原“仅保留 DEFAULT，否则歧义”规则）：① `Flags & DEFAULT != 0`；② `TypePreferred`（即 `TypeDetection.Preferred`）；③ `Flags & PREFERED != 0`。每级仅当子集非空且严格小于当前候选集时收窄；任一阶段后恰好剩 1 个即采用，否则继续下一阶段；三级后仍多命中（如 `html`/`xml` 等多方言后缀）报 `ErrAmbiguousFilter` 并列出剩余候选 Filter 名。全程只读快照字段，不查静态 Filter 映射表，保持 `ResolveFilter` 纯函数。
 - 零命中为 `ErrUnsupportedFormat`，附当前文档服务内可用 Format 线索，排序去重；能力探测失败不得误报为该错误。
 - M3 的 `converter.Error` 再包装/映射这些底层错误；本轮不提前建立第二套业务错误体系。
 
@@ -156,7 +156,7 @@ SDK 不启动 LO；真实测试只连接预先启动的独立 profile/端口。�
 
 - 所有 M2 functionId、类型注册、PropertyValue/NamedValue 字段顺序。
 - FileURL 中文、空格、`#`、`%`、`?`、相对路径与 Windows 形状。
-- Format 的 `.PDF`、` PDF `、空值、多点前缀；显式 Filter 各失败分支；DEFAULT 唯一/多值；扩展名和 Type 精确匹配；服务隔离；错误线索稳定性；返回快照深拷贝。
+- Format 的 `.PDF`、` PDF `、空值、多点前缀；显式 Filter 各失败分支；三级消歧（`DEFAULT`/`TypePreferred`/`PREFERED` 各自的唯一命中、子集不缩小、跨阶段优先级）；扩展名和 Type 精确匹配；服务隔离；错误线索稳定性；返回快照深拷贝。
 - 属性解码的缺失、错型、空表与 TypeDetection 联合失败；纯解析失败无外部副作用。
 
 ### 9.2 集成测试

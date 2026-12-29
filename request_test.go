@@ -53,6 +53,179 @@ func TestToConverterRequest(t *testing.T) {
 	}
 }
 
+func TestToConverterRequestOptionalOutputFormat(t *testing.T) {
+	cases := []struct {
+		name       string
+		req        *Request
+		wantFormat string
+		wantErr    bool
+	}{
+		{
+			name:       "infer from OutputPath extension",
+			req:        &Request{InputPath: "in.docx", OutputPath: "report.pdf"},
+			wantFormat: "pdf",
+		},
+		{
+			name:       "infer normalizes uppercase extension",
+			req:        &Request{InputPath: "in.docx", OutputPath: "report.DOCX"},
+			wantFormat: "docx",
+		},
+		{
+			name:       "explicit format matching extension is normalized",
+			req:        &Request{InputPath: "in.docx", OutputPath: "report.pdf", OutputFormat: " .PDF "},
+			wantFormat: "pdf",
+		},
+		{
+			name:       "explicit format with extensionless OutputPath",
+			req:        &Request{InputPath: "in.docx", OutputPath: "report-noext", OutputFormat: "pdf"},
+			wantFormat: "pdf",
+		},
+		{
+			name:       "FilterName with extensionless OutputPath",
+			req:        &Request{InputPath: "in.docx", OutputPath: "report-noext", FilterName: "writer_pdf_Export"},
+			wantFormat: "",
+		},
+		{
+			name:       "FilterName skips conflict check with OutputPath extension",
+			req:        &Request{InputPath: "in.docx", OutputPath: "report.docx", FilterName: "writer_pdf_Export"},
+			wantFormat: "",
+		},
+		{
+			name:       "FilterName skips conflict check with explicit OutputFormat",
+			req:        &Request{InputPath: "in.docx", OutputPath: "report.docx", OutputFormat: "pdf", FilterName: "writer_pdf_Export"},
+			wantFormat: "pdf",
+		},
+		{
+			name:       "DestinationWriter with FilterName only",
+			req:        &Request{InputPath: "in.docx", DestinationWriter: io.Discard, FilterName: "writer_pdf_Export"},
+			wantFormat: "",
+		},
+		{
+			name:       "DestinationWriter with explicit OutputFormat",
+			req:        &Request{InputPath: "in.docx", DestinationWriter: io.Discard, OutputFormat: "pdf"},
+			wantFormat: "pdf",
+		},
+		{
+			name:       "dotfile OutputPath without format fails",
+			req:        &Request{InputPath: "in.docx", OutputPath: ".hidden"},
+			wantFormat: "",
+			wantErr:    true,
+		},
+		{
+			name:       "extensionless OutputPath without format or FilterName fails",
+			req:        &Request{InputPath: "in.docx", OutputPath: "noext"},
+			wantFormat: "",
+			wantErr:    true,
+		},
+		{
+			name:       "DestinationWriter without format or FilterName fails",
+			req:        &Request{InputPath: "in.docx", DestinationWriter: io.Discard},
+			wantFormat: "",
+			wantErr:    true,
+		},
+		{
+			name:       "conflicting OutputFormat and OutputPath extension fails",
+			req:        &Request{InputPath: "in.docx", OutputPath: "out.docx", OutputFormat: "pdf"},
+			wantFormat: "",
+			wantErr:    true,
+		},
+		{
+			name:       "dot-only OutputFormat with extension OutputPath fails",
+			req:        &Request{InputPath: "in.docx", OutputPath: "out.pdf", OutputFormat: "."},
+			wantFormat: "",
+			wantErr:    true,
+		},
+		{
+			name:       "trailing slash OutputPath treated as extensionless",
+			req:        &Request{InputPath: "in.docx", OutputPath: "dir.pdf/"},
+			wantFormat: "",
+			wantErr:    true,
+		},
+		{
+			name:       "whitespace-only FilterName fails fast",
+			req:        &Request{InputPath: "in.docx", OutputPath: "out.pdf", FilterName: "   "},
+			wantFormat: "",
+			wantErr:    true,
+		},
+		{
+			name:       "padded FilterName fails fast",
+			req:        &Request{InputPath: "in.docx", OutputPath: "out.pdf", FilterName: " writer_pdf_Export "},
+			wantFormat: "",
+			wantErr:    true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			creq, err := tc.req.toConverterRequest()
+			if tc.wantErr {
+				if !errors.Is(err, &Error{Code: ErrInvalidConfig}) {
+					t.Fatalf("error = %v, want INVALID_CONFIG", err)
+				}
+
+				var pubErr *Error
+				if !errors.As(err, &pubErr) || pubErr.Op != "validate" {
+					t.Fatalf("error metadata = %+v, want Op=validate", pubErr)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("toConverterRequest: %v", err)
+			}
+
+			if creq.Format != tc.wantFormat {
+				t.Fatalf("Format = %q, want %q", creq.Format, tc.wantFormat)
+			}
+		})
+	}
+
+	t.Run("ExtractText ignores missing or conflicting output format", func(t *testing.T) {
+		for _, req := range []*Request{
+			{InputPath: "in.docx"},
+			{InputPath: "in.docx", OutputPath: "out.docx", OutputFormat: "pdf"},
+		} {
+			creq, err := req.toEngineRequest(true)
+			if err != nil || !creq.ExtractText || creq.Format != req.OutputFormat {
+				t.Fatalf("extract request = %+v, err=%v, want Format=%q", creq, err, req.OutputFormat)
+			}
+		}
+	})
+
+	t.Run("ConvertBatch with all items invalid skips engine and preserves order", func(t *testing.T) {
+		c := &Converter{} // nil engine: len(creqs)==0 must avoid dispatch.
+		reqs := []*Request{
+			{InputPath: "in1.docx", OutputPath: "b.docx", OutputFormat: "pdf"},
+			{InputPath: "in2.docx", OutputPath: "noext"},
+			{InputPath: "in3.docx", DestinationWriter: io.Discard},
+		}
+
+		results, err := c.ConvertBatch(context.Background(), reqs)
+		if err != nil || len(results) != len(reqs) {
+			t.Fatalf("ConvertBatch = (len=%d, err=%v), want %d results and nil error", len(results), err, len(reqs))
+		}
+
+		for i, res := range results {
+			if res == nil || !errors.Is(res.Err, &Error{Code: ErrInvalidConfig}) || res.Status != TaskFailed {
+				t.Fatalf("results[%d] = %+v (Err=%v), want TaskFailed with INVALID_CONFIG", i, res, res.Err)
+			}
+
+			if res.InputPath != reqs[i].InputPath || res.OutputPath != reqs[i].OutputPath {
+				t.Fatalf("results[%d] paths = (%q, %q), want input order from %q", i, res.InputPath, res.OutputPath, reqs[i].InputPath)
+			}
+		}
+	})
+
+	t.Run("Convert returns nil result and INVALID_CONFIG on conflict", func(t *testing.T) {
+		c := &Converter{}
+
+		res, err := c.Convert(context.Background(), &Request{InputPath: "in.docx", OutputPath: "out.docx", OutputFormat: "pdf"})
+		if res != nil || !errors.Is(err, &Error{Code: ErrInvalidConfig}) {
+			t.Fatalf("Convert conflict = res=%+v err=%v, want nil result and INVALID_CONFIG", res, err)
+		}
+	})
+}
+
 func TestToConverterRequestFilterOnly(t *testing.T) {
 	req := &Request{InputPath: "in", OutputPath: "out", FilterName: "writer_pdf_Export"}
 	if _, err := req.toConverterRequest(); err != nil {
@@ -538,5 +711,45 @@ func TestMapResultProjection(t *testing.T) {
 
 	if res.Status != TaskSucceeded {
 		t.Fatalf("Status = %s, want succeeded (projected from engine status)", res.Status)
+	}
+}
+
+func TestConvertStreamItemInfersFormatFromExtension(t *testing.T) {
+	c := &Converter{}
+	called := false
+
+	res := c.convertStreamItem(t.Context(), &Request{
+		InputPath:  "in.docx",
+		OutputPath: "out.docx",
+	}, func(_ context.Context, req engine.Request) engine.Result {
+		called = true
+
+		if req.Format != "docx" {
+			t.Errorf("engine request Format = %q, want inferred docx", req.Format)
+		}
+		return engine.Result{
+			Source:      req.Source,
+			Destination: req.Destination,
+			Format:      req.Format,
+			Status:      engine.StatusSucceeded,
+		}
+	})
+
+	if !called || res.Err != nil || res.OutputFormat != "docx" {
+		t.Fatalf("convertStreamItem inferred result = (OutputFormat=%q, Err=%v), engine called=%v", res.OutputFormat, res.Err, called)
+	}
+
+	called = false
+	res = c.convertStreamItem(t.Context(), &Request{
+		InputPath:    "in.docx",
+		OutputPath:   "out.docx",
+		OutputFormat: "pdf",
+	}, func(_ context.Context, _ engine.Request) engine.Result {
+		called = true
+		return engine.Result{}
+	})
+
+	if called || !errors.Is(res.Err, &Error{Code: ErrInvalidConfig}) {
+		t.Fatalf("conflicting convertStreamItem = (Err=%v, engine called=%v), want ErrInvalidConfig without engine call", res.Err, called)
 	}
 }

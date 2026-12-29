@@ -81,9 +81,8 @@ func main() {
 	defer func() { _ = client.Close() }()
 
 	res, err := client.Convert(context.Background(), &loconvert.Request{
-		InputPath:    "input.docx",
-		OutputPath:   "output.pdf",
-		OutputFormat: "pdf",
+		InputPath:  "input.docx",
+		OutputPath: "output.pdf", // OutputFormat inferred from the .pdf extension when omitted
 	})
 	if err != nil {
 		log.Fatalf("conversion failed: %v", err)
@@ -94,6 +93,8 @@ func main() {
 ```
 
 Put an `input.docx` in the current directory before running it, or change the path to a file of your own.
+
+The target format is chosen in the order `FilterName` > `OutputFormat` > `OutputPath` file extension: when `OutputPath` has an extension (such as `.pdf`, `.docx`, or `.xlsx`), `OutputFormat` can be omitted. If both are given they must agree after normalization (otherwise conversion fails with `ErrInvalidConfig`). When `OutputPath` has no file extension, or with `DestinationWriter` stream output, provide at least one of `OutputFormat` or `FilterName`.
 
 Already have a LibreOffice instance running and want to connect to it instead of letting the SDK manage a process? Use **Remote** mode and start a headless instance like this:
 
@@ -110,8 +111,8 @@ For port security, dedicated user profiles, and production setup conventions, se
 `loctl` ships from the same repo as the SDK and defaults to Standalone mode too. Add `--remote --endpoint host:port` to connect to an existing instance.
 
 ```sh
-# Convert a single file
-loctl convert --format pdf input.docx output.pdf
+# Convert a single file (--format optional when DST has a file extension)
+loctl convert input.docx output.pdf
 
 # Convert using an existing instance
 loctl --remote --endpoint 127.0.0.1:2002 --timeout 90s convert --format pdf input.docx output.pdf

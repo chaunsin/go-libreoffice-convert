@@ -82,7 +82,7 @@ UNO 注册表也登记了 `XInteractionHandler2`，包括继承的 `handle`（FI
 
 结构体/异常：`PropertyValue`、`NamedValue`、`PropertyState`、`IOException`、`IllegalArgumentException`、`DisposedException`、`CloseVetoException`、`NoSuchElementException`、`WrappedTargetException`；密码交互异常链（`PasswordRequest` / `DocumentPasswordRequest(2)` / `DocumentMSPasswordRequest(2)` / `MasterPasswordRequest` / `ClassifiedInteractionRequest` / `InteractionClassification` / `PasswordRequestMode`）；以及 `internal/uno/interaction.go` 注册的交互异常族（`ErrorCodeRequest` / `ErrorCodeRequest2`、`DocumentMacroConfirmationRequest`、`InteractiveIOException` / `InteractiveAugmentedIOException`，及辅助类型 `XStorage` / `XCertificate` / `XGraphic` / `DocumentSignatureInformation` / `IOErrorCode`，须在 `NewConn` 前注册以保证 `getRequest()` 遇未知交互请求时降级为 `"unhandled"` 而不撕断 bridge）。
 
-媒体描述符常量（官方 IDL 核验）：`MacroExecutionMode.NEVER_EXECUTE = 0`、`UpdateDocMode.NO_UPDATE = 0`；Filter 位含 `EXPORT` / `DEFAULT`（`writer_pdf_Export` 实测 `Flags=0x80042`）。
+媒体描述符常量（官方 IDL 核验）：`MacroExecutionMode.NEVER_EXECUTE = 0`、`UpdateDocMode.NO_UPDATE = 0`；Filter 位含 `EXPORT`（`0x2`）/ `DEFAULT`（`0x100`）/ `PREFERED`（`0x10000000`，上游 `SfxFilterFlags` 拼写）（`writer_pdf_Export` 实测 `Flags=0x80042`）。
 
 ## 5. 能力表来源（FR-04 / AC-022）
 
@@ -93,7 +93,7 @@ TypeDetection.getByName(Type) → Extensions 关联 → 规范化后并入 Filte
 ```
 
 - 26.8.3.1 实测 **252 个 Filter**（本机 macOS arm64，CI Ubuntu 26.04 为 254 个），26.2.7.2 实测 **253 个 Filter**（CI Ubuntu 26.04）。每个文档服务对 PDF 只有唯一 EXPORT Filter。
-- `internal/uno/filter.go` 的 `NormalizeFormat` / `ResolveFilter` 是纯函数：显式 `FilterName` 优先，否则按规范化后的扩展名/内部 Type 精确匹配，多个候选时 `DEFAULT` 消歧，仍歧义则报 `ErrAmbiguousFilter` 并列出候选。
+- `internal/uno/filter.go` 的 `NormalizeFormat` / `ResolveFilter` 是纯函数：显式 `FilterName` 优先，否则按规范化后的扩展名/内部 Type 精确匹配；多个候选时依次按 `DEFAULT` 位、`TypeDetection.Preferred`（建快照时关联到 `Filter.TypePreferred`，复用既有 `TypeDetection.getByName` 调用、零额外 URP 往返）、`Filter.Flags` 的 `PREFERED` 位三级消歧（仅当子集非空且严格小于当前候选集时收窄），仍歧义则报 `ErrAmbiguousFilter` 并列出候选。`TypeDetection` 的 `Preferred` 为可选属性（不存在时视为 `false`，非 boolean 则报错）。
 - 能力快照不可变、访问器深拷贝；`Extensions` 等字段**只来自 TypeDetection 关联**，不虚构。
 
 ## 6. 文件 URL（`internal/uno/url.go`）

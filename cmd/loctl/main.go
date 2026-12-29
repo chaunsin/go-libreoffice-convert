@@ -7,7 +7,7 @@
 //
 // Usage:
 //
-//	loctl [global flags] convert SRC DST -f F [-n N]
+//	loctl [global flags] convert SRC DST [--format F] [-n N]
 //	loctl [global flags] batch -f F [-o D] FILE...
 //	loctl [global flags] filters
 //	loctl [global flags] health
@@ -114,19 +114,19 @@ Global Flags:
   -h, --help                 help for loctl
 
 Commands:
-  convert  SRC DST --format F [flags]   convert a single document
-  batch    --format F [flags] FILE...   batch convert multiple documents
-  filters                               list available import/export filters
-  health                                check LibreOffice endpoint health
-  serve    [--listen IP:port]           serve conversion, health and metrics over HTTP
-           [--workers N]                local LibreOffice processes (standalone only, default 1)
-  preview  SOURCE PREVIEW.pdf           export the first page as PDF
-  extract  SOURCE                       extract document sections as JSON
-  version                               print version and runtime info
-  help     [command]                    display help for a command
+  convert  SRC DST [--format F] [flags]  convert a single document
+  batch    --format F [flags] FILE...    batch convert multiple documents
+  filters                                list available import/export filters
+  health                                 check LibreOffice endpoint health
+  serve    [--listen IP:port]            serve conversion, health and metrics over HTTP
+           [--workers N]                 local LibreOffice processes (standalone only, default 1)
+  preview  SOURCE PREVIEW.pdf            export the first page as PDF
+  extract  SOURCE                        extract document sections as JSON
+  version                                print version and runtime info
+  help     [command]                     display help for a command
 
 Convert Flags:
-  -f, --format F             target format (e.g. pdf)
+  -f, --format F             target format (e.g. pdf); optional when DST has an extension
   -n, --filter N             explicit internal filter name
   -r, --read-only            load the source read-only (default true; pass -r=false or --read-only=false to disable)
   -p, --password P           source password (visible in process list; prefer --password-file)

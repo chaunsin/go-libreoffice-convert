@@ -249,7 +249,7 @@ func TestConvertFlagShorthandAndPrecedence(t *testing.T) {
 func TestConvertUsage(t *testing.T) {
 	out := captureStderr(t, convertUsage)
 	for _, exp := range []string{
-		"Usage:\n  loctl convert SRC DST --format F [flags]",
+		"Usage:\n  loctl convert SRC DST [--format F] [flags]",
 		"-f, --format F",
 		"-n, --filter N",
 		"-r, --read-only",
@@ -310,6 +310,88 @@ func TestConvertFailureLine(t *testing.T) {
 				t.Errorf("convertFailureLine() = %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+func TestValidateTargetFormat(t *testing.T) {
+	cases := []struct {
+		name    string
+		command string
+		format  string
+		filter  string
+		dst     string
+		wantErr string
+	}{
+		{name: "infer from DST extension", dst: "out.docx"},
+		{name: "matching format and extension", format: "PDF", dst: "out.pdf"},
+		{name: "explicit format with extensionless DST", format: "pdf", dst: "out"},
+		{name: "FilterName bypasses DST checks", filter: "writer_pdf_Export", dst: "out.docx"},
+		{name: "FilterName with extensionless DST", filter: "writer_pdf_Export", dst: "out"},
+		{name: "missing format and extensionless DST", dst: "out", wantErr: "requires --format or --filter"},
+		{name: "dotfile DST treated as extensionless", dst: ".hidden", wantErr: "requires --format or --filter"},
+		{name: "trailing dot DST treated as extensionless", dst: "out.", wantErr: "requires --format or --filter"},
+		{name: "trailing slash DST treated as extensionless", dst: "dir.pdf/", wantErr: "requires --format or --filter"},
+		{name: "explicit format with trailing slash DST does not conflict", format: "docx", dst: "dir.pdf/"},
+		{name: "parent directory dot ignored", dst: "/tmp/a.b/out", wantErr: "requires --format or --filter"},
+		{name: "conflict rejected", format: "pdf", dst: "out.docx", wantErr: "conflicts with DST extension"},
+		{name: "alias conflict rejected", format: "jpeg", dst: "out.jpg", wantErr: "conflicts with DST extension"},
+		{name: "DST extension trailing space normalized", format: "pdf", dst: "out.pdf "},
+		{name: "dot-extension-only DST treated as dotfile", dst: ".docx", wantErr: "requires --format or --filter"},
+		{name: "double-dot DST infers last suffix", dst: "out..pdf"},
+		{name: "double-dot DST matches explicit format", format: "pdf", dst: "out..pdf"},
+		{name: "preview accepts .pdf DST", command: "preview", format: "pdf", dst: "preview.pdf"},
+		{name: "preview accepts extensionless DST", command: "preview", format: "pdf", dst: "preview"},
+		{name: "preview rejects non-.pdf DST with preview guidance", command: "preview", format: "pdf", dst: "preview.jpg", wantErr: "preview destination must have a .pdf or no file extension"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := tc.command
+			if cmd == "" {
+				cmd = "convert"
+			}
+
+			err := validateTargetFormat(cmd, tc.format, tc.filter, tc.dst)
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("validateTargetFormat() err = %v, want nil", err)
+			}
+
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("validateTargetFormat() err = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestCmdConvertInfersFormatFromDST(t *testing.T) {
+	dir := t.TempDir()
+
+	src := filepath.Join(dir, "in.docx")
+	if err := os.WriteFile(src, []byte("data"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	dst := filepath.Join(dir, "out.docx")
+
+	var gotReq *loconvert.Request
+
+	withMockConverter(t, &fakeConverterClient{
+		convertFn: func(_ context.Context, req *loconvert.Request) (*loconvert.Result, error) {
+			gotReq = req
+			return &loconvert.Result{
+				InputPath: req.InputPath, OutputPath: req.OutputPath,
+				OutputFormat: "docx", FilterName: "Office Open XML Text", Size: 123,
+			}, nil
+		},
+	})
+
+	code := cmdConvert(t.Context(), []string{src, dst}, func() []loconvert.Option { return nil })
+	if code != exitOK {
+		t.Fatalf("cmdConvert without --format = %d, want %d", code, exitOK)
+	}
+
+	if gotReq == nil || gotReq.OutputFormat != "" || gotReq.OutputPath != dst {
+		t.Fatalf("request passed to SDK = %+v, want OutputFormat empty and OutputPath %q", gotReq, dst)
 	}
 }
 
@@ -440,9 +522,13 @@ func TestCmdConvertValidations(t *testing.T) {
 		{"missing args", []string{"--format", "pdf", src}, exitUsage, "requires exactly 2 arguments"},
 		{"too many args", []string{"--format", "pdf", src, dst, "extra"}, exitUsage, "requires exactly 2 arguments"},
 		{"same source and dest", []string{"--format", "pdf", src, src}, exitUsage, "would overwrite source file"},
-		{"missing format and filter", []string{src, dst}, exitUsage, "requires --format or --filter"},
+		{"missing format and filter", []string{src, filepath.Join(dir, "output-noext")}, exitUsage, "requires --format or --filter"},
+		{"conflicting format and dst extension", []string{"--format", "pdf", src, filepath.Join(dir, "output.docx")}, exitUsage, "conflicts with DST extension"},
 		{"format traversal", []string{"--format", "../pdf", src, dst}, exitUsage, "path separators"},
 		{"format dotdot", []string{"--format", "..", src, dst}, exitUsage, `or ".."`},
+		{"format dot-only", []string{"--format", ".", src, dst}, exitUsage, "format must contain a name"},
+		{"whitespace-only filter", []string{"--filter", "   ", src, dst}, exitUsage, "leading or trailing whitespace"},
+		{"padded filter", []string{"--filter", " writer_pdf_Export ", src, dst}, exitUsage, "leading or trailing whitespace"},
 		{"mutually exclusive passwords", []string{"--format", "pdf", "-p", "secret", "-P", pwFile, src, dst}, exitUsage, "mutually exclusive"},
 		{"missing password file", []string{"--format", "pdf", "--password-file", filepath.Join(dir, "no-pw"), src, dst}, exitUsage, "open password file"},
 		{"invalid filter-data json", []string{"--format", "pdf", "--filter-data", "null", src, dst}, exitUsage, "--filter-data"},

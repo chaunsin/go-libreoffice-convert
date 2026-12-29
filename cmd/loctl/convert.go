@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	loconvert "github.com/chaunsin/go-libreoffice-convert"
@@ -19,10 +20,10 @@ import (
 // convertUsage renders the structured help for the convert subcommand.
 func convertUsage() {
 	fmt.Fprint(os.Stderr, `Usage:
-  loctl convert SRC DST --format F [flags]
+  loctl convert SRC DST [--format F] [flags]
 
 Flags:
-  -f, --format F             target format (e.g. pdf)
+  -f, --format F             target format (e.g. pdf); optional when DST has a file extension
   -n, --filter N             explicit internal filter name
   -r, --read-only            load the source read-only (default true; pass -r=false or --read-only=false to disable)
   -p, --password P           source password (visible in process list; prefer --password-file)
@@ -37,6 +38,11 @@ Flags:
 Notes:
   Flags may appear before or after SRC/DST (e.g. "convert SRC DST --format md"
   and "convert --format md SRC DST" are equivalent). Use "--" to end flag parsing.
+
+  Target format priority: --filter > --format > DST file extension (e.g. out.docx
+  implies docx). Without --filter, --format and a DST extension must match when
+  both are set; a DST without a file extension requires --format or --filter.
+
   Path arguments (SRC, DST, -P/--password-file, --interaction-log) support absolute,
   relative, and home-relative (~/...) paths. Specifying ~<username> is rejected for user security.
 
@@ -65,7 +71,7 @@ type commonConvertFlags struct {
 }
 
 func (f *commonConvertFlags) register(fs *flag.FlagSet, pwFileUsage, optionSuffix string) {
-	fs.StringVar(&f.format, "format", "", "target format (e.g. pdf)")
+	fs.StringVar(&f.format, "format", "", "target format (e.g. pdf); optional for convert when DST has a file extension")
 	fs.StringVar(&f.format, "f", "", "target format (shorthand)")
 
 	fs.StringVar(&f.filterName, "filter", "", "explicit internal Filter name")
@@ -92,15 +98,19 @@ type parsedCommonConvert struct {
 	interactionLog string
 }
 
-func (f *commonConvertFlags) validate(cmd string) (parsedCommonConvert, error) {
+func (f *commonConvertFlags) validate() (parsedCommonConvert, error) {
 	f.format = strings.TrimSpace(f.format)
-
-	if f.format == "" && strings.TrimSpace(f.filterName) == "" {
-		return parsedCommonConvert{}, fmt.Errorf("%s requires --format or --filter", cmd)
-	}
 
 	if strings.ContainsAny(f.format, "/\\") || strings.Contains(f.format, "..") {
 		return parsedCommonConvert{}, fmt.Errorf("invalid format %q: format cannot contain path separators or \"..\"", f.format)
+	}
+
+	if f.format != "" && strings.TrimLeft(f.format, ".") == "" {
+		return parsedCommonConvert{}, fmt.Errorf("invalid format %q: format must contain a name", f.format)
+	}
+
+	if f.filterName != "" && strings.TrimSpace(f.filterName) != f.filterName {
+		return parsedCommonConvert{}, fmt.Errorf("invalid --filter %q: filter name cannot have leading or trailing whitespace", f.filterName)
 	}
 
 	fdata, err := parseOptionMap(f.filterData)
@@ -182,7 +192,7 @@ func newConvertFlagSet(flags *convertFlags) *flag.FlagSet {
 	return fs
 }
 
-// cmdConvert implements `convert SRC DST --format F [--filter N]`.
+// cmdConvert implements `convert SRC DST [--format F] [--filter N]`.
 //
 //nolint:nonamedreturns // the deferred log write can upgrade the exit code.
 func cmdConvert(ctx context.Context, args []string, cfg func() []loconvert.Option) (code int) {
@@ -201,13 +211,17 @@ func cmdConvert(ctx context.Context, args []string, cfg func() []loconvert.Optio
 			"put flags before or after the paths, e.g. loctl convert --format md SRC DST", len(rest), rest)
 	}
 
-	common, err := flags.validate("convert")
+	common, err := flags.validate()
 	if err != nil {
 		return failUsage("%v", err)
 	}
 
 	src, dst, err := conversionPaths(rest[0], rest[1])
 	if err != nil {
+		return failUsage("%v", err)
+	}
+
+	if err = validateTargetFormat("convert", flags.format, flags.filterName, dst); err != nil {
 		return failUsage("%v", err)
 	}
 
@@ -254,6 +268,47 @@ func cmdConvert(ctx context.Context, args []string, cfg func() []loconvert.Optio
 
 	_, _ = fmt.Fprintf(os.Stdout, "%s -> %s (%s, %d bytes)\n", res.InputPath, res.OutputPath, res.FilterName, res.Size)
 	return exitOK
+}
+
+// validateTargetFormat enforces the target format contract before starting
+// LibreOffice. With no --filter, --format or a usable DST extension must be
+// present, and when both are given their normalized forms must agree. preview
+// calls it with command="preview" and format="pdf" to reject non-.pdf
+// destination extensions with preview-specific guidance.
+func validateTargetFormat(command, format, filterName, dst string) error {
+	if filterName != "" {
+		return nil
+	}
+
+	norm := func(s string) string {
+		return strings.ToLower(strings.TrimLeft(strings.TrimSpace(s), "."))
+	}
+
+	format = norm(format)
+
+	ext := ""
+
+	if dst != "" && !strings.HasSuffix(dst, "/") && !strings.HasSuffix(dst, "\\") {
+		base := filepath.Base(dst)
+		if raw := filepath.Ext(base); raw != "" && raw != base {
+			ext = norm(raw)
+		}
+	}
+
+	if format == "" {
+		if ext == "" {
+			return fmt.Errorf("%s requires --format or --filter when DST has no file extension", command)
+		}
+		return nil
+	}
+
+	if ext != "" && ext != format {
+		if command == "preview" {
+			return fmt.Errorf("preview destination must have a .pdf or no file extension (got extension %q)", ext)
+		}
+		return fmt.Errorf("--format %q conflicts with DST extension %q (omit --format to infer from DST)", format, ext)
+	}
+	return nil
 }
 
 // resolveConvertPassword picks the password source in order: --password,

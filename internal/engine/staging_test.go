@@ -79,7 +79,7 @@ func TestSourceSwapRejected(t *testing.T) {
 	pin := func(t *testing.T, c *Converter, req Request) *sourceRef {
 		t.Helper()
 
-		ref, err := c.validateRequestWithSource(req)
+		ref, _, err := c.validateRequestWithSource(req)
 		if err != nil {
 			t.Fatalf("validateRequestWithSource: %v", err)
 		}
