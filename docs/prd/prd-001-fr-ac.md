@@ -305,6 +305,8 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 | `health` | 健康检查，返回可判断的退出码（0 健康；4 不健康；1 为用法错误） |
 | `version` | 输出 SDK 版本与连接的 Runtime 版本信息 |
 
+> **2026-12-30 更新**　`loctl version`、`-v` 和 `--version` 统一为离线查询 CLI 构建信息。上表的 Runtime 版本探测已移除，查看 LibreOffice 版本可用 `loctl health`。见[决策记录 §6.37](../decisions-and-open-questions.md)。
+
 **规则边界**:
 - CLI 与库共用同一套配置、错误码与能力解析，不重复实现业务逻辑。
 - 错误以非零退出码 + 结构化信息表达；批量时逐项输出结果。

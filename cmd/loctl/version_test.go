@@ -5,37 +5,18 @@ package main
 
 import (
 	"context"
-	"errors"
+	"os"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"testing"
-	"time"
 
 	loconvert "github.com/chaunsin/go-libreoffice-convert"
 )
 
-// TestBuildInfo checks the three-part build identity used by both --version
-// and the version subcommand, including ldflags-injected values.
+// TestBuildInfo checks the build identity and target shared by -v, --version
+// and the version subcommand (AC-202, AC-211).
 func TestBuildInfo(t *testing.T) {
-	origVersion, origCommit, origTime := Version, Commit, BuildTime
-
-	t.Cleanup(func() {
-		Version, Commit, BuildTime = origVersion, origCommit, origTime
-	})
-
-	Version = "v1.2.3"
-	BuildTime = "2026-11-15T07:46:09Z"
-	Commit = "0123456789abcdef0123456789abcdef01234567"
-
-	got := buildInfo()
-
-	want := "loctl (go-libreoffice-convert) v1.2.3\nbuild_time: 2026-11-15T07:46:09Z\ncommit: 0123456789abcdef0123456789abcdef01234567"
-	if got != want {
-		t.Fatalf("buildInfo() = %q, want %q", got, want)
-	}
-}
-
-func TestResolveBuildInfo(t *testing.T) {
 	fullRev := "0123456789abcdef0123456789abcdef01234567"
 	vcsInfo := &debug.BuildInfo{
 		Main: debug.Module{Version: "(devel)"},
@@ -52,6 +33,12 @@ func TestResolveBuildInfo(t *testing.T) {
 		info *debug.BuildInfo
 		want buildIdentity
 	}{
+		{
+			name: "release keeps the full injected commit",
+			in:   buildIdentity{version: "v1.2.3", commit: fullRev, buildTime: "2026-11-15T07:46:09Z"},
+			info: vcsInfo,
+			want: buildIdentity{version: "v1.2.3", commit: fullRev, buildTime: "2026-11-15T07:46:09Z"},
+		},
 		{
 			name: "ldflags take precedence",
 			in:   buildIdentity{version: "v9.9.9", commit: "abc1234", buildTime: "2026-01-02 03:04:05+0800"},
@@ -127,52 +114,59 @@ func TestResolveBuildInfo(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := resolveBuildInfo(tc.in, tc.info)
-			if got != tc.want {
-				t.Fatalf("resolveBuildInfo() = %+v, want %+v", got, tc.want)
+			want := "loctl (go-libreoffice-convert)\n" +
+				"  version:     " + tc.want.version + "\n" +
+				"  build_time:  " + tc.want.buildTime + "\n" +
+				"  commit:      " + tc.want.commit + "\n" +
+				"  go_version:  " + runtime.Version() + "\n" +
+				"  os_arch:     " + runtime.GOOS + "/" + runtime.GOARCH
+			if got := buildInfo(tc.in, tc.info); got != want {
+				t.Fatalf("buildInfo() =\n%s\nwant:\n%s", got, want)
 			}
 		})
 	}
 }
 
 func TestBuildInfoFallbackWithoutLdflags(t *testing.T) {
-	origVersion, origCommit, origTime := Version, Commit, BuildTime
+	info, _ := debug.ReadBuildInfo()
+	lines := strings.Split(buildInfo(buildIdentity{}, info), "\n")
 
-	t.Cleanup(func() {
-		Version, Commit, BuildTime = origVersion, origCommit, origTime
-	})
-
-	Version, Commit, BuildTime = "", "", ""
-	lines := strings.Split(buildInfo(), "\n")
-
-	prefixes := []string{"loctl (go-libreoffice-convert) ", "build_time: ", "commit: "}
-	if len(lines) != len(prefixes) {
-		t.Fatalf("uninjected buildInfo() = %q, want %d lines", lines, len(prefixes))
+	fields := []string{"version", "build_time", "commit", "go_version", "os_arch"}
+	if len(lines) != len(fields)+1 {
+		t.Fatalf("uninjected buildInfo() = %q, want a title and %d fields", lines, len(fields))
 	}
 
-	for i, prefix := range prefixes {
-		if value, ok := strings.CutPrefix(lines[i], prefix); !ok || strings.TrimSpace(value) == "" {
-			t.Fatalf("uninjected buildInfo() line %d = %q, want non-empty %q value", i, lines[i], prefix)
+	for i, field := range fields {
+		key, value, ok := strings.Cut(lines[i+1], ":")
+		if !ok || strings.TrimSpace(key) != field || strings.TrimSpace(value) == "" {
+			t.Errorf("uninjected buildInfo() line %q, want a non-empty %s field", lines[i+1], field)
 		}
 	}
 }
 
-// TestVersionFlagExitsWithoutRuntime proves --version and -v work without a
-// COMMAND and never needs a LibreOffice endpoint.
-func TestVersionFlagExitsWithoutRuntime(t *testing.T) {
-	for _, flag := range []string{"--version", "-v"} {
-		if code := run([]string{flag}); code != exitOK {
-			t.Fatalf("run(%s) = %d, want %d", flag, code, exitOK)
-		}
-	}
-}
+// FR-11 / AC-202: no version entry point may start a local process or dial
+// an endpoint, even when global runtime flags are present.
+func TestVersionWithoutLibreOffice(t *testing.T) {
+	orig := newConverter
 
-// TestVersionFlagPrecedence checks that --version/-v short-circuits even when a
-// subcommand is present (no conversion is attempted).
-func TestVersionFlagPrecedence(t *testing.T) {
-	for _, flag := range []string{"--version", "-v"} {
-		if code := run([]string{flag, "convert"}); code != exitOK {
-			t.Fatalf("run(%s convert) = %d, want %d", flag, code, exitOK)
+	t.Cleanup(func() { newConverter = orig })
+
+	newConverter = func(context.Context, ...loconvert.Option) (cmdConverter, error) {
+		t.Error("version attempted to create a converter")
+		return &fakeConverterClient{}, nil
+	}
+
+	for _, args := range [][]string{
+		{"-v"},
+		{"--version"},
+		{"version"},
+		{"-v", "convert"},
+		{"--version", "convert"},
+		{"--remote", "-e", "127.0.0.1:2002", "version"},
+		{"--ssh-user", "unused", "version"}, // Incomplete SSH settings are irrelevant.
+	} {
+		if code := run(args); code != exitOK {
+			t.Errorf("run(%v) = %d, want %d", args, code, exitOK)
 		}
 	}
 }
@@ -182,10 +176,8 @@ func TestVersionUsage(t *testing.T) {
 	for _, exp := range []string{
 		"Usage:\n  loctl version",
 		"-h, --help",
-		"Print version and runtime info.",
-		"Global flags such as -e/--endpoint must precede the subcommand",
-		"-e/--endpoint only applies together with --remote",
-		"-t/--timeout also bounds the optional runtime probe (capped at 3s)",
+		"Print the CLI version, build time, Git commit, Go version and OS/Arch.",
+		"never starts or connects to LibreOffice",
 	} {
 		if !strings.Contains(out, exp) {
 			t.Errorf("versionUsage output missing %q, got:\n%s", exp, out)
@@ -200,84 +192,27 @@ func TestVersionRejectsPositionalArguments(t *testing.T) {
 	}
 }
 
-func TestCmdVersionHelp(t *testing.T) {
-	if code := cmdVersion(t.Context(), []string{"--help"}, invalidConfig, 0); code != exitOK {
-		t.Errorf("cmdVersion(--help) = %d, want %d", code, exitOK)
+func TestVersionWriteFailure(t *testing.T) {
+	closed, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatal(err)
 	}
-}
 
-func TestCmdVersionInvalidFlags(t *testing.T) {
-	if code := cmdVersion(t.Context(), []string{"--invalid-flag"}, invalidConfig, 0); code != exitUsage {
-		t.Errorf("cmdVersion(--invalid-flag) = %d, want %d", code, exitUsage)
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
 	}
-}
 
-// Build information is available even if the optional probe cannot start
-// or the runtime fails after startup. Neither case needs a live endpoint.
-func TestVersionRuntimeProbeFailureIsOptional(t *testing.T) {
-	t.Run("startup", func(t *testing.T) {
-		if code := cmdVersion(t.Context(), nil, invalidConfig, 0); code != exitOK {
-			t.Fatalf("version exit = %d", code)
+	orig := os.Stdout
+
+	os.Stdout = closed
+	defer func() { os.Stdout = orig }()
+
+	stderr := captureStderr(t, func() {
+		if code := run([]string{"-v"}); code != exitFailed {
+			t.Errorf("version exit = %d, want %d", code, exitFailed)
 		}
 	})
-	t.Run("runtime", func(t *testing.T) {
-		withMockConverter(t, &fakeConverterClient{runtimeErr: errors.New("unavailable")})
-
-		if code := cmdVersion(t.Context(), nil, invalidConfig, 0); code != exitOK {
-			t.Fatalf("version exit = %d", code)
-		}
-	})
-}
-
-func TestCmdVersionSuccess(t *testing.T) {
-	info := &loconvert.RuntimeInfo{
-		ProductName: "LibreOffice",
-		Version:     "26.8.0.0",
-		BuildID:     "build-123",
-		Platform:    "darwin_arm64",
-	}
-	withMockConverter(t, &fakeConverterClient{runtime: info})
-
-	code := cmdVersion(t.Context(), nil, invalidConfig, 0)
-	if code != exitOK {
-		t.Errorf("cmdVersion success = %d, want %d", code, exitOK)
-	}
-}
-
-func TestCmdVersionProbeTimeoutBound(t *testing.T) {
-	orig := newConverter
-
-	t.Cleanup(func() { newConverter = orig })
-
-	var capturedDeadline time.Time
-
-	newConverter = func(ctx context.Context, _ ...loconvert.Option) (cmdConverter, error) {
-		var ok bool
-
-		capturedDeadline, ok = ctx.Deadline()
-		if !ok {
-			t.Fatal("probe context missing deadline")
-		}
-		return &fakeConverterClient{runtime: &loconvert.RuntimeInfo{ProductName: "LO", Version: "26.8"}}, nil
-	}
-
-	start := time.Now()
-
-	if code := cmdVersion(t.Context(), nil, invalidConfig, 10*time.Second); code != exitOK {
-		t.Fatalf("cmdVersion exit = %d, want %d", code, exitOK)
-	}
-
-	if got := capturedDeadline.Sub(start); got > 4*time.Second || got <= 0 {
-		t.Fatalf("probe timeout = %v, want capped near 3s", got)
-	}
-
-	start = time.Now()
-
-	if code := cmdVersion(t.Context(), nil, invalidConfig, 200*time.Millisecond); code != exitOK {
-		t.Fatalf("cmdVersion exit = %d, want %d", code, exitOK)
-	}
-
-	if got := capturedDeadline.Sub(start); got > time.Second || got <= 0 {
-		t.Fatalf("probe timeout with 200ms arg = %v, want <= 1s", got)
+	if !strings.HasPrefix(stderr, "loctl: version: ") {
+		t.Errorf("missing write error in stderr: %q", stderr)
 	}
 }

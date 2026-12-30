@@ -25,7 +25,7 @@
 - **结构化错误**：22 个公共 `ErrorCode`（`errors.Is` / `errors.As` 可判），含 2026-12-11 合入的 `WRONG_PASSWORD`。
 - **可观测性**：`Converter.Metrics()`（任务计数、staging 记账、背压、IO 泄漏、Worker 快照、导出耗时分布）与 `Converter.Runtime()` / `Capabilities()` / `RefreshCapabilities()`。
 - **CLI**：`convert` / `batch` / `filters` / `health` / `version`，`--password` / `--passwords` / `--password-file`、`--filter-data` / `--load-options` / `--store-options`、`--interaction-policy` / `--interaction-log`，退出码 0/1/2/3/4。
-- **构建身份注入**：`loctl --version` 输出 `version` / `build_time` / `commit`（`-ldflags` 注入 `main.Version` / `main.Commit` / `main.BuildTime`；未注入时回退 `runtime/debug.ReadBuildInfo()` 的模块/VCS 信息，再兜底 `dev` / `unknown`）。
+- `loctl -v`、`loctl --version` 和 `loctl version` 统一输出 CLI 版本、构建时间、Git 提交、Go 版本和目标系统/架构。五个字段的值按列对齐。原先从首行截取版本号的脚本请改读 `version` 字段。需要原 `runtime:` 行中的 LibreOffice 版本时，运行 `loctl health`。前三项由 `-ldflags` 注入，缺失时从 `runtime/debug.ReadBuildInfo()` 读取模块或 VCS 信息，最后回退到 `dev` / `unknown`。
 - **本地构建/安装入口**：新增 `make buildinfo` 与 `make install`（安装 `loctl` 到 `GOBIN`/`GOPATH/bin`），与 `make build-cli` 共享同一组 git 推导的 `LDFLAGS`（支持环境变量或 Make 参数传 `BUILD_VERSION=...` 覆盖）并在执行前打印 `buildinfo`；`make build` 仍为 `CGO_ENABLED=0 go build ./...` 纯 Go 编译门禁。
 - **示例程序**：`examples/` 提供可直接运行的场景集（`go run ./examples <scene>`）。
 

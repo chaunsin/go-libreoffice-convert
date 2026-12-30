@@ -50,7 +50,7 @@ make install     # installs into GOBIN or GOPATH/bin
 make buildinfo   # prints only the build info that would be injected
 ```
 
-`make build-cli` and `make install` inject that exact build info into the binary, so what `make buildinfo` prints always matches `--version` on the built binary. Here's how each value is picked:
+`make build-cli` and `make install` embed the version, commit and build time shown before compilation. Run `loctl -v`, `loctl --version` or `loctl version` to see those values along with the Go version and target OS/architecture. All three work without starting or connecting to LibreOffice. Scripts can read the version from the `version` field below the title.
 
 - **Version**: an exact git tag on HEAD if there is one, otherwise the current branch name, otherwise `dev`. Pass `BUILD_VERSION=vX.Y.Z` (as an env var or Make argument) to set it yourself.
 - **Commit**: the 7-character short hash, with `-dirty` appended if the working tree has uncommitted changes or untracked files (`unknown` outside a git repo).
@@ -137,8 +137,8 @@ loctl preview input.docx preview.pdf
 loctl extract input.xlsx
 loctl serve --listen 127.0.0.1:8080 --workers 2
 
-# Print version information
-loctl --version
+# Show the CLI build information
+loctl -v
 ```
 
 A few things worth knowing:
@@ -155,7 +155,7 @@ Exit codes:
 | --- | --- |
 | 0 | Success |
 | 1 | Bad flags or configuration |
-| 2 | Conversion failed |
+| 2 | Conversion or output failed |
 | 3 | Some files in a batch failed |
 | 4 | Health check unhealthy (`health` subcommand only) |
 

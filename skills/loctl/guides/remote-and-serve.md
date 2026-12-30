@@ -9,7 +9,6 @@ Remote 模式只连接已有 LibreOffice，不启动或停止远端进程。
 ```sh
 loctl --remote --endpoint 127.0.0.1:2002 health
 loctl --remote --endpoint 127.0.0.1:2002 filters
-loctl --remote --endpoint 127.0.0.1:2002 version
 loctl --remote --endpoint 127.0.0.1:2002 convert --format pdf input.docx output.pdf
 ```
 

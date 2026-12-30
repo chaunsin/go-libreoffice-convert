@@ -15,7 +15,7 @@ description: 使用 loctl 命令行完成 LibreOffice 文档转换、批量转�
 
 前置条件如下：
 
-- Standalone 模式需要本机安装 LibreOffice。`help` 和 `--version` 不需要 LibreOffice，`version` 会尝试探测 Runtime。
+- Standalone 模式下执行转换或探测需要本机安装 LibreOffice。查看帮助和 CLI 版本（`-v`、`--version`、`version`）无需 LibreOffice。
 - Remote 模式需要可用的无头 LibreOffice URP 端点，地址可以是 `host:port` 或本机 `pipe://NAME`。
 - 文档转换、加密文档、能力探测和资源清理都通过 `loctl` 完成，不要用 `soffice --convert-to` 替代。
 - 参数不确定时先运行 `loctl help` 或 `loctl help <command>`，不要猜测未列出的 flag。
@@ -60,7 +60,7 @@ description: 使用 loctl 命令行完成 LibreOffice 文档转换、批量转�
 | `filters` | 列出 Runtime 和导入/导出过滤器 | `loctl filters` |
 | `health` | 探测端点健康状态 | `loctl health` |
 | `serve` | 提供本地 HTTP 转换、健康和指标接口 | `loctl serve --listen 127.0.0.1:8080` |
-| `version` | 输出构建信息和可用的 Runtime 信息 | `loctl version` |
+| `version` | 仅输出 CLI 构建信息，与 `-v` 和 `--version` 相同 | `loctl version` |
 | `help` | 显示总帮助或子命令帮助 | `loctl help batch` |
 
 `filters` 也接受别名 `capabilities`。`preview` 和 `extract` 只有位置参数，不接受转换密码或过滤器选项。
@@ -112,9 +112,9 @@ curl -sS -X POST --data-binary @input.docx \
 
 | 退出码 | 含义 |
 | --- | --- |
-| `0` | 成功，或 `--help`、`help`、`version` 的可选 Runtime 探测失败 |
+| `0` | 成功，包括显示帮助或版本 |
 | `1` | 参数、flag 或配置错误 |
-| `2` | 转换失败、流水线中断或服务启动失败 |
+| `2` | 转换失败、输出写入失败、流水线中断或服务启动失败 |
 | `3` | `batch` 部分失败 |
 | `4` | `health` 探测不健康或 Runtime 创建失败 |
 

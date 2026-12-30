@@ -140,6 +140,7 @@ func TestGlobalUsage(t *testing.T) {
 		"requires --remote and --ssh-address",
 		"-t, --timeout",
 		"-v, --version",
+		"print CLI version, build time, Git commit, Go version and OS/Arch",
 		"-h, --help",
 		"convert  SRC DST [--format F] [flags]",
 		"batch    --format F [flags] FILE...",
@@ -536,7 +537,7 @@ func TestHelpCommand(t *testing.T) {
 			wantCode: exitOK,
 			mustHave: []string{
 				"Usage:\n  loctl version",
-				"Global flags such as -e/--endpoint must precede the subcommand",
+				"never starts or connects to LibreOffice",
 			},
 		},
 		{
@@ -631,8 +632,6 @@ type fakeConverterClient struct {
 	convertStreamFn func(context.Context, <-chan *loconvert.Request) <-chan *loconvert.Result
 	caps            *loconvert.Capabilities
 	capsErr         error
-	runtime         *loconvert.RuntimeInfo
-	runtimeErr      error
 	closeErr        error
 }
 
@@ -666,10 +665,6 @@ func (f *fakeConverterClient) ConvertStream(ctx context.Context, in <-chan *loco
 
 func (f *fakeConverterClient) Capabilities(context.Context) (*loconvert.Capabilities, error) {
 	return f.caps, f.capsErr
-}
-
-func (f *fakeConverterClient) Runtime(context.Context) (*loconvert.RuntimeInfo, error) {
-	return f.runtime, f.runtimeErr
 }
 
 func (f *fakeConverterClient) Close() error {

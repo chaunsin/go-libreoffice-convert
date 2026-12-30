@@ -229,6 +229,8 @@ flowchart TD
 
 ### 4.1 接口清单
 
+> **版本输出更新（2026-12-30）**　下表保留原验收基线。当前 `loctl -v`、`loctl --version` 和 `loctl version` 均在标题下方单列 `version` 字段，完整示例见[发布流程 §1](../release.md)。
+
 | 接口或操作 | 类型 | 职责 | 调用方 | 输入 | 输出 |
 | --- | --- | --- | --- | --- | --- |
 | `lo-convert --version` / `lo-convert version` | CLI | 输出构建身份 | 终端用户 | 无 | `lo-convert (go-libreoffice-convert) <version>\nbuild_time: …\ncommit: …` |

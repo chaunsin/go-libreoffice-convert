@@ -50,7 +50,7 @@ make install     # 安装到 GOBIN 或 GOPATH/bin
 make buildinfo   # 只打印这次会注入的版本信息
 ```
 
-其中 `make build-cli` 和 `make install` 会把打印出来的这组信息原样注入二进制，`make buildinfo` 打印的值和二进制跑 `--version` 的输出始终一致。具体生成规则是：
+`make build-cli` 和 `make install` 会将编译前打印的版本、commit 和构建时间写入二进制。运行 `loctl -v`、`loctl --version` 或 `loctl version` 可查看这三项信息，以及编译时使用的 Go 版本和目标系统/架构。三种写法都不会启动或连接 LibreOffice。脚本可从标题下方的 `version` 字段读取版本号。
 
 - **版本**：先看 HEAD 上有没有精确匹配的 git tag，有就用 tag；没有就取当前分支名；都拿不到用 `dev`。想自己指定的话，传 `BUILD_VERSION=vX.Y.Z`（环境变量或 Make 参数都行）。
 - **Commit**：7 位短哈希。工作树有未提交的改动或未跟踪的文件时，后面加 `-dirty`；不在 git 目录下则显示 `unknown`。
@@ -137,8 +137,8 @@ loctl preview input.docx preview.pdf
 loctl extract input.xlsx
 loctl serve --listen 127.0.0.1:8080 --workers 2
 
-# 查看版本信息
-loctl --version
+# 查看 CLI 构建信息
+loctl -v
 ```
 
 几个容易踩的点：
@@ -155,7 +155,7 @@ loctl --version
 | --- | --- |
 | 0 | 成功 |
 | 1 | 参数或配置错误 |
-| 2 | 转换任务失败 |
+| 2 | 转换或输出失败 |
 | 3 | 批量任务部分失败 |
 | 4 | 健康检查不健康（仅 `health` 子命令） |
 

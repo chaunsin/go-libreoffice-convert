@@ -231,6 +231,8 @@ Code 枚举（字符串常量）：`CLOSED / WORKER_UNAVAILABLE / UNSUPPORTED_FO
 
 > 实现状态补记（2026-11-22）：本段保留为 M3 决策基线。当前 CLI 默认 `ModeStandalone`（自行发现/启动本地 LibreOffice），新增全局 `--remote` 才连接已运行实例；`-e/--endpoint` 与 `LO_ENDPOINT` 仅在 `--remote` 下生效。详见 `docs/decisions-and-open-questions.md` §6.21 与 `docs/prd/prd-001-fr-ac.md` C.3。
 
+> **版本查询更新（2026-12-30）**　下表中的 Runtime 版本查询属于 M3 历史行为。当前 `loctl version`、`loctl -v` 和 `loctl --version` 均离线显示 CLI 构建信息。查看 LibreOffice 实例版本可用 `loctl health`。见[决策记录 §6.37](../decisions-and-open-questions.md)。
+
 | 子命令 | 行为 | 退出码 |
 | --- | --- | --- |
 | `convert SRC DST [--format F] [--filter N]` | 单文件转换；优先级 `--filter` > `--format` > `DST` 扩展名（`--format` 与 `DST` 扩展名不一致或 `DST` 无扩展名且缺 `--format`/`--filter` 时报用法错，退出 1） | 0 成功；1 参数/配置错；2 转换失败（错误码 stderr 输出） |

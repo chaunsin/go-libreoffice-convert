@@ -1530,3 +1530,11 @@ M0 使用独立 profile + 独立端口的 headless 实例（PID 2768）。验证
 - 既有测试适配：原先将“`.pdf` 后缀 + 空 `OutputFormat`”视为非法的根包流校验测试改为无后缀目标路径；原先 `Format="docx"` 但目标为 `.pdf` 以测试 Filter 解析失败的脚本化测试改为目标后缀同步 `.docx`；`TestValidateRequestWithSource`/`TestValidateRequestWithSourceSelfOverwrite` 同步为合并后的引擎校验契约；CLI usage/校验测试同步新口径。
 - 新增单测：`TestResolveFilterDisambiguation`、`TestDiscoverCapabilitiesReadsTypePreferred`、`TestResolveFormat`、`TestConvertResolvesFormatFromDestinationExtension`、`TestToConverterRequestOptionalOutputFormat`、`TestConvertStreamItemInfersFormatFromExtension`、`TestValidateTargetFormat`、`TestCmdConvertInfersFormatFromDST` 及 CLI 冲突/纯点格式/空白 Filter/`preview` 后缀预检/`Preview` 冲突/`ConvertBatch` 全非法顺序用例。
 - 真实 LibreOffice 26.8.3.1（隔离 profile、端口 21100）集成验证：SDK 12 项与 CLI 6 项场景全部通过（详见 D23 实测依据），验证后已关闭该临时实例并清理临时 profile/产物。
+
+### 6.37 `loctl` 版本查询只读本地构建信息（2026-12-30）
+
+查询 CLI 版本无需启动本机 LibreOffice 或连接远端。`loctl -v`、`loctl --version` 和 `loctl version` 在处理运行时配置前完成，首行仅显示 `loctl (go-libreoffice-convert)`，下方依次列出 `version`、`build_time`、`commit`、`go_version` 和 `os_arch`。字段缩进两格，值左对齐。原先从首行解析版本的脚本需改读 `version` 字段。
+
+`buildInfo` 统一处理构建信息回退和输出格式，沿用 §6.35 的字段取值优先级。Go 版本和目标系统/架构分别取自 `runtime.Version()` 和 `runtime.GOOS` / `runtime.GOARCH`。
+
+这项变更取代 FR-11、PRD-004 FR-01、SPEC-007 §4 和 §6.35 中关于 `version` 探测 LibreOffice 的约定。需要查询 LibreOffice 版本时可使用 `loctl health`。SDK 的 `Runtime()` 保持不变。

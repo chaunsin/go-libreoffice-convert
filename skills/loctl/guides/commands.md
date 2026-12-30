@@ -16,7 +16,7 @@
 | `--ssh-known-hosts FILE` | OpenSSH `known_hosts` 路径，必须与 `--ssh-address` 一起使用 |
 | `--transfer-files` | 经 SSH 隧道传输文档内容，必须同时有 `--remote` 和 `--ssh-address` |
 | `-t, --timeout DURATION` | 单任务 worker 超时，默认 `1m30s` |
-| `-v, --version` | 只打印版本、构建时间和 commit 后退出 |
+| `-v, --version` | 只打印 CLI 构建信息后退出，与 `loctl version` 相同 |
 | `-h, --help` | 显示帮助 |
 
 `--endpoint` 在 Standalone 模式会被忽略。全局 flag 写在子命令之后会被子命令视为未知 flag。
@@ -154,11 +154,18 @@ healthy: <ProductName> <Version>, <N> filters, endpoint <addr>
 ### `version`
 
 ```sh
+loctl -v
 loctl --version
 loctl version
 ```
 
-`--version` 只输出构建信息。`version` 先输出构建信息，再在可连接时追加 `runtime: <ProductName> <Version>`。Runtime 探测最多 3 秒，探测失败仍退出 0。
+三种写法均可离线使用，输出格式见[发布流程 §1](../../../docs/release.md)。查看 LibreOffice 实例的版本可运行 `loctl health`。
+
+脚本可以按字段名提取 CLI 版本号。精确匹配 `version:` 可避免误读 `go_version:`。
+
+```sh
+loctl -v | awk '$1 == "version:" { print $2 }'
+```
 
 ## 5. 常见错误码
 

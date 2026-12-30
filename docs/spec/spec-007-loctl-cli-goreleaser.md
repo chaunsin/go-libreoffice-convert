@@ -166,14 +166,16 @@ workflow_dispatch(commit, version)
 
 ## 4. 接口与交互契约
 
+> **2026-12-30 更新**　§4 和 §9（含 AC-202）已同步[版本查询决策 §6.37](../decisions-and-open-questions.md)。输出示例与各构建方式的取值规则见[发布流程 §1](../release.md)。
+
 ### 4.1 接口清单
 
-CLI 子命令与参数契约不变，仅名称变化；GoReleaser 提供发布契约。
+下表列出 CLI 与 GoReleaser 的接口。
 
 | 接口或操作 | 类型 | 职责 | 调用方与权限 | 输入 | 输出 |
 | --- | --- | --- | --- | --- | --- |
 | `loctl <command>` | CLI | 与旧 CLI 完全相同的子命令与参数 | 终端用户；本机/远程端点权限 | 原参数 | stdout/stderr 文本、退出码 0/1/2/3/4 |
-| `loctl --version` / `loctl version` | CLI | 输出版本与可选 Runtime 信息 | 终端用户 | 无（`version` 额外拒绝位置参数） | 见 §4.2 |
+| `loctl -v` / `loctl --version` / `loctl version` | CLI | 离线读取 CLI 构建信息 | 终端用户 | 无（`version` 拒绝位置参数） | 见 §4.2 |
 | `loctl help [command]` | CLI | 显示总帮助或子命令帮助 | 终端用户 | 可选子命令名 | usage 文本（stderr） |
 | `goreleaser check` | 构建配置校验 | 校验 `.goreleaser.yaml` v2 schema/语义 | 维护者/CI | 仓库 + `.goreleaser.yaml` | 退出码；错误文本 |
 | `goreleaser release --clean` | 发布 | 构建、归档、写校验和、生成 changelog、发布 GitHub Release | `release.yml` push tag | git tag、`GITHUB_TOKEN` | GitHub Release + 归档 + `SHA256SUMS` |
@@ -191,8 +193,8 @@ CLI 子命令与参数契约不变，仅名称变化；GoReleaser 提供发布�
 | 帮助首行 | `Usage:\n  loctl [global flags] <command> [command flags]` |
 | 子命令 usage | `Usage:\n  loctl <subcommand> ...`（8 个子命令与 help/version 全部使用 `loctl`） |
 | 错误/日志前缀 | 所有 stderr 错误/提示行以 `loctl: ` 开头：除既有 `failUsage`/未知命令/health/filters/convert/batch/serve/content/version 外，需补齐原本直接 `fmt.Fprintln(os.Stderr, err)` 的原始错误——`content.go` 的 `contentFailure`、`serve.go` 的启动与 `ListenAndServe` 失败、`main.go` 的 `closeConverter`；`flag.Parse` 解析错误经统一辅助函数输出 `loctl: ...` 并附对应 usage（`-h/--help` 仅输出 usage）；同步补充测试断言 |
-| 版本首行 | `loctl (go-libreoffice-convert) <version>`；其中 `<version>` 未注入为 `1.0.0`，发布/干跑注入为 `vX.Y.Z` |
-| 版本字段 | `build_time: <RFC3339>`、`commit: <40 位 SHA>`；失败时仍可无 `runtime:` 行 |
+| 版本首行 | `loctl (go-libreoffice-convert)` |
+| 版本字段 | 标题下依次输出 `version`、`build_time`、`commit`、`go_version` 和 `os_arch`。每行缩进两个空格，字段名后接冒号，值从第 16 列开始。发布和干跑产物的 `version` 为带 `v` 的 tag，`build_time` 为 RFC3339 提交时间，`commit` 为完整 40 位 SHA |
 | 不变项 | 子命令、flag 名称/默认值、`LO_ENDPOINT`/`LO_PASSWORD`、SSH 选项、JSON 输出结构、退出码 0/1/2/3/4 |
 | 占位/临时前缀 | 引擎暂存目录前缀 `loctl-`（原 `lo-convert-`） |
 
@@ -229,6 +231,7 @@ CLI 子命令与参数契约不变，仅名称变化；GoReleaser 提供发布�
 | 场景 | 传播方式/退出码 | 触发条件 | 用户/调用方可见结果 |
 | --- | --- | --- | --- |
 | CLI 用法/参数错误 | 退出码 1 | 与更名前相同 | stderr 前缀 `loctl: ...`，usage 使用 `loctl` |
+| 版本输出写入失败 | 退出码 2 | 写入 stdout 失败 | stderr 输出 `loctl: version: <err>` |
 | 转换失败 | 退出码 2 | 与更名前相同 | 前缀 `loctl: convert <src>: <CODE>: ...` |
 | 批量部分失败 | 退出码 3 | 与更名前相同 | 与更名前一致的逐项结果与退出码 |
 | 健康检查不健康 | 退出码 4 | 仅 `health` 子命令 | 探测失败 `loctl: health: unhealthy: ...`；启动/配置失败 `loctl: health: <err>` |
@@ -241,8 +244,9 @@ CLI 子命令与参数契约不变，仅名称变化；GoReleaser 提供发布�
 
 ### 4.4 兼容性变化
 
+- **版本查询脚本**：原先从首行截取版本号的脚本应改读 `version` 字段。原先读取 `runtime:` 行的脚本可通过 `loctl health` 查询 LibreOffice 实例的产品名和版本。
 - **破坏性变更**：CLI 命令名与导入路径由 `lo-convert` 改为 `loctl`，不保留旧名；使用旧命令的脚本需改为 `loctl`。`cmd/lo-convert` 不再存在。
-- **非破坏**：SDK 包 `loconvert`、Go Module 路径、公共 API/错误码/指标、CLI 参数/退出码、运行时行为均不变。
+- **兼容范围**：SDK 包 `loconvert`、Go Module 路径、公共 API、错误码和指标沿用原约定。版本查询的退出码见 §4.3。
 - **产物变化**：发布归档名由 `lo-convert-<tag>-<os>-<arch>.(tar.gz|zip)` 变为 GoReleaser 模板名（如 `loctl_1.0.0_Linux_x86_64.tar.gz`）；归档内含 `loctl`/`loctl.exe` 与 `LICENSE`；校验和文件名保持 `SHA256SUMS`；发布文件集合变为完整矩阵（实测 31 个归档 + 1 个校验和）。
 - **迁移**：CHANGELOG 与 `docs/release.md` 说明新命令/新产物名；历史文档加提示；不提供旧名 shim。
 
@@ -410,9 +414,10 @@ CLI 子命令与参数契约不变，仅名称变化；GoReleaser 提供发布�
 ### 9.1 单元测试
 
 - 迁移并更新 `cmd/loctl/*_test.go` 的所有命令名/usage/错误期望为 `loctl`；已有测试覆盖：
-  - `TestBuildInfo`：首行 `loctl (go-libreoffice-convert) vX.Y.Z` 与 `build_time:`/`commit:`；
+  - `TestBuildInfo` 核对 §4.2 的标题、字段顺序、缩进、值对齐和构建信息回退规则；
   - `TestVersionUsage`、`TestHelpCommand`、各子命令 usage、未知命令/参数错误前缀、退出码断言；
-  - 运行行为（mock converter）断言与更名前一致，仅输出字符串变化。
+  - `TestVersionWithoutLibreOffice` 拦截转换器创建，覆盖三个版本入口和带远程参数的 `version` 子命令；
+  - `TestVersionWriteFailure` 验证 stdout 写入失败时返回退出码 2 并向 stderr 报错。
 - 新增/更新原始错误前缀测试：`contentFailure`（preview/extract 失败）、`serve` 启动失败与监听错误、`closeConverter` 失败时 stderr 以 `loctl: ` 开头；mock 掉 `newConverter`/监听器触发错误路径。
   - `internal/engine` 测试：暂存前缀断言由 `lo-convert-` 更新为 `loctl-`（如有）；`go test -race ./...` 全部通过。
 - 覆盖率、lint、纯 Go 构建沿用现有质量门，不低于阈值（85%）。
@@ -423,7 +428,7 @@ CLI 子命令与参数契约不变，仅名称变化；GoReleaser 提供发布�
   - `make release-check`：`goreleaser check` 退出 0。
   - `make release-snapshot`：无 `GITHUB_TOKEN`（snapshot 模式允许脏工作树）；查看 `dist/goreleaser` 存在全部合法组合归档（当前 31 个）与 `SHA256SUMS`；解压抽样检查归档仅含 `loctl`/`loctl.exe` 与 `LICENSE`；`sha256sum -c SHA256SUMS` 通过；运行当前平台二进制 `--version` 验证 `loctl` 标识与注入字段。
 - **干跑版本注入模拟**（不发布，可在临时 clone 或临时本地 tag 验证；不提交 tag；需干净工作树）：
-  - 在候选 commit 上 `git tag -f v1.0.0 HEAD` 后执行 `GORELEASER_CURRENT_TAG=v1.0.0 goreleaser release --skip=publish --clean`，确认归档名精确为 `loctl_1.0.0_<Os>_<arch>.tar.gz`（Windows `.zip`），产物 `--version` 首行为 `loctl (go-libreoffice-convert) v1.0.0`、`commit` 为完整 40 位 SHA、`build_time` 为 RFC3339；验证后删除临时 tag（若在真实仓库验证需确保不推送）。
+  - 在候选 commit 上 `git tag -f v1.0.0 HEAD` 后执行 `GORELEASER_CURRENT_TAG=v1.0.0 goreleaser release --skip=publish --clean`，确认归档名精确为 `loctl_1.0.0_<Os>_<arch>.tar.gz`（Windows `.zip`），产物 `--version` 的 `version` 字段为 `v1.0.0`、`commit` 为完整 40 位 SHA、`build_time` 为 RFC3339；验证后删除临时 tag（若在真实仓库验证需确保不推送）。
   - **多 tag 锁定验证**：在同一 commit 再打本地 `v1.1.0`，分别以 `GORELEASER_CURRENT_TAG=v1.0.0` 与 `v1.1.0` 执行（或验证未设置 env 会选最高 tag 的风险），确认显式 env 时归档/版本严格等于指定 tag；验证后删除临时 tag。
 - **GitHub Actions 验证（合并后由维护者/实现验收执行）**：
   - `workflow_dispatch`：填候选 `commit` 与 `version`，确认无 GitHub Release 创建，artifact `loctl-<version>-<sha>` 可下载且包含全部归档与 `SHA256SUMS`，`--version` 匹配输入。
@@ -447,7 +452,7 @@ CLI 子命令与参数契约不变，仅名称变化；GoReleaser 提供发布�
 | 来源引用 | 验收标准或约束 | 验证方式 | 预期结果 | 确认状态 |
 | --- | --- | --- | --- | --- |
 | AC-201 | CLI 目录/安装路径更名 | `test -d cmd/loctl && ! test -d cmd/lo-convert`；`go list ./cmd/...`；`go install ./cmd/loctl`（或检查 `go build -o ... ./cmd/loctl`） | 仅 `cmd/loctl`（package main）；安装/构建产物名 `loctl` | 已确认 |
-| AC-202 | 版本输出 | `make build-cli` 后运行 `dist/bin/loctl --version` / `version` | 首行 `loctl (go-libreoffice-convert) <version>`，含 `build_time:`、`commit:`；无旧名 | 已确认 |
+| AC-202 | 版本输出 | 执行 `go test ./cmd/loctl -run TestVersionWithoutLibreOffice`，再用 `make build-cli` 构建并分别运行 `dist/bin/loctl -v`、`dist/bin/loctl --version` 和 `dist/bin/loctl version` | stdout 逐字节相同，符合 §4.2 的标题和五个字段，stderr 为空，退出码为 0，转换器创建次数为 0 | 已确认 |
 | AC-203 | 帮助与错误标识 | `dist/bin/loctl help`、`help <cmd>`、错误命令/参数（含 flag 解析错误）；触发 contentFailure/serve 启动失败/close 失败 | usage 与所有 stderr 错误行前缀均为 `loctl:`；原始错误（原直接打印 err 的位置）已补齐前缀；语义/退出码不变 | 已确认 |
 | AC-204 | 行为无回归 | `make check`（lint-config/build/test（含 race）/cover-check/lint） | 全部通过；测试仅名称/前缀期望变化 | 已确认 |
 | AC-205 | 当前资产清理 | `git grep -n "lo-convert" -- .`（未跟踪的新文件先 `git add`，或 `grep -Rn` 排除忽略目录）对照 §5.2 allowlist；检查 `.gitignore` | 当前有效文件无旧名（allowlist 除外）；无旧二进制忽略项 | 已确认 |

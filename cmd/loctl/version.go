@@ -5,14 +5,11 @@ package main
 
 import (
 	"cmp"
-	"context"
 	"fmt"
 	"os"
+	"runtime"
 	"runtime/debug"
 	"strings"
-	"time"
-
-	loconvert "github.com/chaunsin/go-libreoffice-convert"
 )
 
 const (
@@ -36,25 +33,9 @@ type buildIdentity struct {
 	buildTime string
 }
 
-// buildInfo renders the three-part build identity shared by --version and the
-// version subcommand. The first line keeps the historical output shape.
-func buildInfo() string {
-	info, _ := debug.ReadBuildInfo()
-	id := resolveBuildInfo(buildIdentity{
-		version:   Version,
-		commit:    Commit,
-		buildTime: BuildTime,
-	}, info)
-
-	return fmt.Sprintf("loctl (go-libreoffice-convert) %s\nbuild_time: %s\ncommit: %s",
-		id.version, id.buildTime, id.commit)
-}
-
-// resolveBuildInfo fills values not injected via ldflags from Go build info:
-// the module version (from `go install ...@version` or Go 1.24+ local VCS
-// builds), VCS revision (shortened to 7 chars, with "-dirty" on modified
-// trees) and VCS commit time. Remaining gaps default to dev / unknown.
-func resolveBuildInfo(in buildIdentity, info *debug.BuildInfo) buildIdentity {
+// buildInfo formats the CLI version, filling gaps in the injected values
+// from the module version and VCS metadata embedded by Go.
+func buildInfo(in buildIdentity, info *debug.BuildInfo) string {
 	in.version = strings.TrimSpace(in.version)
 	in.commit = strings.TrimSpace(in.commit)
 	in.buildTime = strings.TrimSpace(in.buildTime)
@@ -87,11 +68,17 @@ func resolveBuildInfo(in buildIdentity, info *debug.BuildInfo) buildIdentity {
 		}
 	}
 
-	return buildIdentity{
-		version:   cmp.Or(in.version, mainVer, defaultBuildVersion),
-		commit:    cmp.Or(in.commit, vcsRev, unknownBuildValue),
-		buildTime: cmp.Or(in.buildTime, vcsTime, unknownBuildValue),
-	}
+	return fmt.Sprintf(`loctl (go-libreoffice-convert)
+  version:     %s
+  build_time:  %s
+  commit:      %s
+  go_version:  %s
+  os_arch:     %s/%s`,
+		cmp.Or(in.version, mainVer, defaultBuildVersion),
+		cmp.Or(in.buildTime, vcsTime, unknownBuildValue),
+		cmp.Or(in.commit, vcsRev, unknownBuildValue),
+		runtime.Version(), runtime.GOOS, runtime.GOARCH,
+	)
 }
 
 // versionUsage renders the structured help for the version subcommand.
@@ -102,47 +89,22 @@ func versionUsage() {
 Flags:
   -h, --help                 help for version
 
-Print version and runtime info.
-
-Notes:
-  Global flags such as -e/--endpoint must precede the subcommand
-  (e.g. 'loctl --remote -e 127.0.0.1:2002 version'). By default the CLI probes a local
-  LibreOffice; -e/--endpoint only applies together with --remote.
-  -t/--timeout also bounds the optional runtime probe (capped at 3s).
+Print the CLI version, build time, Git commit, Go version and OS/Arch.
+Like 'loctl -v' and 'loctl --version', this never starts or connects to LibreOffice.
 `)
 }
 
-// cmdVersion implements `version`: build identity (version / build time /
-// commit hash) plus the connected Runtime version when a local or --remote
-// Runtime is available (FR-11). The probe is optional; failures are not fatal.
-func cmdVersion(ctx context.Context, args []string, cfg func() []loconvert.Option, timeout time.Duration) int {
+func cmdVersion(args []string) int {
 	if code, ok := parseNoArgCommand("version", args, versionUsage); !ok {
 		return code
 	}
 
-	_, _ = fmt.Fprintln(os.Stdout, buildInfo())
+	info, _ := debug.ReadBuildInfo()
 
-	// Bound the runtime probe with a short timeout (max 3s or user-specified)
-	// so a slow or unreachable endpoint never hangs `loctl version`.
-	probeTimeout := 3 * time.Second
-	if timeout > 0 && timeout < probeTimeout {
-		probeTimeout = timeout
+	id := buildIdentity{version: Version, commit: Commit, buildTime: BuildTime}
+	if _, err := fmt.Fprintln(os.Stdout, buildInfo(id, info)); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "loctl: version: %v\n", err)
+		return exitFailed
 	}
-
-	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-
-	c, err := newConverter(probeCtx, cfg()...)
-	if err != nil {
-		return exitOK // Runtime probe is optional here
-	}
-	defer closeConverter(c)
-
-	rt, err := c.Runtime(probeCtx)
-	if err != nil {
-		return exitOK
-	}
-
-	_, _ = fmt.Fprintf(os.Stdout, "runtime: %s %s\n", rt.ProductName, rt.Version)
 	return exitOK
 }

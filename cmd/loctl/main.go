@@ -14,7 +14,7 @@
 //	loctl [global flags] serve [--listen IP:port] [--workers N]
 //	loctl [global flags] preview SOURCE PREVIEW.pdf
 //	loctl [global flags] extract SOURCE
-//	loctl [global flags] version
+//	loctl version
 //	loctl help [command]
 //
 // Global flags: --remote connects to an already-running LibreOffice instead of
@@ -24,7 +24,8 @@
 // --ssh-key, --ssh-known-hosts and optional --transfer-files, -t/--timeout
 // duration (default 90s), -v/--version prints the build information and exits,
 // -h/--help displays help and exits. Exit codes: 0 success
-// (or --help), 1 argument/configuration error, 2 conversion failure, 3 partial batch failure, 4 unhealthy.
+// (or --help), 1 argument/configuration error, 2 conversion or output failure,
+// 3 partial batch failure, 4 unhealthy.
 // SIGINT/SIGTERM cancel the run so staging files and remote documents are
 // cleaned up before exit.
 package main
@@ -56,7 +57,6 @@ type cmdConverter interface {
 	Convert(ctx context.Context, req *loconvert.Request) (*loconvert.Result, error)
 	ConvertStream(ctx context.Context, in <-chan *loconvert.Request) <-chan *loconvert.Result
 	Capabilities(ctx context.Context) (*loconvert.Capabilities, error)
-	Runtime(ctx context.Context) (*loconvert.RuntimeInfo, error)
 	Close() error
 }
 
@@ -91,8 +91,9 @@ func newGlobalFlagSet(flags *globalFlags) *flag.FlagSet {
 	fs.StringVar(&flags.ssh.KnownHostsPath, "ssh-known-hosts", "", "OpenSSH known_hosts file (requires --ssh-address)")
 	fs.BoolVar(&flags.transfer, "transfer-files", false, "transfer documents over SSH (requires --remote and --ssh-address)")
 
-	fs.BoolVar(&flags.showVersion, "version", false, "print build version, build time and commit hash, then exit")
-	fs.BoolVar(&flags.showVersion, "v", false, "print build version, build time and commit hash, then exit (shorthand)")
+	const versionHelp = "print CLI version, build time, Git commit, Go version and OS/Arch, then exit"
+	fs.BoolVar(&flags.showVersion, "version", false, versionHelp)
+	fs.BoolVar(&flags.showVersion, "v", false, versionHelp+" (shorthand)")
 
 	return fs
 }
@@ -110,7 +111,7 @@ Global Flags:
       --ssh-known-hosts FILE OpenSSH known_hosts (required with --ssh-address)
       --transfer-files       transfer documents without a shared mount (requires --remote and --ssh-address)
   -t, --timeout  duration    worker timeout per task (default 1m30s)
-  -v, --version              print build version, build time and commit hash, then exit
+  -v, --version              print CLI version, build time, Git commit, Go version and OS/Arch, then exit
   -h, --help                 help for loctl
 
 Commands:
@@ -122,7 +123,7 @@ Commands:
            [--workers N]                 local LibreOffice processes (standalone only, default 1)
   preview  SOURCE PREVIEW.pdf            export the first page as PDF
   extract  SOURCE                        extract document sections as JSON
-  version                                print version and runtime info
+  version                                print CLI build information (same as -v)
   help     [command]                     display help for a command
 
 Convert Flags:
@@ -166,7 +167,7 @@ Notes:
   -r/--read-only defaults to true (the safe load mode, matching the SDK default).
   Because it is a boolean flag, use -r=false or --read-only=false to load editable.
 
-Exit Codes: 0 success, 1 usage error, 2 conversion failure, 3 partial batch failure, 4 unhealthy (health only).
+Exit Codes: 0 success, 1 usage error, 2 conversion or output failure, 3 partial batch failure, 4 unhealthy (health only).
   All conversion failures exit 2; stderr shows the public code for scripting:
   WRONG_PASSWORD (rejected password) vs DOCUMENT_LOAD_FAILED (encrypted/corrupt/unreadable).
 `)
@@ -328,16 +329,20 @@ func run(args []string) int {
 		return status
 	}
 
-	// --version / -v must work without a COMMAND or a running LibreOffice.
+	// Handle version requests before LibreOffice and SSH configuration.
+	// The global flag takes precedence over any subcommand.
 	if flags.showVersion {
-		_, _ = fmt.Fprintln(os.Stdout, buildInfo())
-		return exitOK
+		return cmdVersion(nil)
 	}
 
 	rest := fs.Args()
 	if len(rest) == 0 {
 		usage()
 		return exitUsage
+	}
+
+	if rest[0] == "version" {
+		return cmdVersion(rest[1:])
 	}
 
 	// SIGINT/SIGTERM cancel the root context: in-flight conversions stop and
@@ -368,8 +373,6 @@ func run(args []string) int {
 		return cmdServe(ctx, rest[1:], &settings)
 	case "preview", "extract":
 		return cmdContent(ctx, rest[0], rest[1:], cfg)
-	case "version":
-		return cmdVersion(ctx, rest[1:], cfg, flags.timeout)
 	case "help":
 		return cmdHelp(rest[1:])
 	default:

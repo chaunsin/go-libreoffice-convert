@@ -103,7 +103,9 @@
 
 ### FR-01: [P0] CLI 统一更名为 loctl
 
-**目标**：在代码、构建与运行输出层面将命令行工具更名为 `loctl`，运行行为保持不变。
+> **2026-12-30 更新**　FR-01 和 AC-202 已按[决策记录 §6.37](../decisions-and-open-questions.md)更新版本查询行为，输出示例见[发布流程 §1](../release.md)。
+
+**目标**：将命令行工具统一更名为 `loctl`，让用户可以离线核对二进制的版本和构建环境。
 
 **范围与规则**：
 
@@ -112,7 +114,7 @@
 - **用户可见标识**：
   - 帮助入口与 `FlagSet` 名称、`Usage` 文本、`help` 输出中的命令名全部为 `loctl`（如 `Usage:\n  loctl [global flags] <command> [command flags]`）。
   - 运行期日志与错误前缀统一为 `loctl: ...`（包括 convert/batch/health/filters/serve/content/version 及交互日志提示）。
-  - `loctl --version` 与 `loctl version` 第一行输出保持可识别格式 `loctl (go-libreoffice-convert) <version>`，后续 `build_time:`、`commit:` 字段及 `runtime:` 探测行保持语义不变。
+  - `loctl -v`、`loctl --version` 和 `loctl version` 只读取本地 CLI 构建信息。首行为 `loctl (go-libreoffice-convert)`，下方依次显示 `version`、`build_time`、`commit`、`go_version` 和 `os_arch`。各行缩进两个空格，字段值左对齐。
   - 源码注释、`// Command loctl ...` 文档注释中的命令名更新。
 - **内部前缀**：CLI/引擎中用于暂存目录等可观测前缀的旧 CLI 名称统一替换为 `loctl-`（如 `os.MkdirTemp` 前缀、测试断言与 Windows 冒烟清理判断），避免临时目录残留旧名；不改变临时目录生命周期与清理语义。
 - **保留不变**：子命令名称与参数、全局参数顺序约定、环境变量 `LO_ENDPOINT` / `LO_PASSWORD`、SSH 选项、JSON 输出结构、退出码与错误分类均不变。
@@ -223,7 +225,7 @@
 
 ### 4.3 关键决策
 
-- **版本注入契约**：保留 `version` 带 `v` 前缀（等于 git tag）、`buildTime`、`commitHash` 三个变量与输出格式；`.goreleaser.yaml` 注入值以 `.Tag`、`.CommitDate`、`.FullCommit` 为准，并在 `docs/release.md` 写清，避免与 `{{ .Version }}`（不带 `v`）混用。
+- **版本注入契约**：GoReleaser 用 `.Tag`、`.CommitDate`、`.FullCommit` 分别注入 `main.Version`、`main.BuildTime`、`main.Commit`。发布产物的 `version` 字段保留 tag 的 `v` 前缀，详见[发布流程 §1](../release.md)。
 - **产物命名**：采用 GoReleaser 模板名而非旧 `<tag>-<os>-<arch>` 拼接；同步更新 `docs/release.md` 与验收说明。
 - **门禁保留**：发布前的 CI 状态校验逻辑不因 GoReleaser 引入而消失；现有门禁清单与本轮范围不变，`LO 27.2.x (gate)` 的 CI job 另案补齐，详见 R-02。
 - **技能落位**：仓库根 `skills/loctl/SKILL.md`，定位为用户操作指南；`.agents/skills/` 保留给开发规范与源码参考类技能，两类职责分开。
@@ -257,7 +259,7 @@
 | 场景ID | 验收点 | 前置条件(Given) | 触发动作(When) | 预期结果(Then) |
 | --- | --- | --- | --- | --- |
 | AC-201 | CLI 目录与安装路径更名 | 仓库检出 | 查看目录并执行 `go list ./cmd/...` / `go install .../cmd/loctl@latest` | 仅存在 `cmd/loctl`（`package main`），旧目录已删除，安装成功且产物为 `loctl` |
-| AC-202 | 版本输出 | 本地执行 `make build-cli` | 运行 `dist/bin/loctl --version` / `loctl version` | 首行为 `loctl (go-libreoffice-convert) <version>`，含 `build_time:`、`commit:`；不含旧 CLI 名 |
+| AC-202 | 版本输出 | 本地执行 `make build-cli` | 分别运行 `dist/bin/loctl -v`、`dist/bin/loctl --version` 和 `dist/bin/loctl version` | 三次标准输出完全一致，标题和五个字段符合 FR-01，标准错误为空，退出码为 0，全程无需 LibreOffice |
 | AC-203 | 帮助与错误标识 | 构建完成 | 运行 `loctl help` 及各子命令错误用例 | Usage 与错误前缀均为 `loctl`，参数/退出码语义与更名前一致 |
 | AC-204 | 行为无回归 | 已有 CLI 测试集更新 | 执行 `make check` | 全部测试、race、覆盖率、lint 通过；子命令与退出码测试期望仅名称变更 |
 | AC-205 | 当前资产清理 | 完成文档同步 | 搜索当前有效文件中的旧 CLI 名（排除带更名说明的历史快照） | 代码、构建、CI、Issue 模板、README、当前指南中无旧命令名；无旧二进制忽略项 |

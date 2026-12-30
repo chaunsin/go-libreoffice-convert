@@ -7,7 +7,7 @@
 - 遵循**语义化版本**（SemVer）；Go Module 路径 `github.com/chaunsin/go-libreoffice-convert`（A1），与仓库名一致。
 - 推送 `vX.Y.Z` tag 后，私有仓库的授权用户可通过 `GOPRIVATE` 与已认证的 Git 凭证解析该版本。唯一直接第三方依赖为 `golang.org/x/crypto`（间接依赖 `golang.org/x/sys`）。
 - **CLI 与 SDK 同仓库同 tag 发布**（A15）：`release.yml` 在 tag 推送时调用 GoReleaser（`.goreleaser.yaml`）构建多平台 `loctl` 二进制、归档、生成 `SHA256SUMS` 并创建 GitHub Release；`workflow_dispatch` 只做干跑，不创建 Release。
-- **注入变量与版本前缀**：`cmd/loctl/version.go` 定义三个导出 `var`——`Version` / `Commit` / `BuildTime`（源码默认值均为空字符串），通过 `-ldflags -X main.Version=... -X main.Commit=... -X main.BuildTime=...` 注入。带 `v` 前缀的版本串由发布 tag（如 `v1.0.0`）提供：`release.yml` 的 `workflow_dispatch` 默认输入为 `v1.0.0`，正式 release 二进制 `loctl --version` 首行显示 `loctl (go-libreoffice-convert) vX.Y.Z`。源码与 `Makefile` 不再硬编码 `1.0.0` / `v1.0.0` 默认值（原 AC-115「源码默认 1.0.0 + Makefile `VERSION ?= v1.0.0` 五处一致」中的硬编码部分自 2026-12-29 起由本节取代，决策记录见 `docs/decisions-and-open-questions.md` §6.35）。
+- **注入变量与版本前缀**：`cmd/loctl/version.go` 定义三个导出 `var`——`Version` / `Commit` / `BuildTime`（源码默认值均为空字符串），通过 `-ldflags -X main.Version=... -X main.Commit=... -X main.BuildTime=...` 注入。带 `v` 前缀的版本串由发布 tag（如 `v1.0.0`）提供：`release.yml` 的 `workflow_dispatch` 默认输入为 `v1.0.0`，正式 release 二进制的 `loctl --version` 在独立的 `version` 字段显示 `vX.Y.Z`。源码与 `Makefile` 不再硬编码 `1.0.0` / `v1.0.0` 默认值（原 AC-115「源码默认 1.0.0 + Makefile `VERSION ?= v1.0.0` 五处一致」中的硬编码部分自 2026-12-29 起由本节取代，决策记录见 `docs/decisions-and-open-questions.md` §6.35）。
 - **取值与注入方式**：
   - **GoReleaser 发布/干跑**（`.goreleaser.yaml`）：`main.Version={{ .Tag }}`（带 `v` 的 tag）、`main.Commit={{ .FullCommit }}`（完整 40 位 SHA）、`main.BuildTime={{ .CommitDate }}`（提交时间，UTC RFC3339；同一 commit 重建结果确定）。
   - **本地 `make build-cli` 与 `make install`**：仅在执行 `buildinfo` / `build-cli` / `install` 时推导同一组 Make 变量与 `LDFLAGS`（`CGO_ENABLED=0`、`-trimpath`），并先打印 `Current Version` / `Current Branch`（非 git 目录显示 `unknown`）/ `Current Commit Hash` / `Current Build Time`：
@@ -17,8 +17,19 @@
     - **覆盖方式**：环境变量与 Make 参数均生效（如 `BUILD_VERSION=v1.0.0 make build-cli` 或 `make build-cli BUILD_VERSION=v1.0.0`，显式传 `COMMIT_HASH=...` 原样生效不追加 `-dirty`）；空白覆盖自动回退到推导值，确保打印值与 `--version` 始终一致。旧 `VERSION=...` 覆盖参数已废弃（原因见 `docs/decisions-and-open-questions.md` §6.35）。
   - **本地构建与安装产物**：`make build-cli` 输出到 `$(BUILD_DIR)/loctl$(EXE)`（默认 `dist/bin/loctl`，Windows 为 `loctl.exe`）；`make install` 执行 `CGO_ENABLED=0 go install -trimpath -ldflags "$(LDFLAGS)" ./cmd/loctl`，安装到 `GOBIN`（未设置时为 `GOPATH/bin`；`make clean` 只清理仓库 `dist/` 等产物，不删除已安装到 `GOBIN` 的二进制）。`make build` 保持 `CGO_ENABLED=0 $(GO) build ./...` 全包纯 Go 编译门禁不变。
   - **未通过 ldflags 注入时**（例如直接 `go build ./cmd/loctl`、`go run ./cmd/loctl` 或不带 ldflags 的 `go install github.com/chaunsin/go-libreoffice-convert/cmd/loctl@latest`）：从 `runtime/debug.ReadBuildInfo()` 取值——版本取 `info.Main.Version`（`(devel)` 除外；`go install ...@v1.0.0` 显示 `v1.0.0`，Go 1.24+ 在 git 仓库内直接 `go build` 显示 VCS 派生版本或伪版本如 `v0.0.0-...+dirty`，`go run` / `-buildvcs=false` / 非 git 目录回退 `dev`）；构建时间取 `vcs.time`（提交时间），否则 `unknown`；commit 取 `vcs.revision` 前 7 位（`vcs.modified=true` 时追加 `-dirty`），否则 `unknown`。非空 ldflags 注入值始终优先于 `debug.ReadBuildInfo()`。
-  - `loctl --version` 或 `version` 子命令查看三项构建信息，保持三行格式：`loctl (go-libreoffice-convert) <version>`、`build_time: <buildTime>`、`commit: <commit>`；`version` 子命令随后仍做可选的 LibreOffice Runtime 探测并在成功时追加 `runtime: ...`。
+  - `loctl -v`、`loctl --version` 和 `loctl version` 均只输出 CLI 构建信息。首行为 `loctl (go-libreoffice-convert)`，下方五个字段缩进两格，值左对齐。脚本应读取 `version` 字段，避免从标题截取版本。`go_version` 和 `os_arch` 取自二进制自身，无需额外注入。三个入口都不会启动或连接 LibreOffice。
 - **发布文档版本一致性**：`release.yml` `workflow_dispatch` 默认 tag `v1.0.0`、本文发布命令示例与 `CHANGELOG.md` 的 `## [1.0.0]` 条目在首发前保持一致（CHANGELOG 标题按 Keep a Changelog 惯例不带 `v`，对应 tag 带 `v`）；实际发布二进制版本始终以 tag（`{{ .Tag }}`）为准，本地构建版本以 `buildinfo` 打印值和 `loctl --version` 为准。
+
+发布产物的输出格式如下。
+
+```text
+loctl (go-libreoffice-convert)
+  version:     vX.Y.Z
+  build_time:  <RFC3339>
+  commit:      <40 位 SHA>
+  go_version:  <Go 版本>
+  os_arch:     <GOOS>/<GOARCH>
+```
 
 ## 2. 发布前检查清单
 
