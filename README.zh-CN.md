@@ -126,8 +126,13 @@ loctl convert --format pdf --password 'secret' encrypted.docx out.pdf
 # 批量转换并为各文件分别指定密码（空项表示无密码）
 loctl batch --format pdf --passwords 'pass1,,pass3' a.odt plain.docx b.docx
 
-# 查看实例支持的格式与 Filter
+# 查看实例支持的格式与 Filter（默认列对齐表格；Runtime 摘要输出到 stderr）
 loctl filters
+# 筛选 Writer 导出过滤器（长选项：--service writer --export）
+loctl filters -s writer -E
+# 导出纯净 JSON 或 CSV 到文件（格式由 -o 决定，不按文件后缀推断）
+loctl filters -o json > filter.json
+loctl filters -o csv > filters.csv
 
 # 检查实例连通性与健康状态
 loctl --remote --endpoint 127.0.0.1:2002 health

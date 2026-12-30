@@ -577,3 +577,11 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 | FR-11「CLI 不得启动 LibreOffice」 | **约束收窄为 `--remote` 路径**：CLI 默认 `ModeStandalone`，自行发现/启动/管理本地 LO（`internal/runtime/standalone`，D14 已允许 SDK 自启）；显式 `--remote` 时仍为 remote-TCP-only，只连接已运行实例、从不启动 LO。这与 D14 后 `design.md` 的 Standalone 进程管理口径一致 |
 | FR-11「endpoint / 超时参数」 | `-e/--endpoint`（默认 `127.0.0.1:2002`，`LO_ENDPOINT` 可覆盖）与 `--remote` 配套；standalone 下该参数不生效（运行时自分配 loopback 端口） |
 | 兼容性 | 默认行为变更：原先需要预先启动 headless 实例的脚本现在直接自启本地 LO；依赖旧行为的调用需显式加 `--remote` |
+
+### C.4 实现状态补记（2026-12-29，CLI filters 筛选与多格式输出）
+
+> PRD 正文保留为决策时基线；本补记只登记 CLI 行为演进，不改写 FR-11/AC-005/AC-011 编号与原始验收文本。依据：`docs/prd/prd-005-loctl-filters.md`、`docs/spec/spec-008-loctl-filters.md`。
+
+| 项 | 状态 |
+| --- | --- |
+| FR-11 / AC-005 / AC-011（`loctl filters` / `capabilities`） | **已增强为筛选与多格式输出**：新增 `--name`/`-n`、`--service`/`-s`、`--ext`/`-x`、`--import`/`-i`、`--export`/`-E`、`--default`/`-d` 6 组筛选参数（跨维度 AND、同维度逗号 OR）与 `-o`/`--output` 三种格式（`table`/`csv`/`json`，默认 `table` 列对齐表格；实施时精简移除原 PRD-005/SPEC-008 中的 `plain`）；stdout 仅输出所选格式的纯数据，Runtime、匹配数与实际输出格式摘要输出到 stderr（重定向到普通文件且未显式传 `-o` 时在 stderr 提示默认写入 `table` 格式及扩展名不一致风险），原生支持 `>` 重定向导出纯净 JSON/CSV 文件；退出码保持 0/1/2 不变（含 0 匹配退出 `0`，stdout 写失败退出 `2`）。 |

@@ -28,9 +28,9 @@ Flags:
   -r, --read-only            load the source read-only (default true; pass -r=false or --read-only=false to disable)
   -p, --password P           source password (visible in process list; prefer --password-file)
   -P, --password-file F      read password from first line of F (mode 0600 required; '-' for stdin)
-      --filter-data JSON     per-filter export options (e.g. '{"Quality":90}')
+      --filter-data JSON     UNO FilterData for PDF and graphic exports (e.g. '{"Quality":90}')
       --load-options JSON    MediaDescriptor load properties
-      --store-options JSON   MediaDescriptor store properties
+      --store-options JSON   top-level store properties, incl. FilterOptions for CSV/TXT
       --interaction-policy P interaction policy: observe|abort|password (default password)
       --interaction-log F    write de-identified interaction events to F (only with --interaction-policy=observe)
   -h, --help                 help for convert
@@ -38,6 +38,16 @@ Flags:
 Notes:
   Flags may appear before or after SRC/DST (e.g. "convert SRC DST --format md"
   and "convert --format md SRC DST" are equivalent). Use "--" to end flag parsing.
+
+  Export options come from two different UNO properties in LibreOffice:
+    --filter-data    sets FilterData (PDF, PNG/JPG/SVG/WebP)
+    --store-options  sets top-level store properties, including the older
+                     FilterOptions string used by CSV and Text (encoded)
+  That split is LibreOffice's own history; unknown keys are usually ignored
+  silently. Official parameter lists:
+    PDF   https://help.libreoffice.org/latest/en-US/text/shared/guide/pdf_params.html
+    CSV   https://help.libreoffice.org/latest/en-US/text/shared/guide/csv_params.html
+    Image https://help.libreoffice.org/latest/en-US/text/shared/guide/graphic_export_params.html
 
   Target format priority: --filter > --format > DST file extension (e.g. out.docx
   implies docx). Without --filter, --format and a DST extension must match when
@@ -83,9 +93,9 @@ func (f *commonConvertFlags) register(fs *flag.FlagSet, pwFileUsage, optionSuffi
 	fs.StringVar(&f.passwordFile, "password-file", "", pwFileUsage)
 	fs.StringVar(&f.passwordFile, "P", "", pwFileUsage+" (shorthand)")
 
-	fs.StringVar(&f.filterData, "filter-data", "", "JSON object of per-filter export options"+optionSuffix+" (e.g. '{\"Quality\":90}')")
+	fs.StringVar(&f.filterData, "filter-data", "", "JSON object of UNO FilterData for PDF and graphic exports"+optionSuffix+" (e.g. '{\"Quality\":90}')")
 	fs.StringVar(&f.loadOptions, "load-options", "", "JSON object of MediaDescriptor load properties"+optionSuffix)
-	fs.StringVar(&f.storeOptions, "store-options", "", "JSON object of MediaDescriptor store properties"+optionSuffix)
+	fs.StringVar(&f.storeOptions, "store-options", "", "JSON object of top-level store properties, incl. FilterOptions for CSV/TXT"+optionSuffix)
 
 	fs.StringVar(&f.interactionPolicy, "interaction-policy", "password", "interaction policy: observe|abort|password")
 	fs.StringVar(&f.interactionLog, "interaction-log", "", "write de-identified interaction events to this file (only with --interaction-policy=observe)")

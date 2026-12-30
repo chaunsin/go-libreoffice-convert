@@ -126,8 +126,13 @@ loctl convert --format pdf --password 'secret' encrypted.docx out.pdf
 # Batch conversion with a per-file password (an empty entry means no password)
 loctl batch --format pdf --passwords 'pass1,,pass3' a.odt plain.docx b.docx
 
-# List formats and Filters supported by the instance
+# List formats and Filters supported by the instance (default aligned table; summary goes to stderr)
 loctl filters
+# Filter Writer export filters (or use long flags --service writer --export)
+loctl filters -s writer -E
+# Save pure JSON or CSV to a file (format is chosen by -o, not the filename)
+loctl filters -o json > filter.json
+loctl filters -o csv > filters.csv
 
 # Check instance connectivity and health
 loctl --remote --endpoint 127.0.0.1:2002 health

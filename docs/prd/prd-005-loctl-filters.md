@@ -261,7 +261,7 @@ flowchart LR
   2. **`--service`（回答“某类文档”）**：对应引擎里的 `DocumentService`。引擎判断一个 Filter 能不能处理某文档，核心就是看 `DocumentService` 是否匹配已加载文档的服务（`matchesDocumentService`）。所以“按类别筛”最准确、最不会误导的维度就是 `DocumentService`，而不是含义模糊的内部 `Type` 字符串。
   3. **`--ext`（回答“这个格式能不能读/写、`-f` 能不能填”）**：直接对齐 `convert -f` 的匹配口径（`Extensions` 或规范化 `Type`），且自动容忍用户输入 `.pdf`（带点）或 `PDF`（大写）。用户在脚本里写 `loctl filters --ext docx --service writer --export` 就能立即验证目标环境是否支持导出 docx。
   4. **`--import` / `--export`（方向过滤）**：LO 的 FilterFactory 里大量 Filter 只用于导入（Import）不能导出（Export）。而 `convert`/`batch` 的产出依赖 `Export=true`。提供 `--export` 一键砍掉纯导入噪声，是提升信噪比最直接的手段。
-  5. **`--default`（低成本增强）**：遇到 `html`、`xml` 这类容易触发 `AMBIGUOUS_FILTER` 的扩展名时，`--ext html --export --default` 能直接显示引擎自动消歧时第一优先级（`FilterDefault`）偏好的候选，辅助用户理解默认行为。
+  5. **`--default`（低成本增强）**：映射 LibreOffice 过滤器位标志 `SfxFilterFlags::DEFAULT`（各文档模块的原生 ODF 默认格式，如 `writer8`/`calc8`/`impress8`）。遇到 `.odt`/`.ods`/`.odp` 等同时存在标准 ODF 与 Flat XML 候选的扩展名时，`--ext odt --export --default` 能直接显示引擎自动消歧第一优先级（`FilterDefault`）偏好的候选（注意 `pdf`/`docx`/`html`/`xml` 等外部格式不带 `DEFAULT` 标志，实测 LO 26.8.3.1 仅 10 个 ODF 原生过滤器含该标志）。
 - **刻意不建议的字段**：
   - 不建议单独做 `--type` 去匹配 `FilterView.Type`：`Type` 是 UNO TypeDetection 内部标识（如 `writer8`），对普通用户是黑盒，且 `--ext` 已经覆盖了 `Type` 的有效匹配面；单独做 `--type` 还会与“文档类别（`--service`）”、“输出格式（`-o`）”三者名字打架。
   - 不建议做 `--regex`：子串 + 逗号多值 OR + 类别筛选组合已能覆盖“批量匹配某几类”的场景；正则易写错、报错处理繁琐，非核心诉求。

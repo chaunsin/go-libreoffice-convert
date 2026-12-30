@@ -27,14 +27,17 @@ Flags:
   -r, --read-only            load sources read-only (default true; pass -r=false or --read-only=false to disable)
       --passwords P          comma-separated passwords, one per FILE
   -P, --password-file F      file with one password per line, in FILE order (mode 0600 required; '-' for stdin)
-      --filter-data JSON     per-filter export options applied to every FILE
+      --filter-data JSON     UNO FilterData for PDF and graphic exports, applied to every FILE
       --load-options JSON    MediaDescriptor load properties applied to every FILE
-      --store-options JSON   MediaDescriptor store properties applied to every FILE
+      --store-options JSON   top-level store properties, incl. FilterOptions for CSV/TXT, applied to every FILE
       --interaction-policy P interaction policy: observe|abort|password (default password)
       --interaction-log F    write de-identified interaction events to F (only with --interaction-policy=observe)
   -h, --help                 help for batch
 
 Notes:
+  --filter-data and --store-options follow the same UNO split as convert; run
+  "loctl help convert" for the explanation and official parameter links.
+
   Flags may appear before or after FILE... (e.g. "batch FILE... --format md"
   and "batch --format md FILE..." are equivalent). Use "--" to end flag parsing.
   Path arguments (FILE..., -o/--outdir, -P/--password-file, --interaction-log) support absolute,

@@ -28,6 +28,7 @@
 - `loctl -v`、`loctl --version` 和 `loctl version` 统一输出 CLI 版本、构建时间、Git 提交、Go 版本和目标系统/架构。五个字段的值按列对齐。原先从首行截取版本号的脚本请改读 `version` 字段。需要原 `runtime:` 行中的 LibreOffice 版本时，运行 `loctl health`。前三项由 `-ldflags` 注入，缺失时从 `runtime/debug.ReadBuildInfo()` 读取模块或 VCS 信息，最后回退到 `dev` / `unknown`。
 - **本地构建/安装入口**：新增 `make buildinfo` 与 `make install`（安装 `loctl` 到 `GOBIN`/`GOPATH/bin`），与 `make build-cli` 共享同一组 git 推导的 `LDFLAGS`（支持环境变量或 Make 参数传 `BUILD_VERSION=...` 覆盖）并在执行前打印 `buildinfo`；`make build` 仍为 `CGO_ENABLED=0 go build ./...` 纯 Go 编译门禁。
 - **示例程序**：`examples/` 提供可直接运行的场景集（`go run ./examples <scene>`）。
+- **`loctl filters` 筛选与多格式输出**：`loctl filters`（及别名 `capabilities`）新增筛选参数（`--name`/`-n`、`--service`/`-s`、`--ext`/`-x`、`--import`/`-i`、`--export`/`-E`、`--default`/`-d`）与输出格式选项（`-o`/`--output`：`table`、`csv`、`json`），筛选结果与 Runtime/格式摘要分别输出到 stdout 和 stderr，支持通过 `>` 重定向导出纯净 JSON/CSV 文件（重定向到普通文件且未显式传 `-o` 时在 stderr 提示默认写入了 `table` 格式及格式与扩展名不一致的风险）。
 
 ### 破坏性变更（Breaking）
 
@@ -47,6 +48,7 @@
 - Standalone 进程在 acceptor 就绪前退出时映射为公共码 `PROCESS_EXITED`（提交 `9d4a523`）。
 - CI 质量门：`make check` 增加 ≥85% 语句覆盖率门禁（`make cover-check`，不含 `examples/`）；`lo-matrix` 以 26.8.3.1 与 26.2.7.2 双版本为硬门禁，并新增稳定性/基准小值冒烟与 26.2.7.2 破坏性用例 step。
 - 构建门禁简化：移除纯 Go 静态检查脚本与 `make purego`，`make cross` 仅执行六平台 `CGO_ENABLED=0` 交叉编译。
+- `loctl filters` 默认输出改为 `tabwriter` 列对齐表格（`table`），原先的 `runtime`/`filters` 前言从 stdout 移至 stderr；脚本结构化消费请改用 `-o json` 或 `-o csv`。
 
 ### 修复（Fixed）
 

@@ -131,6 +131,8 @@ req := &loconvert.Request{
 
 `PDFExportOptions` 覆盖 `PageRange`/`Quality`/`MaxImageResolution`/`ExportBookmarks`/`ExportNotesPages`/`UseTaggedPDF`/`ExportFormFields`/`PDFUACompliance`/`ReduceImageResolution`/`SinglePageSheets`/`IsSkipEmptyPages`/`ExportPlaceholders`（依据 `filter/source/pdf/pdfexport.cxx`，references commit `34554daa75201720d66f503661ab6a6ea558eb73`）。其它过滤器直接设 `FilterData`，顶层导出属性设 `StoreOptions`。根包在 `toConverterRequest` 阶段对三个 map 执行 `maps.Clone` 并前置校验，非法键/值在进入引擎前即返回 `INVALID_CONFIG`。CLI 对应 `--filter-data JSON` / `--load-options JSON` / `--store-options JSON`（JSON 数字按范围映射为 long/hyper/double）。
 
+`FilterData` 和 `StoreOptions` 分开不是 SDK 发明的分类，而是 LibreOffice 自己的历史包袱：CSV、TXT 这类老过滤器从顶层 `FilterOptions` 字符串读参数，PDF 和图形过滤器从 `FilterData`（`sequence<PropertyValue>`）读。官方说明见 [Filter Options](https://wiki.documentfoundation.org/Documentation/DevGuide/OfficeDev/Filter_Options) 和 [MediaDescriptor](https://api.libreoffice.org/docs/idl/ref/servicecom_1_1sun_1_1star_1_1document_1_1MediaDescriptor.html)；常见格式的键名和取值可查 [PDF](https://help.libreoffice.org/latest/zh-CN/text/shared/guide/pdf_params.html)、[CSV](https://help.libreoffice.org/latest/zh-CN/text/shared/guide/csv_params.html)、[图形导出](https://help.libreoffice.org/latest/zh-CN/text/shared/guide/graphic_export_params.html) 参数页。SDK 照原样暴露这两层，不替调用方猜参数该放哪儿——猜错时 LibreOffice 通常静默忽略。
+
 ### 3.2 任务终态 `Result.Status`（design.md §11.3，D19）
 
 `TaskStatus` 的四个终态为 `TaskUnknown`（零值）、`TaskSucceeded`、`TaskFailed`、`TaskCanceled`。`String()` 分别返回 `"unknown"`、`"succeeded"`、`"failed"`、`"canceled"`，非法值返回 `"unknown"`。`Err == nil` 必为 `TaskSucceeded`。

@@ -9,7 +9,7 @@
 //
 //	loctl [global flags] convert SRC DST [--format F] [-n N]
 //	loctl [global flags] batch -f F [-o D] FILE...
-//	loctl [global flags] filters
+//	loctl [global flags] filters [flags]
 //	loctl [global flags] health
 //	loctl [global flags] serve [--listen IP:port] [--workers N]
 //	loctl [global flags] preview SOURCE PREVIEW.pdf
@@ -117,7 +117,7 @@ Global Flags:
 Commands:
   convert  SRC DST [--format F] [flags]  convert a single document
   batch    --format F [flags] FILE...    batch convert multiple documents
-  filters                                list available import/export filters
+  filters  [flags]                       list and filter available import/export filters
   health                                 check LibreOffice endpoint health
   serve    [--listen IP:port]            serve conversion, health and metrics over HTTP
            [--workers N]                 local LibreOffice processes (standalone only, default 1)

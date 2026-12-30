@@ -57,13 +57,13 @@ description: 使用 loctl 命令行完成 LibreOffice 文档转换、批量转�
 | `batch` | 批量转换并逐文件输出结果 | `loctl batch --format pdf --outdir ./out a.docx b.xlsx` |
 | `preview` | 导出文档首页为 PDF | `loctl preview report.docx preview.pdf` |
 | `extract` | 提取文本分段并输出 JSON | `loctl extract input.xlsx > sections.json` |
-| `filters` | 列出 Runtime 和导入/导出过滤器 | `loctl filters` |
+| `filters` | 查询并筛选导入/导出过滤器（支持 `-o` 多格式） | `loctl filters -s writer -E` |
 | `health` | 探测端点健康状态 | `loctl health` |
 | `serve` | 提供本地 HTTP 转换、健康和指标接口 | `loctl serve --listen 127.0.0.1:8080` |
 | `version` | 仅输出 CLI 构建信息，与 `-v` 和 `--version` 相同 | `loctl version` |
 | `help` | 显示总帮助或子命令帮助 | `loctl help batch` |
 
-`filters` 也接受别名 `capabilities`。`preview` 和 `extract` 只有位置参数，不接受转换密码或过滤器选项。
+`filters` 也接受别名 `capabilities`，支持 7 组短/长参数（`-n/--name`、`-s/--service`、`-x/--ext`、`-i/--import`、`-E/--export`、`-d/--default`、`-o/--output`）：跨维度 AND、同维度逗号分隔 OR；`--service` 支持 `writer`/`calc`/`sheet`/`impress`/`draw` 别名与子串回退；`-o` 支持 `table`（默认）、`csv`、`json`，stdout 只输出纯数据而 Runtime/匹配数/实际格式摘要输出到 stderr，0 匹配退出码仍为 `0`。写文件时格式仅由 `-o` 决定（不按文件名后缀猜测；重定向到普通文件且未传 `-o` 时 stderr 会提示默认写入了 `table` 格式以及格式与扩展名不一致的风险），如 `loctl filters -o json > filter.json`、`loctl filters -o csv > filters.csv`。注意：`filters -n/--name` 是 `Name`/`UIName` 模糊子串匹配，不同于 `convert -n/--filter` 的精确 Filter 名；扩展名筛选使用 `-x/--ext`（`-e` 是全局 `--endpoint`）；`-d/--default` 仅匹配 LibreOffice 原生 ODF 的 `DEFAULT` 标志（不含 `pdf`/`docx` 等外部格式），查询常见导出格式时不要加 `-d`。`preview` 和 `extract` 只有位置参数，不接受转换密码或过滤器选项。
 
 ### 通用规则
 
@@ -72,7 +72,9 @@ description: 使用 loctl 命令行完成 LibreOffice 文档转换、批量转�
 - `-t/--timeout` 默认 `1m30s`。`-v/--version` 只打印构建信息，不启动 LibreOffice。
 - `batch` 至少指定 `--format` 或 `--filter` 之一。`convert` 在 `DST` 带文件扩展名（如 `out.pdf`）时可省略 `--format`（优先级 `--filter` > `--format` > `DST` 扩展名；`--format` 与 `DST` 后缀不一致，或 `DST` 无扩展名且未指定 `--format`/`--filter` 时报用法错退出 1）。flag 可以放在路径之前或之后，使用 `--` 结束 flag 解析。
 - 路径支持绝对路径、相对路径和当前用户的 `~/...`，`~<username>` 会被拒绝。
-- `--filter-data`、`--load-options` 和 `--store-options` 都要求 JSON 对象，值只能是字符串、布尔值或数字。数组、嵌套对象和 `null` 会被拒绝，需要精确 UNO 类型时使用 SDK。
+- `--filter-data`、`--load-options` 和 `--store-options` 都要求 JSON 对象，值只能是字符串、布尔值或数字。数组、嵌套对象和 `null` 会被拒绝，需要精确 UNO 类型时使用 SDK。`--filter-data` 和 `--store-options` 对应 LibreOffice 两套历史并存的属性，按目标格式选哪个见 [命令参考](guides/commands.md) 的「JSON 选项」速查表；填错了 LibreOffice 通常不报错，直接忽略。
+
+- `filters` 的 `Name` 列就是 `convert -n/--filter` 要传的精确名；LibreOffice 官方对照表见 [File Conversion Filter Names](https://help.libreoffice.org/latest/en-US/text/shared/guide/convertfilters.html)。
 
 密码、交互策略、完整 flag 表和输出契约见 [命令参考](guides/commands.md)。远程、SSH 和 HTTP 服务细节见 [远程与服务参考](guides/remote-and-serve.md)。进入这些模式前只读取对应的参考文件。
 
@@ -125,7 +127,7 @@ curl -sS -X POST --data-binary @input.docx \
 排障时按以下顺序处理：
 
 1. 运行 `loctl --version` 和 `loctl help <command>`，确认二进制和参数位置。
-2. 本机运行 `loctl health`，远程运行相同全局参数的 `health`，再用 `filters` 核对过滤器。
+2. 本机运行 `loctl health`，远程运行相同全局参数的 `health`，再用 `filters` 核对过滤器（如 `loctl filters --ext pdf --service writer --export`）。
 3. 检查密码来源、文件权限，以及 `batch` 的密码项数或行数。
 4. 检查 Remote/SSH 参数和远端可达性，必要时先运行 `health`。
 5. 大文档或慢机器适当增大 `-t/--timeout`。
