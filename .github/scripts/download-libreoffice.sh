@@ -11,7 +11,7 @@ output=$2
 # number (e.g. 26.8.3), while the archive includes the build number (26.8.3.1).
 case "$RUNNER_OS/$version" in
   Linux/26.8.3.1)   sha=e7cd3538e85818ff9dd9bb65386769fde927011242aace5a144989f4000dcabf ;;
-  Linux/26.2.7.2)   sha=8cd04a88396a9230264ff784ec89cc090cbfd0960c192483ba2b80fa53939416 ;;
+  Linux/26.2.7.3)   sha=8cd04a88396a9230264ff784ec89cc090cbfd0960c192483ba2b80fa53939416 ;;
   Windows/26.8.3.1) sha=0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94 ;;
   *) echo "Unsupported LibreOffice package: $RUNNER_OS/$version" >&2; exit 1 ;;
 esac

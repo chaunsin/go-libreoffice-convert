@@ -97,7 +97,7 @@ jobs:
       - name: make release-check
         run: make release-check
 
-  # LibreOffice version matrix. Both 26.8.3.1 (primary) and 26.2.7.2
+  # LibreOffice version matrix. Both 26.8.3.1 (primary) and 26.2.7.3
   # (verified compatibility floor, upstream EOL 2026-11-30) run as required
   # gates until LibreOffice 27.2.0 is released and replaces 26.2.x per A3.
   # Never claim compatibility for an unverified version.
@@ -111,7 +111,7 @@ jobs:
           - version: '26.8.3.1'
             mode: 'gate'
             override: lo268_url
-          - version: '26.2.7.2'
+          - version: '26.2.7.3'
             mode: 'gate'
             override: lo262_url
     steps:
@@ -130,13 +130,21 @@ jobs:
           tar -xzf /tmp/lo.tar.gz -C /tmp/lo-debs
           sudo dpkg -i /tmp/lo-debs/*/DEBS/*.deb || sudo apt-get -f install -y
           find /opt /usr -name soffice -type f -path '*/program/*' 2>/dev/null | head -3
-      - name: Locate soffice
+      - name: Locate soffice and verify the installed version
         id: soffice
+        env:
+          LO_VERSION: ${{ matrix.lo.version }}
         run: |
           set -euo pipefail
           soffice=$(find /opt /usr -name soffice -type f -path '*/program/*' 2>/dev/null | head -1)
           if [ -z "$soffice" ]; then echo "soffice binary not found" >&2; exit 1; fi
-          "$soffice" --version
+          banner=$("$soffice" --version)
+          echo "$banner"
+          read -r product actual _ <<< "$banner"
+          if [[ $product != LibreOffice || $actual != "$LO_VERSION" ]]; then
+            echo "Expected LibreOffice $LO_VERSION, got $banner" >&2
+            exit 1
+          fi
           echo "path=$soffice" >> "$GITHUB_OUTPUT"
       - name: Start headless URP runtime (isolated profile, port 2002)
         env:
@@ -199,10 +207,10 @@ jobs:
       # Destructive cases kill the process listening on LO_TEST_ENDPOINT, so they
       # run last against disposable instances on port 2003, one fresh instance per
       # case (a case needs a live runtime when it starts, and spawnLO reaps its own
-      # respawned process when the case ends). Only 26.2.7.2 runs them in CI: the
+      # respawned process when the case ends). Only 26.2.7.3 runs them in CI: the
       # 26.8.3.1 runs were already measured locally in M3/M4 (AC-132).
-      - name: Destructive reconnect/disconnect cases (disposable instance, 26.2.7.2 only)
-        if: matrix.lo.version == '26.2.7.2'
+      - name: Destructive reconnect/disconnect cases (disposable instance, 26.2.x only)
+        if: startsWith(matrix.lo.version, '26.2.')
         env:
           LO_TEST_ENDPOINT: 127.0.0.1:2003
           LO_TEST_SOFFICE: ${{ steps.soffice.outputs.path }}

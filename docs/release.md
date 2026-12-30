@@ -45,7 +45,7 @@ loctl (go-libreoffice-convert)
 | 8 | 发布配置校验 | `make release-check`（即 `goreleaser check`，校验 `.goreleaser.yaml` v2 schema/语义；CI 的 `release-config` job 同样执行）。本地需安装 GoReleaser v2（未安装会报 `goreleaser: command not found`；CI 由 `goreleaser-action` 安装） |
 | 9 | 扩展范围与产物 | [SPEC-006 §12](spec/spec-006-v1.0-release-readiness.md#12-首次发布验收清单2026-12-12) 全部通过；按 `.goreleaser.yaml` 配置矩阵归档（当前 31 个合法目标，以实际 Go 工具链与 GoReleaser 过滤结果为准；Unix 为 `.tar.gz`、Windows 为 `.zip`；归档仅含 `loctl`/`loctl.exe` 与 `LICENSE`）并生成 `SHA256SUMS`；可通过 `workflow_dispatch` 干跑 artifact `loctl-<version>-<sha>` 下载逐个核验归档内容与 `sha256sum -c SHA256SUMS` |
 
-> **发布前警告（tag 门禁）**：`.github/workflows/release.yml` 的 `Verify release commit passed the required CI matrix` 步骤只在 `push` tag 时执行，要求默认分支同一提交存在成功的 `ci.yml`（push 事件）运行，且其中同时包含成功的 `quality (go 1.26.x)`、`quality (go stable)`、`cross compile…`、`LO 26.8.x… (gate)`、`LO 27.2.x… (gate)`、`windows smoke…`、`ssh e2e…` 作业。当前 `ci.yml` 的 LibreOffice 矩阵只有 26.8.3.1 与 26.2.7.2（均为 gate），**尚无 27.2.x gate**；在 `ci.yml` 增加 27.2.x gate 并在默认分支跑出成功 CI 前，直接 `git push` tag 会在该步骤失败。27.2 gate 按决策「保持门禁不动」由另案补齐，不随 GoReleaser 改造一起修改。`workflow_dispatch` 干跑会跳过此核验，干跑通过不代表 tag 推送可通过。
+> **发布前警告（tag 门禁）**：`.github/workflows/release.yml` 的 `Verify release commit passed the required CI matrix` 步骤只在 `push` tag 时执行，要求默认分支同一提交存在成功的 `ci.yml`（push 事件）运行，且其中同时包含成功的 `quality (go 1.26.x)`、`quality (go stable)`、`cross compile…`、`LO 26.8.x… (gate)`、`LO 27.2.x… (gate)`、`windows smoke…`、`ssh e2e…` 作业。当前 `ci.yml` 的 LibreOffice 矩阵只有 26.8.3.1 与 26.2.7.3（均为 gate），**尚无 27.2.x gate**；在 `ci.yml` 增加 27.2.x gate 并在默认分支跑出成功 CI 前，直接 `git push` tag 会在该步骤失败。27.2 gate 按决策「保持门禁不动」由另案补齐，不随 GoReleaser 改造一起修改。`workflow_dispatch` 干跑会跳过此核验，干跑通过不代表 tag 推送可通过。
 
 ## 3. 发布步骤
 
@@ -124,7 +124,7 @@ go build ./...
 
 ## 5. CI 矩阵与版本回填
 
-> 本节 run 记录为 2026-12-10/12-11 时点的历史基线；2026-12-12 验证分支 run `48945540796`（commit `8e7aec1`）与 2026-12-13 复测见 [compatibility.md](compatibility.md) §7/§8。当前 `ci.yml` 硬门禁为 `quality`（Go 1.26.x / stable）、`cross`、`release-config`（`goreleaser check` / `make release-check`）、`lo-matrix` 26.8.3.1 与 26.2.7.2（gate；均跑稳定性/基准小值冒烟，26.2.7.2 另跑破坏性 step）、`windows-smoke`、`ssh-e2e`（含独立挂载命名空间传输 step）；tag 发布另要求 `LO 27.2.x (gate)`，见 §2/§3。
+> 本节 run 记录为 2026-12-10/12-11 时点的历史基线；2026-12-12 验证分支 run `48945540796`（commit `8e7aec1`）与 2026-12-13 复测见 [compatibility.md](compatibility.md) §7/§8。当前 `ci.yml` 硬门禁为 `quality`（Go 1.26.x / stable）、`cross`、`release-config`（`goreleaser check` / `make release-check`）、`lo-matrix` 26.8.3.1 与 26.2.7.3（均跑稳定性/基准小值冒烟，26.2.7.3 另跑破坏性 step，见[兼容性记录 §1.4](compatibility.md)）、`windows-smoke`、`ssh-e2e`（含独立挂载命名空间传输 step）；tag 发布另要求 `LO 27.2.x (gate)`，见 §2/§3。
 
 | job | 状态 |
 | --- | --- |
@@ -132,10 +132,10 @@ go build ./...
 | `cross`（六平台 `CGO_ENABLED=0` 编译） | 硬门禁 |
 | `release-config`（`goreleaser check` / `make release-check`） | 硬门禁（GoReleaser v2 配置校验，独立 job；不改变 `make check` 依赖与 `lo-matrix` 版本矩阵） |
 | `lo-matrix` 26.8.3.1 | 硬门禁 |
-| `lo-matrix` 26.2.7.2 | 硬门禁（2026-12-10 运行 `48538321165` 实测通过并已回填 `docs/compatibility.md` §1.2）。上游已于 2026-11-30 EOL，待 27.2.0 正式发布后按 A3 切换为 `27.2.x + 26.8.x` |
+| `lo-matrix` 26.2.7.3 | 硬门禁，覆盖范围与历史 26.2.7.2 的区别见[兼容性记录 §1.4](compatibility.md) |
 | `windows-smoke`（Windows 真机冒烟） | 硬门禁，**run `48779221869` 实测通过**（`TestWindowsSmoke` 9.11 s、`TestWindowsSmokeSDKOwnedStaging` 1.41 s、两个 Windows 输出分支用例 PASS）；本机无 Windows 真机 |
 | `ssh-e2e`（真实 sshd + LibreOffice） | 硬门禁，**run `48779221869` 实测通过**（`TestSSHE2E` 2.24 s，四个子路径全 PASS）；本机非 root 无法完成 sshd 沙箱初始化 |
-| `lo-matrix` 26.2.7.2 小值冒烟与破坏性 step | 硬门禁，**run `48779221869` 实测通过**（20 次冒烟 0 失败 + 四通道 BENCH 完成；两个破坏性用例 PASS）。历史首跑 `48776675558` 因 Linux `spawnLO` 未回收 `soffice.bin`（端口 2003 占用）失败，已修复；同版本长稳/基准另在本机 macOS arm64 实测通过，见 `docs/compatibility.md` §2/§3 |
+| `lo-matrix` 26.2.7.3 小值冒烟与破坏性 step | 硬门禁，20 次稳定性转换、四通道基准、重连与任务中途断链用例。26.2.7.2 的历史记录见[兼容性记录 §1.2](compatibility.md) |
 
 2026-12-11 后续 run `48780516774`（commit `a7350a6`）在升级 `actions/cache@v6` / `actions/github-script@v9` 后七作业全绿且无 Node.js 20 弃用告警，Windows MSI 缓存仍命中；最终 run `48782088339`（commit `0e02f01`）修复 `TestCallContextCancel` 的 `-race` 偶发竞态后再次全绿、无 annotations。
 
