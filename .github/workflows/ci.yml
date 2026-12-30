@@ -10,15 +10,15 @@ on:
   workflow_dispatch:
     inputs:
       lo268_url:
-        description: 'Override the 26.8.x Linux tarball URL'
+        description: 'Override the 26.8.x Linux tarball URL (same package, SHA-256 verified)'
         required: false
         default: ''
       lo262_url:
-        description: 'Override the 26.2.x Linux tarball URL'
+        description: 'Override the 26.2.x Linux tarball URL (same package, SHA-256 verified)'
         required: false
         default: ''
       lo_win_url:
-        description: 'Override the 26.8.x Windows MSI URL (windows-smoke)'
+        description: 'Override the 26.8.x Windows MSI URL (same package, SHA-256 verified)'
         required: false
         default: ''
 
@@ -110,32 +110,22 @@ jobs:
         lo:
           - version: '26.8.3.1'
             mode: 'gate'
-            url: 'https://downloadarchive.documentfoundation.org/libreoffice/old/26.8.3.1/deb/x86_64/LibreOffice_26.8.3.1_Linux_x86-64_deb.tar.gz'
+            override: lo268_url
           - version: '26.2.7.2'
             mode: 'gate'
-            url: 'https://downloadarchive.documentfoundation.org/libreoffice/old/26.2.7.2/deb/x86_64/LibreOffice_26.2.7.2_Linux_x86-64_deb.tar.gz'
+            override: lo262_url
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: 'stable'
           cache: false
-      - name: Resolve LibreOffice package URL
-        id: pkg
-        env:
-          LO268_OVERRIDE: ${{ github.event.inputs.lo268_url || '' }}
-          LO262_OVERRIDE: ${{ github.event.inputs.lo262_url || '' }}
-          LO_VERSION: ${{ matrix.lo.version }}
-          LO_URL: ${{ matrix.lo.url }}
-        run: |
-          url="$LO_URL"
-          if [ "$LO_VERSION" = '26.8.3.1' ] && [ -n "$LO268_OVERRIDE" ]; then url="$LO268_OVERRIDE"; fi
-          if [ "$LO_VERSION" = '26.2.7.2' ] && [ -n "$LO262_OVERRIDE" ]; then url="$LO262_OVERRIDE"; fi
-          echo "url=$url" >> "$GITHUB_OUTPUT"
       - name: Install official LibreOffice ${{ matrix.lo.version }}
+        env:
+          LO_URL: ${{ inputs[matrix.lo.override] }}
         run: |
           set -euo pipefail
-          curl -fL --retry 3 --retry-delay 5 -o /tmp/lo.tar.gz "${{ steps.pkg.outputs.url }}"
+          bash .github/scripts/download-libreoffice.sh "${{ matrix.lo.version }}" /tmp/lo.tar.gz
           mkdir -p /tmp/lo-debs
           tar -xzf /tmp/lo.tar.gz -C /tmp/lo-debs
           sudo dpkg -i /tmp/lo-debs/*/DEBS/*.deb || sudo apt-get -f install -y
@@ -291,34 +281,19 @@ jobs:
         with:
           go-version: 'stable'
           cache: false
-      - name: Resolve LibreOffice MSI URL
-        id: pkg
-        shell: bash
-        env:
-          LO_WIN_OVERRIDE: ${{ github.event.inputs.lo_win_url || '' }}
-          LO_VERSION: '26.8.3.1'
-        run: |
-          set -euo pipefail
-          url="https://downloadarchive.documentfoundation.org/libreoffice/old/${LO_VERSION}/win/x86_64/LibreOffice_${LO_VERSION}_Win_x86-64.msi"
-          if [ -n "$LO_WIN_OVERRIDE" ]; then url="$LO_WIN_OVERRIDE"; fi
-          hash=$(printf '%s' "$url" | sha256sum | cut -c1-16)
-          echo "url=$url" >> "$GITHUB_OUTPUT"
-          echo "version=$LO_VERSION" >> "$GITHUB_OUTPUT"
-          echo "hash=$hash" >> "$GITHUB_OUTPUT"
       - name: Restore cached MSI
-        id: msi-cache
+        if: inputs.lo_win_url == ''
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/lo-msi
-          key: lo-msi-${{ steps.pkg.outputs.version }}-${{ steps.pkg.outputs.hash }}
-      - name: Download LibreOffice MSI
-        if: steps.msi-cache.outputs.cache-hit != 'true'
+          key: lo-msi-26.8.3.1-${{ hashFiles('.github/scripts/download-libreoffice.sh') }}
+      - name: Download or verify cached LibreOffice MSI
         shell: bash
+        env:
+          LO_URL: ${{ inputs.lo_win_url }}
         run: |
-          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/lo-msi"
-          curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/lo-msi/LibreOffice.msi" "${{ steps.pkg.outputs.url }}"
-          ls -l "$RUNNER_TEMP/lo-msi"
+          bash .github/scripts/download-libreoffice.sh 26.8.3.1 "$RUNNER_TEMP/lo-msi/LibreOffice.msi"
       - name: Install LibreOffice silently
         shell: pwsh
         run: |
@@ -375,18 +350,12 @@ jobs:
         with:
           go-version: 'stable'
           cache: false
-      - name: Resolve LibreOffice package URL
-        id: pkg
-        env:
-          LO268_OVERRIDE: ${{ github.event.inputs.lo268_url || '' }}
-        run: |
-          url='https://downloadarchive.documentfoundation.org/libreoffice/old/26.8.3.1/deb/x86_64/LibreOffice_26.8.3.1_Linux_x86-64_deb.tar.gz'
-          if [ -n "$LO268_OVERRIDE" ]; then url="$LO268_OVERRIDE"; fi
-          echo "url=$url" >> "$GITHUB_OUTPUT"
       - name: Install LibreOffice, openssh-server and lsof
+        env:
+          LO_URL: ${{ inputs.lo268_url }}
         run: |
           set -euo pipefail
-          curl -fL --retry 3 --retry-delay 5 -o /tmp/lo.tar.gz "${{ steps.pkg.outputs.url }}"
+          bash .github/scripts/download-libreoffice.sh 26.8.3.1 /tmp/lo.tar.gz
           mkdir -p /tmp/lo-debs
           tar -xzf /tmp/lo.tar.gz -C /tmp/lo-debs
           sudo dpkg -i /tmp/lo-debs/*/DEBS/*.deb || sudo apt-get -f install -y
