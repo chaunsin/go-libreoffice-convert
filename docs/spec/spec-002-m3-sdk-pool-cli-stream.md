@@ -241,6 +241,9 @@ Code 枚举（字符串常量）：`CLOSED / WORKER_UNAVAILABLE / UNSUPPORTED_FO
 | `health` | 探测 + 能力非空校验 | 0 健康；4 不健康（1 为用法错误） |
 | `version` | SDK 版本 +（--endpoint 时）Runtime 版本 | 0/2 |
 
+
+> 实现状态补记（2027-01-01）：上表保留 M3 基线。当前 `loctl batch` 接受 `--format` 或 `--filter` 至少其一，实际退出码由 `cmd/loctl/batch.go` 的 `batchExitCode` 决定：全部成功为 `0`、全部文件失败或流中断（`seen < total`）为 `2`、部分失败为 `3`；每个文件的 `OK`/`FAIL` 行及公开错误码写在 **stdout**（非 stderr）。`loctl filters` 已支持筛选参数与 `-o table|csv|json`，参数非法（含已移除的 `plain`）退出 `1`，详见 `docs/prd/prd-001-fr-ac.md` §C.4。另上文中 `lo-convert` 命令名已更名为 `loctl`（不保留旧别名），全局默认启动本地 Standalone 实例、`-e/--endpoint` 仅配合 `--remote` 生效。
+
 CLI 不启动 soffice；与库共用 Options/错误码。
 
 ## 9. 测试与验证

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package main
@@ -73,7 +73,7 @@ func TestNoInternalImports(t *testing.T) {
 	fset := token.NewFileSet()
 
 	for _, name := range files {
-		src, err := os.ReadFile(name) //nolint:gosec // name comes from Glob over the package directory.
+		src, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}

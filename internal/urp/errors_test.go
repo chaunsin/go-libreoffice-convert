@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package urp
@@ -6,6 +6,8 @@ package urp
 import (
 	"errors"
 	"testing"
+
+	"github.com/chaunsin/go-libreoffice-convert/internal/unotype"
 )
 
 func TestMarkProtocol(t *testing.T) {
@@ -62,5 +64,17 @@ func TestRemoteExceptionNonAnyMarkedProtocol(t *testing.T) {
 
 	if _, ok := errors.AsType[*RemoteError](err); ok {
 		t.Fatalf("non-any exception = %T, must not be *RemoteError", err)
+	}
+}
+
+func TestRemoteErrorString(t *testing.T) {
+	typ := &unotype.Type{Class: unotype.ClassException, Name: "com.sun.star.io.IOException"}
+
+	if got := (&RemoteError{Type: typ}).Error(); got != "urp: remote com.sun.star.io.IOException" {
+		t.Fatalf("Error() = %q", got)
+	}
+
+	if got := (&RemoteError{Type: typ, Message: "disk full"}).Error(); got != "urp: remote com.sun.star.io.IOException: disk full" {
+		t.Fatalf("Error() = %q", got)
 	}
 }

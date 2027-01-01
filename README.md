@@ -60,7 +60,7 @@ If you skip the Makefile and run `go build` or `go install ...@version` directly
 
 ## Quick Start
 
-Standalone is the default, so you don't have to start LibreOffice yourself. As long as LibreOffice is installed on the machine (set `LO_EXECUTABLE` to the `soffice` path if it's somewhere non-standard), the SDK starts a headless instance for you and cleans it up when you close the client.
+Standalone is the default, so you don't have to start LibreOffice yourself. As long as LibreOffice is installed on the machine, the SDK starts a headless instance for you and cleans it up when you close the client. If it's installed somewhere non-standard, point `LO_EXECUTABLE` to the `soffice` executable path. When `StandaloneConfig.Executable` is empty, discovery tries in order: `LO_EXECUTABLE` → `SOFFICE` (fallback environment variable, used if unset or not pointing to a runnable `soffice` in `LO_EXECUTABLE`) → `soffice` on `PATH` → OS default install directories. Both environment variables apply to Standalone mode only; an explicit `StandaloneConfig.Executable` takes precedence over them and fails immediately if invalid.
 
 ```go
 package main
@@ -149,10 +149,10 @@ loctl -v
 A few things worth knowing:
 
 - Global flags (`--remote`, `--endpoint`, `--timeout`, SSH flags, etc.) go **before** the subcommand. Run `loctl help <command>` to see all flags for a subcommand.
-- `--endpoint` takes `host:port` or `pipe://NAME`. It defaults to `127.0.0.1:2002` and can be overridden with `LO_ENDPOINT`. `--timeout` defaults to `90s`.
+- `--endpoint` takes `host:port` or `pipe://NAME`. It only applies with `--remote` (ignored in standalone mode), defaults to `127.0.0.1:2002` and can be overridden with `LO_ENDPOINT`. `--timeout` defaults to `90s`.
 - For SSH, pass these together: `--remote --ssh-address HOST:22 --ssh-user USER --ssh-key FILE --ssh-known-hosts FILE`. Add `--transfer-files` when the two hosts don't share a filesystem.
 - Try not to put passwords directly on the command line, where they end up in shell history and process lists. Use `-P`/`--password-file` (the file must be `0600`): `convert` reads its first line (falling back to `LO_PASSWORD` if you pass no password flag or file), `batch` reads one password per line in file order, and `-` reads from stdin. Passwords go only to the LibreOffice process that decrypts the file (local, or remote over `--remote`/SSH) — never to disk or logs.
-- `serve` listens on loopback only and caps each request's input and output at 64 MiB each. `--workers` sets the number of local LibreOffice processes (default 1).
+- `serve` listens on loopback only and caps each request's input and output at 64 MiB each. `--workers` sets the number of local LibreOffice processes in standalone mode (default 1); passing it explicitly with `--remote` fails with exit code 1.
 
 Exit codes:
 
@@ -160,8 +160,8 @@ Exit codes:
 | --- | --- |
 | 0 | Success |
 | 1 | Bad flags or configuration |
-| 2 | Conversion or output failed |
-| 3 | Some files in a batch failed |
+| 2 | Conversion or output failed (for `batch`: all files failed or stream interrupted) |
+| 3 | Only some files in a `batch` failed (partial failure) |
 | 4 | Health check unhealthy (`health` subcommand only) |
 
 ## Advanced Usage

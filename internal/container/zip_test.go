@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package container
@@ -63,7 +63,7 @@ func TestZipWithinLimit(t *testing.T) {
 			t.Fatalf("write fixture: %v", err)
 		}
 
-		f, err := os.Open(path) //nolint:gosec // path is a t.TempDir output of this test
+		f, err := os.Open(path)
 		if err != nil {
 			t.Fatalf("open fixture: %v", err)
 		}
@@ -82,7 +82,7 @@ func TestZipWithinLimit(t *testing.T) {
 			t.Fatalf("write fixture: %v", err)
 		}
 
-		f, err := os.Open(path) //nolint:gosec // path is a t.TempDir output of this test
+		f, err := os.Open(path)
 		if err != nil {
 			t.Fatalf("open fixture: %v", err)
 		}
@@ -99,7 +99,7 @@ func TestZipWithinLimit(t *testing.T) {
 			t.Fatalf("write fixture: %v", err)
 		}
 
-		f, err := os.Open(path) //nolint:gosec // path is a t.TempDir output of this test
+		f, err := os.Open(path)
 		if err != nil {
 			t.Fatalf("open fixture: %v", err)
 		}
@@ -157,7 +157,7 @@ func TestOpenBoundedZipRejectsSpoofedEntryCount(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	f, err := os.Open(path) //nolint:gosec // path is inside t.TempDir()
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -235,7 +235,7 @@ func eocdFile(t *testing.T, entries uint16, cdSize uint32, comment []byte) (*os.
 		t.Fatalf("write fixture: %v", err)
 	}
 
-	f, err := os.Open(path) //nolint:gosec // path is a t.TempDir output of this test
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatalf("open fixture: %v", err)
 	}

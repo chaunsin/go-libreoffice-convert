@@ -1,9 +1,10 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package worker
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,53 @@ func TestValidateEndpointsDuplicateNormalization(t *testing.T) {
 			for i := range got {
 				if got[i] != tc.endpoints[i] {
 					t.Fatalf("endpoint %d = %q, want original %q", i, got[i], tc.endpoints[i])
+				}
+			}
+		})
+	}
+}
+
+func TestValidateEndpointsPipeCase(t *testing.T) {
+	cases := []struct {
+		name      string
+		endpoints []string
+		wantDup   bool
+	}{
+		{
+			name:      "identical pipe names are duplicates",
+			endpoints: []string{"pipe://LOPipe", "pipe://LOPipe"},
+			wantDup:   true,
+		},
+		{
+			name:      "case-different pipe names collide only on Windows",
+			endpoints: []string{"pipe://LOPipe", "pipe://lopipe"},
+			wantDup:   runtime.GOOS == "windows",
+		},
+		{
+			name:      "case-different pipe names with whitespace are duplicates on Windows",
+			endpoints: []string{" pipe://LOPipe ", "pipe://lopipe"},
+			wantDup:   runtime.GOOS == "windows",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ValidateEndpoints(tc.endpoints)
+			if tc.wantDup {
+				if err == nil || !strings.Contains(err.Error(), "duplicate endpoint") {
+					t.Fatalf("ValidateEndpoints(%v) = %v, %v, want duplicate error", tc.endpoints, got, err)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("ValidateEndpoints(%v): %v", tc.endpoints, err)
+			}
+
+			trimmed := []string{strings.TrimSpace(tc.endpoints[0]), strings.TrimSpace(tc.endpoints[1])}
+			for i := range got {
+				if got[i] != trimmed[i] {
+					t.Fatalf("pipe spelling not preserved: got %q, want %q", got[i], trimmed[i])
 				}
 			}
 		})

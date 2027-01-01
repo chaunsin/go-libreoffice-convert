@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package main
@@ -168,7 +168,7 @@ func openPasswordFile(path string) (*os.File, error) {
 			expanded, info.Mode().Perm(), expanded)
 	}
 
-	f, err := os.Open(expanded) //nolint:gosec // path is the operator-provided password file.
+	f, err := os.Open(expanded)
 	if err != nil {
 		return nil, fmt.Errorf("open password file: %w", err)
 	}

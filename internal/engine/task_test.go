@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package engine
@@ -671,7 +671,7 @@ func writeZip(t *testing.T, entries map[string]string) string {
 
 	path := filepath.Join(t.TempDir(), "doc.zip")
 
-	f, err := os.Create(path) //nolint:gosec // path is a t.TempDir output of this test.
+	f, err := os.Create(path)
 	if err != nil {
 		t.Fatalf("create zip: %v", err)
 	}

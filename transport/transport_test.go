@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package transport
@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -58,7 +59,7 @@ func TestTCPDialInvalidAddress(t *testing.T) {
 			}
 
 			wantPrefix := "transport: tcp dial " + tc.addr + ": "
-			if len(err.Error()) < len(wantPrefix) || err.Error()[:len(wantPrefix)] != wantPrefix {
+			if !strings.HasPrefix(err.Error(), wantPrefix) {
 				t.Fatalf("expected error prefix %q, got %q", wantPrefix, err.Error())
 			}
 		})

@@ -6,7 +6,7 @@
 
 公共 SDK 是根包 `loconvert`（`import loconvert "github.com/chaunsin/go-libreoffice-convert"`）。`New` 校验配置 → 启动所选 Runtime → 经 Runtime 的 Transport 连接引擎 → 捕获 LibreOffice 版本与首次能力快照（探测失败**明确报错**，AC-023）。`Close` 幂等：Standalone 只关闭自有进程，Remote 只关闭连接。
 
-`New(opts...)` 以 `context.Background()` 启动，不可取消；需要约束或取消启动过程（Runtime 启动、逐端点拨号、首次能力探测）时用 `NewWithContext(ctx, opts...)`：`ctx` 取消或到期即释放已获取的资源并返回错误（公共码分别为 `CONVERSION_CANCELED` / `CONVERSION_TIMEOUT`，启动期 SSH/配置哨兵保留 `SSH_AUTH_FAILED`/`SSH_HOST_KEY_INVALID`/`SSH_FORWARD_FAILED`/`INVALID_CONFIG` 专属码，其他拨号失败归 `UNO_CONNECT_FAILED`；`TRANSPORT_DIAL_FAILED` 仅在转换期产生）。两者其余行为一致。
+`New(opts...)` 以 `context.Background()` 启动，不可取消；需要约束或取消启动过程（Runtime 启动、逐端点拨号、首次能力探测）时用 `NewWithContext(ctx, opts...)`：`ctx` 取消或到期即释放已获取的资源并返回错误（公共码分别为 `CONVERSION_CANCELED` / `CONVERSION_TIMEOUT`，启动期 SSH/配置哨兵保留 `SSH_AUTH_FAILED`/`SSH_HOST_KEY_INVALID`/`SSH_FORWARD_FAILED`/`INVALID_CONFIG` 专属码；其余未特判的启动期失败兜底码按模式区分：`ModeStandalone` 归 `PROCESS_START_FAILED`，`ModeRemote` 归 `UNO_CONNECT_FAILED`。`TRANSPORT_DIAL_FAILED` 仅在转换期非传输哨兵的网络拨号 `OpError` 失败产生）。两者其余行为一致。
 
 ```go
 // Standalone：SDK 发现/启动/管理本机 LibreOffice（仅 loopback、仅自有进程）
@@ -14,7 +14,7 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
     Mode: loconvert.ModeStandalone,
     Standalone: loconvert.StandaloneConfig{
         WorkerCount: 2,
-        // Executable 留空时自动探测 soffice，可用 LO_EXECUTABLE 覆盖
+        // Executable 留空时依次按 LO_EXECUTABLE → SOFFICE → PATH → 系统默认目录探测 soffice（仅 Standalone）
     },
     Pool:    loconvert.PoolConfig{MaxWorkers: 2, QueueSize: 64},
     Timeout: loconvert.TimeoutConfig{TaskTimeout: 90 * time.Second},

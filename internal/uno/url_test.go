@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package uno
@@ -256,16 +256,18 @@ func TestParseURLValuesAreNotCharsetValidated(t *testing.T) {
 	// end of descriptor, so these values are legal despite not being RFC 2396
 	// characters. Rejecting them would refuse URLs LibreOffice accepts.
 	for _, value := range []string{"bad host", "a#b", "[::1]", "<x>", `a\b`, "a|b", "a%b"} {
-		raw := "uno:socket,host=" + value + ",port=2002;urp;StarOffice.ComponentContext"
+		t.Run(value, func(t *testing.T) {
+			raw := "uno:socket,host=" + value + ",port=2002;urp;StarOffice.ComponentContext"
 
-		u, err := ParseURL(raw)
-		if err != nil {
-			t.Fatalf("ParseURL(%q): %v", raw, err)
-		}
+			u, err := ParseURL(raw)
+			if err != nil {
+				t.Fatalf("ParseURL(%q): %v", raw, err)
+			}
 
-		if got := u.Connection.Param("host"); got != value {
-			t.Errorf("ParseURL(%q) host = %q, want %q", raw, got, value)
-		}
+			if got := u.Connection.Param("host"); got != value {
+				t.Errorf("ParseURL(%q) host = %q, want %q", raw, got, value)
+			}
+		})
 	}
 }
 
@@ -314,19 +316,21 @@ func TestSocketAddrHostDefault(t *testing.T) {
 		{"uno:socket,host=example.com,port=2002;urp;Obj", "example.com:2002"},
 	}
 	for _, c := range cases {
-		u, err := ParseURL(c.raw)
-		if err != nil {
-			t.Fatalf("ParseURL(%q): %v", c.raw, err)
-		}
+		t.Run(c.raw, func(t *testing.T) {
+			u, err := ParseURL(c.raw)
+			if err != nil {
+				t.Fatalf("ParseURL(%q): %v", c.raw, err)
+			}
 
-		addr, err := u.SocketAddr()
-		if err != nil {
-			t.Fatalf("SocketAddr(%q): %v", c.raw, err)
-		}
+			addr, err := u.SocketAddr()
+			if err != nil {
+				t.Fatalf("SocketAddr(%q): %v", c.raw, err)
+			}
 
-		if addr != c.want {
-			t.Errorf("SocketAddr(%q) = %q, want %q", c.raw, addr, c.want)
-		}
+			if addr != c.want {
+				t.Errorf("SocketAddr(%q) = %q, want %q", c.raw, addr, c.want)
+			}
+		})
 	}
 }
 
@@ -340,19 +344,21 @@ func TestSocketAddrCanonicalPort(t *testing.T) {
 		{"uno:socket,host=127.0.0.1,port=080;urp;Obj", "127.0.0.1:80"},
 	}
 	for _, c := range cases {
-		u, err := ParseURL(c.raw)
-		if err != nil {
-			t.Fatalf("ParseURL(%q): %v", c.raw, err)
-		}
+		t.Run(c.raw, func(t *testing.T) {
+			u, err := ParseURL(c.raw)
+			if err != nil {
+				t.Fatalf("ParseURL(%q): %v", c.raw, err)
+			}
 
-		addr, err := u.SocketAddr()
-		if err != nil {
-			t.Fatalf("SocketAddr(%q): %v", c.raw, err)
-		}
+			addr, err := u.SocketAddr()
+			if err != nil {
+				t.Fatalf("SocketAddr(%q): %v", c.raw, err)
+			}
 
-		if addr != c.want {
-			t.Errorf("SocketAddr(%q) = %q, want %q", c.raw, addr, c.want)
-		}
+			if addr != c.want {
+				t.Errorf("SocketAddr(%q) = %q, want %q", c.raw, addr, c.want)
+			}
+		})
 	}
 }
 

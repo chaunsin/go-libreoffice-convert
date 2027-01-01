@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 // Package worker schedules conversion work across one Worker per LibreOffice
@@ -29,7 +29,7 @@ var (
 	ErrExhausted = errors.New("pool: no usable worker")
 )
 
-// Stats is a point-in-time observability snapshot of the worker.
+// Stats is a point-in-time observability snapshot of the pool.
 type Stats struct {
 	Idle, Busy, Unhealthy, Reconnecting, Removed int
 	// Reconnects counts successful reconnections since pool creation.
@@ -235,8 +235,10 @@ func (p *Pool) Release(w *Worker) {
 	p.signalChange()
 }
 
-// Drain removes a busy worker from service and lets the health checker
-// arbitrate whether it comes back (FR-08: any failure release lands here).
+// Drain marks a busy or idle worker unhealthy and lets the health checker
+// arbitrate whether it recovers. Per FR-08, callers route only non-reusable
+// failures (protocol, connection, timeout, cleanup) here; reusable request
+// failures go back through Release.
 func (p *Pool) Drain(w *Worker) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -256,10 +258,12 @@ func (p *Pool) Drain(w *Worker) {
 	}
 }
 
-// Capabilities returns a healthy worker together with its cached capability
-// snapshot, or (nil, nil) when no worker is currently available. The worker
-// identity matters to callers that surface the endpoint and connection time
-// alongside the snapshot (FR-14).
+// Capabilities returns the first idle or busy worker together with its cached
+// capability snapshot, or (nil, nil) when no worker is in idle or busy state.
+// The worker is not leased by this call and may be busy; its snapshot may be
+// nil before capabilities have been loaded. The worker identity matters to
+// callers that surface the endpoint and connection time alongside the
+// snapshot (FR-14).
 func (p *Pool) Capabilities() (*Worker, *uno.Capabilities) {
 	p.mu.Lock()
 
@@ -438,7 +442,8 @@ func (p *Pool) removeIdle(w *Worker) {
 }
 
 // healthLoop periodically arbitrates drained workers and probes idle ones
-// (A9: period 10s, single probe timeout 5s, three consecutive failures).
+// (A9 defaults: period 10s, single probe timeout 5s, three consecutive
+// failures, configurable via Config.HealthCheck*).
 func (p *Pool) healthLoop() {
 	defer close(p.healthDone)
 
@@ -548,6 +553,9 @@ func (p *Pool) probe(w *Worker) {
 // already handled: true means the worker was outside Idle/Unhealthy (skipped
 // here) or a restart was started; false means the worker was probeable and no
 // restart was requested, so probe should continue with its normal check.
+// RecycleProcess errors (restart == nil) intentionally degrade best-effort (5.3):
+// non-canceled errors log a WARN and no restart is triggered, so probe continues
+// with the normal UNO session check rather than failing worker health.
 func (p *Pool) checkProcessMemory(ctx context.Context, w *Worker) bool {
 	p.mu.Lock()
 	if state := w.State(); state != StateIdle && state != StateUnhealthy {

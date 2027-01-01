@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package urp
@@ -96,5 +96,31 @@ func BenchmarkFrame(b *testing.B) {
 		}
 
 		out.release()
+	}
+}
+
+func TestFrameHeader(t *testing.T) {
+	body := []byte{1, 2, 3}
+
+	out, err := frame(body)
+	if err != nil {
+		t.Fatalf("frame: %v", err)
+	}
+	defer out.release()
+
+	if len(out.data) != 11 {
+		t.Fatalf("frame length = %d, want 11", len(out.data))
+	}
+
+	if got := binary.BigEndian.Uint32(out.data[0:4]); got != 3 {
+		t.Fatalf("block size = %d, want 3", got)
+	}
+
+	if got := binary.BigEndian.Uint32(out.data[4:8]); got != 1 {
+		t.Fatalf("message count = %d, want 1", got)
+	}
+
+	if !bytes.Equal(out.data[8:], body) {
+		t.Fatalf("body = %v, want %v", out.data[8:], body)
 	}
 }

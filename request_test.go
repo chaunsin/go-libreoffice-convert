@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package loconvert
@@ -397,7 +397,7 @@ func TestToConverterRequestTypedFields(t *testing.T) {
 		}
 	})
 
-	t.Run("typed fields", func(t *testing.T) {
+	t.Run("explicit bool pointers", func(t *testing.T) {
 		req := &Request{
 			InputPath:    "in.docx",
 			OutputPath:   "out.pdf",
@@ -415,7 +415,7 @@ func TestToConverterRequestTypedFields(t *testing.T) {
 		}
 
 		if creq.Password != "typed-secret" || creq.FilterName != "typed_filter" || creq.Timeout != 2*time.Second {
-			t.Fatalf("typed fields did not win: %+v", creq)
+			t.Fatalf("typed string fields were not mapped: %+v", creq)
 		}
 
 		if !creq.Overwrite {

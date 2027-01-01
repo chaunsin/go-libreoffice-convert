@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package main
@@ -36,10 +36,12 @@ type serveConverter interface {
 
 func serveUsage() {
 	fmt.Fprintln(os.Stderr, "Usage: loctl serve [--listen IP:port] [--workers N]\n"+
-		"--workers starts N local LibreOffice processes (standalone only, default 1).\n"+
+		"--listen defaults to 127.0.0.1:8080; the listener must be loopback.\n"+
+		"--workers starts N local LibreOffice processes (standalone only, default 1;\n"+
+		"passing --workers explicitly with --remote exits 1).\n"+
 		"POST /v1/convert?format=pdf accepts a document as the raw request body.\n"+
 		"GET /healthz reports availability. GET /metrics exposes Prometheus metrics.\n"+
-		"The listener must be loopback. Input and output are limited to 64 MiB.")
+		"Input and output are limited to 64 MiB.")
 }
 
 func cmdServe(ctx context.Context, args []string, cfg *loconvert.Config) int {

@@ -9,6 +9,8 @@
 
 > **命名前提说明**：需求原文中的 `glctl` 按笔误处理。仓库现行 CLI 名称为 **`loctl`**（依据 `prd-004` 由 `lo-convert` 更名而来，且明确不保留旧命令别名），本 PRD 全文命令均为 `loctl`，不新增 `glctl` 二进制、别名或软链接。若确有改名意图请在评审时提出。
 
+> **实现状态补记（2027-01-01）**：正文保留为决策时基线，不改写原 FR/AC 文本。实施时精简结果与本文正文的差异已在 `docs/prd/prd-001-fr-ac.md` §C.4 登记：`-o/--output` 实际合法值为 `table`/`csv`/`json` 三种（默认 `table`），原规划的 `plain` 格式在落地时已移除，传入 `-o plain` 按参数非法报错退出 `1`；表格/CSV/JSON 渲染内联于 `cmd/loctl/filters.go` 的 `renderFilters`（经 `writeFiltersOutput` 调用，辅以 `filterRow`/`filterFlags`），未拆分为独立的 `renderPlain` 函数。凡本文涉及 `plain` 取值、`plain` 专属 AC 子项（如 AC-302/AC-304/AC-316 等中的 `plain` 部分）或 `renderPlain` 的指导，均以精简后实现与 §C.4 为准；其余筛选维度、stdout/stderr 分离、`-o json`/`csv` 导出与退出码契约不变。
+
 ## 1. 背景与目标
 
 `loctl filters`（别名 `capabilities`）是使用者查询当前 LibreOffice Runtime 导入/导出能力、确定 `convert`/`batch` 的 `-f/--format` 与 `-n/--filter` 参数的可发现性入口（PRD-001 FR-11 / AC-011）。实测 LO 26.8.3.1 返回约 **252 个 Filter**。

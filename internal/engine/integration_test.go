@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package engine
@@ -34,6 +34,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chaunsin/go-libreoffice-convert/internal/container"
 	"github.com/chaunsin/go-libreoffice-convert/internal/interaction"
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
 	"github.com/chaunsin/go-libreoffice-convert/internal/worker"
@@ -920,6 +921,147 @@ func TestIntegrationDifferentPasswordsStream(t *testing.T) {
 	}
 }
 
+// TestIntegrationProbeRealLOContainers records the W8 measured matrix. The
+// important negative case is a plain legacy .doc: it is an OLE2 compound file,
+// which the old 8-byte magic sniff misclassified as encrypted. An encrypted
+// legacy .doc also has no EncryptionInfo stream (Word uses its own encryption),
+// so the probe correctly leaves it to the interaction channel — that is why the
+// CFB check is only a degradation path, never the primary evidence (SPEC §6.3).
+func TestIntegrationProbeRealLOContainers(t *testing.T) {
+	endpoint := testEndpoint(t)
+	dir := t.TempDir()
+
+	s, ctx, done := realOfficeSession(t, endpoint)
+	defer done()
+
+	cases := []struct {
+		name, file, filter, password string
+		want                         bool
+	}{
+		{"plain-legacy-doc", "plain.doc", "MS Word 97", "", false},
+		{"encrypted-legacy-doc", "enc.doc", "MS Word 97", "secret", false},
+		{"plain-ooxml", "plain.docx", "Office Open XML Text", "", false},
+		{"encrypted-ooxml", "enc.docx", "Office Open XML Text", "secret", true},
+		{"plain-odf", "plain.odt", "writer8", "", false},
+		{"encrypted-odf", "enc.odt", "writer8", "secret", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := storeRealContainer(ctx, t, s, dir, tc.file, tc.filter, tc.password)
+
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			start := time.Now()
+			got := container.ProbeEncrypted(path)
+			elapsed := time.Since(start)
+
+			if got != tc.want {
+				t.Fatalf("ProbeEncrypted(%s) = %v, want %v", tc.file, got, tc.want)
+			}
+
+			t.Logf("W8 probe: file=%s size=%d elapsed=%v encrypted=%v", tc.file, info.Size(), elapsed, got)
+		})
+	}
+}
+
+// TestIntegrationCorruptLegacyDocIsIO is the AC-038 regression: a truncated
+// legacy .doc keeps the OLE2 magic but has no directory chain. The old sniff
+// reported ENCRYPTED_DOCUMENT; the bounded CFB directory walk finds no
+// EncryptionInfo/EncryptedPackage, so the load failure stays IO.
+func TestIntegrationCorruptLegacyDocIsIO(t *testing.T) {
+	endpoint := testEndpoint(t)
+	dir := t.TempDir()
+
+	s, ctx, done := realOfficeSession(t, endpoint)
+	defer done()
+
+	path := storeRealContainer(ctx, t, s, dir, "corrupt.doc", "MS Word 97", "")
+
+	done() // close the fixture session before starting the converter pool
+
+	if err := os.Truncate(path, 512); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+
+	if container.ProbeEncrypted(path) {
+		t.Fatal("truncated legacy .doc must not be probed as encrypted")
+	}
+
+	convCtx, cancel := convertCtx()
+	defer cancel()
+
+	res, err := newConverterForTest(t).Convert(convCtx, encryptedRequest(path, filepath.Join(dir, "out.pdf"), ""))
+	if err == nil && res.Err == nil {
+		t.Fatal("truncated .doc unexpectedly converted")
+	}
+
+	// Deterministic request-level failures surface as a call-level error,
+	// others through Result.Err; both carry the *Error classification.
+	classified := err
+	if classified == nil {
+		classified = res.Err
+	}
+
+	cerr, ok := errors.AsType[*Error](classified)
+	if !ok {
+		t.Fatalf("err = %v, want *Error", classified)
+	}
+
+	if cerr.Code != CodeIO {
+		t.Fatalf("code = %s, want IO (not ENCRYPTED_DOCUMENT); err %v", cerr.Code, classified)
+	}
+}
+
+// TestIntegrationEncryptedLegacyDocViaInteraction covers the CFB probe's blind
+// spot: Word-97 encryption is only discoverable through the interaction
+// channel. With a policy injected, the password request is observed and the
+// conversion succeeds.
+func TestIntegrationEncryptedLegacyDocViaInteraction(t *testing.T) {
+	endpoint := testEndpoint(t)
+	dir := t.TempDir()
+
+	s, ctx, done := realOfficeSession(t, endpoint)
+	defer done()
+
+	path := storeRealContainer(ctx, t, s, dir, "enc-legacy.doc", "MS Word 97", "secret")
+	if container.ProbeEncrypted(path) {
+		t.Fatal("encrypted legacy .doc is not expected to carry EncryptionInfo")
+	}
+
+	policy := &recordingPolicy{password: "secret"}
+	c := newConverterForTestWithPolicy(t, policy)
+
+	convCtx, cancel := convertCtx()
+	defer cancel()
+
+	out := filepath.Join(dir, "out.pdf")
+	req := encryptedRequest(path, out, "")
+	req.InteractionHandler = policy
+
+	res, err := c.Convert(convCtx, req)
+	if err != nil || res.Err != nil {
+		t.Fatalf("convert encrypted .doc via interaction: err=%v res.Err=%v", err, res.Err)
+	}
+
+	assertPDF(t, out)
+
+	found := false
+
+	for _, ev := range policy.events {
+		if interaction.IsPasswordEvent(ev.Type) {
+			found = true
+		}
+	}
+
+	if !found {
+		t.Fatalf("no password request observed: %+v", policy.events)
+	}
+}
+
 // encryptedFixtures creates one ODF and one OOXML encrypted document with
 // different passwords, plus the path of the plain DOCX fixture.
 func encryptedFixtures(t *testing.T, endpoint, dir string) (string, string, string) {
@@ -1146,7 +1288,7 @@ func spawnLO(t *testing.T, endpoint string) {
 func assertPDF(t *testing.T, path string) {
 	t.Helper()
 
-	magic, err := os.ReadFile(path) //nolint:gosec // path is a t.TempDir output of this test.
+	magic, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read output: %v", err)
 	}
@@ -1230,7 +1372,7 @@ func newEncryptedFixtureWith(t *testing.T, endpoint, path, password, filter stri
 		t.Fatalf("close fixture document: %v", err)
 	}
 
-	if _, err := os.Stat(path); err != nil { //nolint:gosec // path is a t.TempDir output of this test.
+	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("fixture missing after store: %v", err)
 	}
 }
@@ -1260,7 +1402,7 @@ func corruptZipFixture(t *testing.T, path string) {
 		t.Fatalf("zip close: %v", err)
 	}
 
-	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil { //nolint:gosec // path is a t.TempDir output of this test.
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
 		t.Fatalf("write fixture: %v", err)
 	}
 }
@@ -1294,4 +1436,57 @@ func testEndpoint(t *testing.T) string {
 	t.Skipf("%s=%q is not a host:port or a UNO URL", testEndpointEnv, raw)
 
 	return ""
+}
+
+// storeRealContainer asks a live office to write one document so the probe is
+// exercised against genuine containers rather than hand-crafted byte layouts.
+func storeRealContainer(ctx context.Context, t *testing.T, s *uno.Session, dir, name, filter, password string) string {
+	t.Helper()
+
+	doc, err := s.LoadComponent(ctx, "private:factory/swriter", []any{
+		uno.PropertyValueOf("Hidden", unoBool(true)),
+	})
+	if err != nil {
+		t.Fatalf("%s: create writer document: %v", name, err)
+	}
+
+	path := filepath.Join(dir, name)
+
+	fileURL, err := uno.FileURL(path)
+	if err != nil {
+		t.Fatalf("%s: file url: %v", name, err)
+	}
+
+	props := []any{
+		uno.PropertyValueOf("FilterName", unoString(filter)),
+		uno.PropertyValueOf("Overwrite", unoBool(true)),
+	}
+	if password != "" {
+		props = append(props, uno.PropertyValueOf("Password", unoString(password)))
+	}
+
+	if err := storeToURL(ctx, doc, fileURL, props); err != nil {
+		_ = closeDocument(doc, testLogger())
+
+		t.Fatalf("%s: store: %v", name, err)
+	}
+
+	if err := closeDocument(doc, testLogger()); err != nil {
+		t.Fatalf("%s: close: %v", name, err)
+	}
+	return path
+}
+
+func realOfficeSession(t *testing.T, endpoint string) (*uno.Session, context.Context, context.CancelFunc) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	url := fmt.Sprintf("uno:socket,host=127.0.0.1,port=%s;urp;StarOffice.ComponentContext", portOf(endpoint))
+
+	s, err := uno.Dial(ctx, url, testLogger())
+	if err != nil {
+		cancel()
+		t.Fatalf("uno.Dial: %v", err)
+	}
+	return s, ctx, func() { _ = s.Close(); cancel() }
 }

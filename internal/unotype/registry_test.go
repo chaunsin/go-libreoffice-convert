@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package unotype
@@ -124,9 +124,11 @@ func TestLookupUnknownName(t *testing.T) {
 func TestLookupRejectsSequenceOfVoidAndException(t *testing.T) {
 	// unmarshal.cxx:170-191 rejects sequences of void or exception.
 	for _, name := range []string{"[]void", "[]com.sun.star.uno.Exception", "[][]com.sun.star.uno.RuntimeException"} {
-		if _, err := NewRegistry().Lookup(name); err == nil {
-			t.Fatalf("Lookup(%q) accepted, want error", name)
-		}
+		t.Run(name, func(t *testing.T) {
+			if _, err := NewRegistry().Lookup(name); err == nil {
+				t.Fatalf("Lookup(%q) accepted, want error", name)
+			}
+		})
 	}
 }
 

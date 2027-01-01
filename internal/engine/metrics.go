@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package engine
@@ -11,8 +11,10 @@ import (
 // Metrics is a cumulative counter snapshot for benchmarking and resource
 // monitoring (AC-030). Counters are monotonic from Converter start; the
 // TempFilesLive/TempBytesLive pair reports the current staging state.
-// Reading Metrics does not take a consistent snapshot across fields: each
-// field is an independent atomic read.
+// Reading Metrics does not take a consistent snapshot across fields: counters
+// use atomic reads, TempFilesLive/TempBytesLive are read under the staging lock,
+// pool worker counts are read under the pool lock, and QueueDepth is the current
+// channel length.
 type Metrics struct {
 	// TasksStarted counts every task that entered the run pipeline.
 	TasksStarted uint64

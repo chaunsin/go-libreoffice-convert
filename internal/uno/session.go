@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package uno
@@ -39,8 +39,8 @@ type Transport interface {
 
 // exporter is the optional capability of a transport that can host exported
 // objects (client objects the peer calls back into). *urp.Conn satisfies it;
-// scripted test peers need not. Session.Export/Unexport no-op on peers without
-// it, preserving the pre-M6 single-direction behavior.
+// scripted test peers need not. Session.Unexport is a no-op on peers without it,
+// so cleanup is unconditional, whereas Session.Export returns an error.
 type exporter interface {
 	Export(obj urp.ExportedObject) (string, error)
 	Unexport(oid string)
@@ -142,8 +142,8 @@ func (s *Session) Unexport(oid string) {
 }
 
 // RawConn returns the underlying *urp.Conn when the session is backed by a real
-// URP connection, else nil. The interaction handler uses it to issue the
-// reverse getRequest/getContinuations/select calls and deferred replies.
+// URP connection, else nil. Callers use it for pre-dispatch connection checks
+// (such as TerminalError) and to pass the connection to interaction.NewInteraction.
 func (s *Session) RawConn() *urp.Conn {
 	c, _ := s.conn.(*urp.Conn)
 	return c

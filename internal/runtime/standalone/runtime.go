@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 // Package standalone implements the default run mode: the SDK discovers,
@@ -30,7 +30,8 @@ var (
 
 // Config mirrors the public loconvert.StandaloneConfig (design.md §8.4).
 type Config struct {
-	Executable  string
+	Executable string
+	// WorkerCount is the number of local LibreOffice processes; <= 0 defaults to 1.
 	WorkerCount int
 	// RuntimeDir is the base directory for the per-runtime session-* directory
 	// holding every worker's profile, tmp and logs. When empty (and ProfileDir
@@ -38,11 +39,16 @@ type Config struct {
 	RuntimeDir string
 	// ProfileDir takes precedence over RuntimeDir as the base directory for the
 	// per-runtime session-* directory when non-empty.
-	ProfileDir      string
-	StartupTimeout  time.Duration
+	ProfileDir string
+	// StartupTimeout bounds worker startup; <= 0 defaults to 30s.
+	StartupTimeout time.Duration
+	// ShutdownTimeout bounds graceful shutdown waits; <= 0 defaults to 10s.
 	ShutdownTimeout time.Duration
-	RestartLimit    int
-	RestartBackoff  time.Duration
+	// RestartLimit caps cumulative restarts after unexpected worker exits; <= 0
+	// defaults to 3 (0 does not disable restarts).
+	RestartLimit int
+	// RestartBackoff is the pause before each restart attempt; <= 0 defaults to 1s.
+	RestartBackoff time.Duration
 	// Logger receives supervision events (restart failures, limit exhaustion);
 	// nil means slog.Default().
 	Logger *slog.Logger
@@ -225,7 +231,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 		}
 
 		r.wg.Go(func() {
-			r.supervise(w) //nolint:gosec // G118: supervision is runtime-scoped (stopCh), deliberately outliving the startup context.
+			r.supervise(w)
 		})
 		r.mu.Unlock()
 	}

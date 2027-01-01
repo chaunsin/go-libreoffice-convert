@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 // Package engine is the internal conversion engine over URP (FR-03~FR-20):
@@ -137,8 +137,9 @@ func NewWithContext(ctx context.Context, opts ...Option) (*Converter, error) {
 
 // Close is idempotent. It stops the health machinery and closes every
 // session. In-flight conversions are not waited on; their UNO calls fail with
-// connection errors once the sessions close. Every entry point returns
-// ErrClosed after Close.
+// connection errors once the sessions close. Conversion and capability-query
+// entry points return ErrClosed after Close; Metrics and Closed remain readable
+// after Close.
 func (c *Converter) Close() error {
 	// Mark closed before tearing the pool down: a session Close can still run
 	// while callers are entering, and they must see ErrClosed from checkOpen
@@ -210,8 +211,8 @@ func (c *Converter) Convert(ctx context.Context, req Request) (Result, error) {
 	return res, res.Err
 }
 
-// checkOpen reports whether the converter is still usable. Every entry point
-// calls it first so operations fail fast with ErrClosed after Close.
+// checkOpen reports whether the converter is still usable. Conversion and
+// capability-query entry points call it to fail fast with ErrClosed after Close.
 func (c *Converter) checkOpen() error {
 	if c.closed.Load() {
 		return ErrClosed

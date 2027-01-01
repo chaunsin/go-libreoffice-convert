@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package main
@@ -28,8 +28,10 @@ func TestBatchDestination(t *testing.T) {
 		{"format with dot", "/in/a.docx", "", ".pdf", "/in/a.pdf"},
 		{"format padded", "/in/a.docx", "", " .PDF ", "/in/a.PDF"},
 		{"outdir override", "/in/a.docx", "/out", "pdf", "/out/a.pdf"},
-		{"filter-only strips ext", "/in/a.docx", "", "", "/in/a"},
-		{"filter-only outdir", "/in/a.docx", "/out", "", "/out/a"},
+		{"empty format strips ext", "/in/a.docx", "", "", "/in/a"},
+		{"empty format with outdir", "/in/a.docx", "/out", "", "/out/a"},
+		{"derived filter extension", "/in/a.docx", "", "png", "/in/a.png"},
+		{"derived filter extension outdir", "/in/a.docx", "/out", "png", "/out/a.png"},
 		{"no source ext", "/in/a", "", "pdf", "/in/a.pdf"},
 		{"format with path traversal sanitized", "/in/a.docx", "/out", "pdf/../../escape", "/out/a.escape"},
 	}
@@ -297,7 +299,7 @@ func TestBatchFlagShorthandAndPrecedence(t *testing.T) {
 func TestBatchUsage(t *testing.T) {
 	out := captureStderr(t, batchUsage)
 	for _, exp := range []string{
-		"Usage:\n  loctl batch --format F [flags] FILE...",
+		"Usage:\n  loctl batch (--format F | --filter N) [flags] FILE...",
 		"-f, --format F",
 		"-n, --filter N",
 		"-o, --outdir D",
@@ -439,7 +441,7 @@ func TestResolvePasswordsStdin(t *testing.T) {
 		t.Fatalf("chmod stdin stand-in: %v", err)
 	}
 
-	f, err := os.Open(path) //nolint:gosec // test-controlled path.
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatalf("open stdin stand-in: %v", err)
 	}
@@ -479,7 +481,7 @@ func TestResolvePasswordsStdinLineCountMismatch(t *testing.T) {
 		t.Fatalf("chmod stdin stand-in: %v", err)
 	}
 
-	f, err := os.Open(path) //nolint:gosec // test-controlled path.
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatalf("open stdin stand-in: %v", err)
 	}
@@ -505,11 +507,145 @@ func TestBatchFormatPathTraversalRejected(t *testing.T) {
 }
 
 func TestBatchSelfOverwriteRejected(t *testing.T) {
-	// Source has no extension and no format or outdir given -> destination == source -> must reject.
-	code := run([]string{"batch", "--filter", "writer_pdf_Export", "/tmp/rawdata"})
+	// Filter-only derives .pdf: when the source itself is a .pdf and no outdir
+	// separates the destination, destination == source must be rejected.
+	withMockConverter(t, &fakeConverterClient{caps: batchTestCaps()})
+
+	code := run([]string{"batch", "--filter", "writer_pdf_Export", "/tmp/a.pdf"})
 	if code != exitUsage {
 		t.Errorf("run(batch with self-overwrite) = %d, want %d", code, exitUsage)
 	}
+}
+
+func TestResolveBatchFormat(t *testing.T) {
+	cases := []struct {
+		name       string
+		format     string
+		filterName string
+		wantFormat string
+		wantCode   int
+		wantOK     bool
+	}{
+		{"format only does not query capabilities", "pdf", "", "pdf", exitOK, true},
+		{"filter-only derives first extension", "", "writer_png_Export", "png", exitOK, true},
+		{"filter-only skips leading dot in extension", "", "writer_jpg_Export", "jpg", exitOK, true},
+		{"matching format and filter accepted", "pdf", "writer_pdf_Export", "pdf", exitOK, true},
+		{"case and dot normalized for match", ".PDF", "writer_pdf_Export", ".PDF", exitOK, true},
+		{"alias in secondary extension matches", "jpeg", "writer_jpg_Export", "jpeg", exitOK, true},
+		{"conflicting format and filter rejected", "pdf", "writer_png_Export", "", exitUsage, false},
+		{"format alias differing from filter rejected", "jpg", "writer_pdf_Export", "", exitUsage, false},
+		{"unknown filter rejected", "", "no_such_filter", "", exitUsage, false},
+		{"non-export filter rejected", "", "import_only_filter", "", exitUsage, false},
+		{"non-export filter rejected even with format", "pdf", "import_only_filter", "", exitUsage, false},
+		{"filter without extensions requires format", "", "no_ext_filter", "", exitUsage, false},
+		{"filter without extensions matches via Type", "CUSTOM_MEDIA_TYPE", "no_ext_filter", "CUSTOM_MEDIA_TYPE", exitOK, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &fakeConverterClient{caps: batchTestCaps()}
+
+			got, code, ok := resolveBatchFormat(t.Context(), c, tc.format, tc.filterName)
+			if got != tc.wantFormat || code != tc.wantCode || ok != tc.wantOK {
+				t.Fatalf("resolveBatchFormat(%q, %q) = (%q, %d, %v), want (%q, %d, %v)",
+					tc.format, tc.filterName, got, code, ok, tc.wantFormat, tc.wantCode, tc.wantOK)
+			}
+		})
+	}
+
+	t.Run("capabilities error exits failed", func(t *testing.T) {
+		c := &fakeConverterClient{capsErr: errors.New("boom")}
+
+		_, code, ok := resolveBatchFormat(t.Context(), c, "", "writer_pdf_Export")
+		if ok || code != exitFailed {
+			t.Fatalf("got code=%d ok=%v, want exitFailed", code, ok)
+		}
+	})
+
+	t.Run("nil capabilities exits failed", func(t *testing.T) {
+		c := &fakeConverterClient{}
+
+		_, code, ok := resolveBatchFormat(t.Context(), c, "", "writer_pdf_Export")
+		if ok || code != exitFailed {
+			t.Fatalf("got code=%d ok=%v, want exitFailed", code, ok)
+		}
+	})
+}
+
+func TestCmdBatchFilterFormatResolution(t *testing.T) {
+	dir := t.TempDir()
+	srcDocx := filepath.Join(dir, "a.docx")
+	srcRaw := filepath.Join(dir, "rawdata")
+
+	for _, src := range []string{srcDocx, srcRaw} {
+		if err := os.WriteFile(src, []byte("data"), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	t.Run("filter-only derives extension for destination", func(t *testing.T) {
+		var gotReqs []*loconvert.Request
+
+		withMockConverter(t, &fakeConverterClient{
+			caps: batchTestCaps(),
+			convertStreamFn: func(_ context.Context, in <-chan *loconvert.Request) <-chan *loconvert.Result {
+				out := make(chan *loconvert.Result)
+				go func() {
+					defer close(out)
+
+					for req := range in {
+						gotReqs = append(gotReqs, req)
+						out <- &loconvert.Result{
+							InputPath:  req.InputPath,
+							OutputPath: req.OutputPath,
+							FilterName: req.FilterName,
+							Status:     loconvert.TaskSucceeded,
+						}
+					}
+				}()
+				return out
+			},
+		})
+
+		code := cmdBatch(t.Context(), []string{"--filter", "writer_png_Export", srcDocx, srcRaw}, invalidConfig)
+		if code != exitOK {
+			t.Fatalf("exit = %d, want %d", code, exitOK)
+		}
+
+		wantDests := []string{filepath.Join(dir, "a.png"), filepath.Join(dir, "rawdata.png")}
+		for i, req := range gotReqs {
+			if req.OutputPath != wantDests[i] || req.FilterName != "writer_png_Export" || req.OutputFormat != "" {
+				t.Fatalf("req[%d] = %+v, want OutputPath=%s FilterName=writer_png_Export OutputFormat empty", i, req, wantDests[i])
+			}
+		}
+	})
+
+	t.Run("conflicting filter and format exits before streaming", func(t *testing.T) {
+		streamCalled := false
+
+		withMockConverter(t, &fakeConverterClient{
+			caps: batchTestCaps(),
+			convertStreamFn: func(context.Context, <-chan *loconvert.Request) <-chan *loconvert.Result {
+				streamCalled = true
+				return nil
+			},
+		})
+
+		stderr := captureStderr(t, func() {
+			code := cmdBatch(t.Context(), []string{"--filter", "writer_png_Export", "--format", "pdf", srcDocx}, invalidConfig)
+			if code != exitUsage {
+				t.Errorf("exit = %d, want %d", code, exitUsage)
+			}
+		})
+
+		if streamCalled {
+			t.Error("ConvertStream called despite format/filter conflict")
+		}
+
+		if !strings.Contains(stderr, "conflicts with --filter") {
+			t.Errorf("stderr = %q, want conflict message", stderr)
+		}
+	})
 }
 
 func TestBatchUserSecurityProtection(t *testing.T) {
@@ -801,7 +937,7 @@ func TestCmdBatchExecutionAndExitCodes(t *testing.T) {
 			t.Fatalf("exit = %d, want %d", code, exitOK)
 		}
 
-		data, err := os.ReadFile(filepath.Join(home, "batch.log")) //nolint:gosec // test-controlled temp home
+		data, err := os.ReadFile(filepath.Join(home, "batch.log"))
 		if err != nil || !strings.Contains(string(data), "PASSWORD_ENTER") {
 			t.Fatalf("interaction log = %q, err = %v", string(data), err)
 		}
@@ -838,4 +974,17 @@ func TestCmdBatchExecutionAndExitCodes(t *testing.T) {
 			t.Fatalf("exit = %d, want %d", code, exitFailed)
 		}
 	})
+}
+
+func batchTestCaps() *loconvert.Capabilities {
+	return &loconvert.Capabilities{
+		Filters: []loconvert.FilterView{
+			{Name: "writer_pdf_Export", Type: "pdf_Portable_Document_Format", Export: true, Extensions: []string{"pdf"}},
+			{Name: "writer_png_Export", Type: "png_Portable_Network_Graphics", Export: true, Extensions: []string{"png"}},
+			{Name: "writer_jpg_Export", Type: "jpeg_Portable_Network_Graphics", Export: true, Extensions: []string{".jpg", "jpeg"}},
+			{Name: "writer8", Type: "writer8", Export: true, Extensions: []string{"odt"}},
+			{Name: "import_only_filter", Type: "import_only", Export: false, Extensions: []string{"xyz"}},
+			{Name: "no_ext_filter", Type: "custom_Media_Type", Export: true},
+		},
+	}
 }

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package main
@@ -10,19 +10,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	loconvert "github.com/chaunsin/go-libreoffice-convert"
+	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
 )
 
-// batchUsage renders the structured help for the batch subcommand.
-func batchUsage() {
-	fmt.Fprint(os.Stderr, `Usage:
-  loctl batch --format F [flags] FILE...
-
-Flags:
-  -f, --format F             target format (e.g. pdf)
-  -n, --filter N             explicit internal filter name
+const batchFlagsHelp = `  -f, --format F             target format (e.g. pdf); one of --format or --filter is required
+  -n, --filter N             explicit internal filter name (sets output extension when --format is omitted)
   -o, --outdir D             output directory (default: each file's own directory)
   -r, --read-only            load sources read-only (default true; pass -r=false or --read-only=false to disable)
       --passwords P          comma-separated passwords, one per FILE
@@ -33,10 +29,28 @@ Flags:
       --interaction-policy P interaction policy: observe|abort|password (default password)
       --interaction-log F    write de-identified interaction events to F (only with --interaction-policy=observe)
   -h, --help                 help for batch
+`
 
+// batchUsage renders the structured help for the batch subcommand.
+func batchUsage() {
+	fmt.Fprint(os.Stderr, `Usage:
+  loctl batch (--format F | --filter N) [flags] FILE...
+
+Flags:
+`+batchFlagsHelp+`
 Notes:
   --filter-data and --store-options follow the same UNO split as convert; run
   "loctl help convert" for the explanation and official parameter links.
+
+  Target format: --format sets the output extension. With --filter alone, the
+  output extension is derived from the filter's TypeDetection extensions in the
+  live LibreOffice capabilities (e.g. writer_png_Export -> .png); pass --format
+  if the filter has no known extension. When both --filter and --format are set,
+  --filter selects the export filter (FilterName takes precedence) and --format
+  must match the filter's format/extensions; a mismatch is a usage error (exit 1).
+  Because --filter resolution reads live capabilities, an unknown filter, a
+  non-export filter, or a conflicting --format is reported (exit 1) after
+  connecting to LibreOffice.
 
   Flags may appear before or after FILE... (e.g. "batch FILE... --format md"
   and "batch --format md FILE..." are equivalent). Use "--" to end flag parsing.
@@ -50,7 +64,7 @@ Notes:
   -r/--read-only defaults to true (the safe load mode). Because it is a boolean flag,
   use -r=false or --read-only=false to load editable.
 
-Exit Codes: 0 success, 1 usage error, 2 conversion failure, 3 partial batch failure.
+Exit Codes: 0 success, 1 usage error, 2 all failed or stream interrupted, 3 partial batch failure.
 `)
 }
 
@@ -75,12 +89,15 @@ func newBatchFlagSet(flags *batchFlags) *flag.FlagSet {
 	return fs
 }
 
-// cmdBatch implements `batch --format F [--outdir D] [--passwords ... | --password-file F] FILE...`
+// cmdBatch implements `batch (--format F | --filter N) [--outdir D] [--passwords ... | --password-file F] FILE...`
 // on the same streaming pipeline the SDK exposes (FR-19: the CLI must not
-// re-implement a batch path). Each request carries its own password, so a
-// batch of differently encrypted documents works in one invocation. Output is
-// one line per file; exit 0 when all succeeded, 3 on any failure, 2 when the
-// whole pipeline is unavailable.
+// re-implement a batch path). Destination extensions come from --format, or from
+// the filter's capabilities extensions when only --filter is given; an explicit
+// --format that conflicts with --filter is rejected as a usage error. Each
+// request carries its own password, so a batch of differently encrypted
+// documents works in one invocation. Output is one OK/FAIL line per file on
+// stdout (FAIL carries the public error code); exit 0 when all succeeded,
+// 3 on partial failure, 2 when all failed or the stream was interrupted.
 //
 //nolint:nonamedreturns // the deferred log write can upgrade the exit code.
 func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option) (code int) {
@@ -104,8 +121,8 @@ func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option)
 		return failUsage("%v", err)
 	}
 
-	// Batch synthesizes destination names from --format, so there is no
-	// per-file destination extension to infer from (FilterName-only stays valid).
+	// Batch synthesizes destination names from --format or the filter's own
+	// extension, so there is no per-file destination extension to infer from.
 	if flags.format == "" && flags.filterName == "" {
 		return failUsage("batch requires --format or --filter")
 	}
@@ -139,24 +156,6 @@ func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option)
 		return failUsage("%v", err)
 	}
 
-	destinations := make([]string, len(expandedFiles))
-	seenDest := make(map[string]string, len(expandedFiles))
-
-	for i, file := range expandedFiles {
-		dest := batchDestination(file, outdir, flags.format)
-		if sameFile(file, dest) {
-			return failUsage("output path would overwrite source file %q; specify --outdir or --format", file)
-		}
-
-		loc := resolveLocation(dest)
-		if prev, dup := seenDest[loc]; dup {
-			return failUsage("multiple inputs (%q and %q) map to the same output path %q", prev, file, dest)
-		}
-
-		seenDest[loc] = file
-		destinations[i] = dest
-	}
-
 	if outdir != "" {
 		if info, statErr := os.Stat(outdir); statErr != nil || !info.IsDir() {
 			return failUsage("--outdir %q is not a directory", outdir)
@@ -184,6 +183,29 @@ func cmdBatch(ctx context.Context, args []string, cfg func() []loconvert.Option)
 	}
 
 	defer finishConvertCommand(c, cancel, common.interactionLog, observer, &code)
+
+	destFormat, status, ok := resolveBatchFormat(cmdCtx, c, flags.format, flags.filterName)
+	if !ok {
+		return status
+	}
+
+	destinations := make([]string, len(expandedFiles))
+	seenDest := make(map[string]string, len(expandedFiles))
+
+	for i, file := range expandedFiles {
+		dest := batchDestination(file, outdir, destFormat)
+		if sameFile(file, dest) {
+			return failUsage("output path would overwrite source file %q; specify --outdir or a different --format/--filter", file)
+		}
+
+		loc := resolveLocation(dest)
+		if prev, dup := seenDest[loc]; dup {
+			return failUsage("multiple inputs (%q and %q) map to the same output path %q", prev, file, dest)
+		}
+
+		seenDest[loc] = file
+		destinations[i] = dest
+	}
 
 	policies := make([]loconvert.InteractionHandler, len(expandedFiles))
 	for i := range expandedFiles {
@@ -314,9 +336,85 @@ func resolvePasswords(spec, path string, count int) ([]string, error) {
 	return out, nil
 }
 
+// resolveBatchFormat validates --filter (when set) against the live capability
+// snapshot and returns the extension format used to name destination files.
+// With --format omitted, it derives the extension from the filter's first
+// TypeDetection extension; when both are set they must agree (same match rule
+// as uno's format matching: Type or one of Extensions, case-insensitive).
+func resolveBatchFormat(ctx context.Context, c cmdConverter, format, filterName string) (string, int, bool) {
+	if filterName == "" {
+		return format, exitOK, true
+	}
+
+	caps, err := c.Capabilities(ctx)
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "loctl: batch: query capabilities for --filter %q: %v\n", filterName, err)
+		return "", exitFailed, false
+	}
+
+	if caps == nil {
+		_, _ = fmt.Fprintf(os.Stderr, "loctl: batch: empty capabilities snapshot while resolving --filter %q\n", filterName)
+		return "", exitFailed, false
+	}
+
+	for i := range caps.Filters {
+		f := &caps.Filters[i]
+		if f.Name != filterName {
+			continue
+		}
+
+		if !f.Export {
+			return "", failUsage("--filter %q is not an export filter (no EXPORT capability)", filterName), false
+		}
+
+		if format != "" {
+			if !filterMatchesFormat(f, format) {
+				return "", failUsage("--format %q conflicts with --filter %q (filter extensions: %s); omit --format to derive from --filter",
+					format, filterName, strings.Join(f.Extensions, ", ")), false
+			}
+
+			return format, exitOK, true
+		}
+
+		ext := firstFilterExtension(f)
+		if ext == "" {
+			return "", failUsage("cannot derive an output extension from --filter %q (no TypeDetection extensions); pass --format explicitly", filterName), false
+		}
+
+		return ext, exitOK, true
+	}
+
+	return "", failUsage("--filter %q not found in LibreOffice capabilities; run 'loctl filters --export' to list export filters", filterName), false
+}
+
+func firstFilterExtension(f *loconvert.FilterView) string {
+	for _, e := range f.Extensions {
+		if ext := uno.NormalizeFormat(e); ext != "" {
+			return ext
+		}
+	}
+	return ""
+}
+
+func filterMatchesFormat(f *loconvert.FilterView, format string) bool {
+	norm := uno.NormalizeFormat(format)
+	if norm == "" {
+		return false
+	}
+
+	if uno.NormalizeFormat(f.Type) == norm {
+		return true
+	}
+
+	return slices.ContainsFunc(f.Extensions, func(ext string) bool {
+		return uno.NormalizeFormat(ext) == norm
+	})
+}
+
 // batchDestination derives the target path: outdir when given, otherwise the
-// source's own directory. The normalized format becomes the extension; when no
-// format is given (filter-only mode) the source extension is simply stripped.
+// source's own directory. The given format becomes the extension; cmdBatch
+// passes either --format or the filter-derived extension. An empty format
+// simply strips the source extension.
 func batchDestination(source, outdir, format string) string {
 	base := strings.TrimSuffix(filepath.Base(source), filepath.Ext(source))
 	if ext := strings.TrimLeft(strings.TrimSpace(format), "."); ext != "" {

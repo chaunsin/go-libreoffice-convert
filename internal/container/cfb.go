@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 // Package container provides bounded, stdlib-only sniffing of OLE2 Compound
@@ -25,7 +25,7 @@ var oleMagic = [8]byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}
 func sniffContainer[T any](path string, onCFB, onZip func(*os.File) T) T {
 	var zero T
 
-	f, err := os.Open(path) //nolint:gosec // path is a validated request source or staged file
+	f, err := os.Open(path)
 	if err != nil {
 		return zero
 	}

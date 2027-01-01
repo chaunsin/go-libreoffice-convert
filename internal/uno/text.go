@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package uno
@@ -568,12 +568,12 @@ func selectUsedArea(ctx context.Context, cursor *Object, limit int64) error {
 		return urp.MarkProtocol(errors.New("uno: unexpected cell range address"))
 	}
 
-	startCol, a := bounds.Values[1].(int32)
-	startRow, b := bounds.Values[2].(int32)
-	endCol, c := bounds.Values[3].(int32)
+	startCol, okStartCol := bounds.Values[1].(int32)
+	startRow, okStartRow := bounds.Values[2].(int32)
+	endCol, okEndCol := bounds.Values[3].(int32)
 
-	endRow, d := bounds.Values[4].(int32)
-	if !a || !b || !c || !d || startCol < 0 || startRow < 0 || endCol < startCol || endRow < startRow {
+	endRow, okEndRow := bounds.Values[4].(int32)
+	if !okStartCol || !okStartRow || !okEndCol || !okEndRow || startCol < 0 || startRow < 0 || endCol < startCol || endRow < startRow {
 		return urp.MarkProtocol(errors.New("uno: invalid cell range address"))
 	}
 

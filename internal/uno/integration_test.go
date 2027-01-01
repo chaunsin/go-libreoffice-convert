@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package uno
@@ -7,12 +7,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -30,8 +28,9 @@ const endpointEnv = "LO_TEST_ENDPOINT"
 // full FR-01 session bootstrap against a real LibreOffice, one no-argument UNO
 // call, and a clean close.
 //
-// It is skipped unless LO_TEST_ENDPOINT is set. The SDK never starts LibreOffice
-// (AGENTS.md H3); a human or test script must launch it first, for example:
+// It is skipped unless LO_TEST_ENDPOINT is set. The UNO client layer never
+// launches LibreOffice itself (process lifecycle belongs to the Standalone
+// runtime per AGENTS.md D14); a human or test script must launch it first, for example:
 //
 //	soffice --headless --norestore --nodefault --nofirststartwizard \
 //	  '-env:UserInstallation=file:///tmp/lo-go-sdk-m0-profile' \
@@ -136,7 +135,17 @@ func TestSpikeInteractionCallback(t *testing.T) {
 
 	// Dial at the urp level so we can Export, then wrap the same connection in
 	// a Session to drive the bootstrap and load.
-	conn, err := urp.Dial(ctx, "127.0.0.1:"+spikePort(t, endpoint), NewRegistry())
+	u, err := ParseURL(unoURL(t, endpoint))
+	if err != nil {
+		t.Fatalf("ParseURL: %v", err)
+	}
+
+	addr, err := u.SocketAddr()
+	if err != nil {
+		t.Fatalf("SocketAddr: %v", err)
+	}
+
+	conn, err := urp.Dial(ctx, addr, NewRegistry())
 	if err != nil {
 		t.Fatalf("urp.Dial: %v", err)
 	}
@@ -283,20 +292,6 @@ func (h *spikeHandler) snapshot() []unotype.Interface {
 	return slices.Clone(h.requests)
 }
 
-func spikePort(t *testing.T, endpoint string) string {
-	t.Helper()
-
-	_, port, err := net.SplitHostPort(endpoint)
-	if err != nil {
-		t.Fatalf("bad LO_TEST_ENDPOINT %q: %v", endpoint, err)
-	}
-
-	if _, err := strconv.Atoi(port); err != nil {
-		t.Fatalf("bad port %q: %v", port, err)
-	}
-	return port
-}
-
 // spikeEncryptedODT builds a password-protected ODF text document with a
 // throwaway session, mirroring engine's fixture helper (26.8.3.1 verified).
 func spikeEncryptedODT(t *testing.T, endpoint, path, password string) {
@@ -305,7 +300,7 @@ func spikeEncryptedODT(t *testing.T, endpoint, path, password string) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	s, err := Dial(ctx, fmt.Sprintf("uno:socket,host=127.0.0.1,port=%s;urp;StarOffice.ComponentContext", spikePort(t, endpoint)), discardLogger())
+	s, err := Dial(ctx, unoURL(t, endpoint), discardLogger())
 	if err != nil {
 		t.Fatalf("spike fixture Dial: %v", err)
 	}

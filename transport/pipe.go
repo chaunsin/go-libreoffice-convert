@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package transport
@@ -26,5 +26,5 @@ func (*PipeTransport) DialContext(ctx context.Context, network, address string) 
 func ValidPipeName(name string) bool {
 	const allowed = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-."
 	return name != "" && len(name) <= 64 && strings.Trim(name, ".") != "" &&
-		strings.IndexFunc(name, func(c rune) bool { return !strings.ContainsRune(allowed, c) }) < 0
+		!strings.ContainsFunc(name, func(c rune) bool { return !strings.ContainsRune(allowed, c) })
 }

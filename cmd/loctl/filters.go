@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package main
@@ -121,7 +121,7 @@ Notes:
   written to stderr (with a note when redirecting to a file without -o).
   Zero matches still exit 0.
 
-  Official LibreOffice filter name reference (for -n/--filter and -f/--format):
+  Official filter names (use with convert/batch -n/--filter; here -n/--name matches substrings):
     https://help.libreoffice.org/latest/en-US/text/shared/guide/convertfilters.html
 `)
 }

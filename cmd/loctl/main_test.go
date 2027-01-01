@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package main
@@ -143,7 +143,7 @@ func TestGlobalUsage(t *testing.T) {
 		"print CLI version, build time, Git commit, Go version and OS/Arch",
 		"-h, --help",
 		"convert  SRC DST [--format F] [flags]",
-		"batch    --format F [flags] FILE...",
+		"batch    (--format F | --filter N) [flags] FILE...",
 		"filters",
 		"health",
 		"version",
@@ -506,7 +506,7 @@ func TestHelpCommand(t *testing.T) {
 			args:     []string{"help", "batch"},
 			wantCode: exitOK,
 			mustHave: []string{
-				"Usage:\n  loctl batch --format F [flags] FILE...",
+				"Usage:\n  loctl batch (--format F | --filter N) [flags] FILE...",
 				"--store-options",
 			},
 		},

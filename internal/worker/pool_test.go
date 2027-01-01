@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package worker
@@ -609,10 +609,12 @@ func (b *barrierRefreshSession) RefreshCapabilities(context.Context) (*uno.Capab
 func TestRefreshCapabilitiesRunsConcurrently(t *testing.T) {
 	const n = 3
 
-	errSecond := errors.New("refresh failed")
-	sessions := make([]Session, n)
-	barriers := make([]*barrierRefreshSession, n)
-	endpoints := []string{"127.0.0.1:1", "127.0.0.1:2", "127.0.0.1:3"}
+	var (
+		errSecond = errors.New("refresh failed")
+		sessions  = make([]Session, n)
+		barriers  = make([]*barrierRefreshSession, n)
+		endpoints = []string{"127.0.0.1:1", "127.0.0.1:2", "127.0.0.1:3"}
+	)
 
 	for i := range sessions {
 		b := &barrierRefreshSession{
@@ -809,7 +811,6 @@ func TestNewDialsEndpointsConcurrently(t *testing.T) {
 	entered := make(chan string, 2)
 	gate := make(chan struct{})
 
-	//nolint:unparam // the Dial signature is fixed by worker.Config.
 	dial := func(_ context.Context, endpoint string, _ *slog.Logger) (Session, error) {
 		entered <- endpoint
 
@@ -1388,12 +1389,14 @@ func TestStartReconnectSingleflightAndAfterClose(t *testing.T) {
 }
 
 func TestProbeAndReconnectCancelOnPoolClose(t *testing.T) {
-	probeStarted := make(chan struct{})
-	probeCanceled := make(chan struct{})
-	dialStarted := make(chan struct{})
-	dialCanceled := make(chan struct{})
-
-	var probeOnce, dialOnce sync.Once
+	var (
+		probeStarted  = make(chan struct{})
+		probeCanceled = make(chan struct{})
+		dialStarted   = make(chan struct{})
+		dialCanceled  = make(chan struct{})
+		probeOnce     sync.Once
+		dialOnce      sync.Once
+	)
 
 	p := &Pool{
 		cfg: Config{

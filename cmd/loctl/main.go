@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 // Command loctl drives the go-libreoffice-convert SDK from a shell. By
@@ -116,7 +116,7 @@ Global Flags:
 
 Commands:
   convert  SRC DST [--format F] [flags]  convert a single document
-  batch    --format F [flags] FILE...    batch convert multiple documents
+  batch    (--format F | --filter N) [flags] FILE...  batch convert multiple documents
   filters  [flags]                       list and filter available import/export filters
   health                                 check LibreOffice endpoint health
   serve    [--listen IP:port]            serve conversion, health and metrics over HTTP
@@ -127,33 +127,8 @@ Commands:
   help     [command]                     display help for a command
 
 Convert Flags:
-  -f, --format F             target format (e.g. pdf); optional when DST has an extension
-  -n, --filter N             explicit internal filter name
-  -r, --read-only            load the source read-only (default true; pass -r=false or --read-only=false to disable)
-  -p, --password P           source password (visible in process list; prefer --password-file)
-  -P, --password-file F      read password from first line of F (mode 0600 required; '-' for stdin)
-      --filter-data JSON     per-filter export options (e.g. '{"Quality":90}')
-      --load-options JSON    MediaDescriptor load properties
-      --store-options JSON   MediaDescriptor store properties
-      --interaction-policy P interaction policy: observe|abort|password (default password)
-      --interaction-log F    write de-identified interaction events to F (only with --interaction-policy=observe)
-  -h, --help                 help for convert
-
-Batch Flags:
-  -f, --format F             target format (e.g. pdf)
-  -n, --filter N             explicit internal filter name
-  -o, --outdir D             output directory (default: each file's own directory)
-  -r, --read-only            load sources read-only (default true; pass -r=false or --read-only=false to disable)
-      --passwords P          comma-separated passwords, one per FILE
-  -P, --password-file F      file with one password per line, in FILE order (mode 0600 required; '-' for stdin)
-      --filter-data JSON     per-filter export options applied to every FILE
-      --load-options JSON    MediaDescriptor load properties applied to every FILE
-      --store-options JSON   MediaDescriptor store properties applied to every FILE
-      --interaction-policy P interaction policy: observe|abort|password (default password)
-      --interaction-log F    write de-identified interaction events to F (only with --interaction-policy=observe)
-  -h, --help                 help for batch
-
-Notes:
+`+convertFlagsHelp+`Batch Flags:
+`+batchFlagsHelp+`Notes:
   By default the CLI discovers and starts a local LibreOffice (standalone mode).
   Pass --remote to connect to an already-running instance: -e/--endpoint (or
   LO_ENDPOINT) then selects its URP address; those settings are ignored otherwise.
@@ -168,8 +143,10 @@ Notes:
   Because it is a boolean flag, use -r=false or --read-only=false to load editable.
 
 Exit Codes: 0 success, 1 usage error, 2 conversion or output failure, 3 partial batch failure, 4 unhealthy (health only).
-  All conversion failures exit 2; stderr shows the public code for scripting:
-  WRONG_PASSWORD (rejected password) vs DOCUMENT_LOAD_FAILED (encrypted/corrupt/unreadable).
+  For batch, exit 2 means all files failed or the stream was interrupted; exit 3
+  means partial failure. convert prints failures with the public code on stderr:
+  WRONG_PASSWORD (rejected password) vs DOCUMENT_LOAD_FAILED (encrypted/corrupt/
+  unreadable). batch prints per-file OK/FAIL lines with public codes on stdout.
 `)
 }
 

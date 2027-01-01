@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package container
@@ -333,7 +333,7 @@ func writeClassifyBytes(t *testing.T, path string, data []byte) {
 func writeClassifyZip(t *testing.T, path string, entries ...classifyZipEntry) {
 	t.Helper()
 
-	f, err := os.Create(path) //nolint:gosec // test fixture path is inside t.TempDir()
+	f, err := os.Create(path)
 	if err != nil {
 		t.Fatalf("create zip fixture: %v", err)
 	}

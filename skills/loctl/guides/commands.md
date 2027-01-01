@@ -27,15 +27,15 @@
 
 | flag | 说明 |
 | --- | --- |
-| `-f, --format F` | 目标格式，例如 `pdf`；`convert` 在 `DST` 带文件扩展名时可省略 |
-| `-n, --filter N` | 显式指定内部过滤器名 |
+| `-f, --format F` | 目标格式，例如 `pdf`；`convert` 在 `DST` 带文件扩展名时可省略，`batch` 要求与 `--filter` 至少传一个，与 `--filter` 同传时须匹配 |
+| `-n, --filter N` | 显式指定内部过滤器名；`batch` 单独使用时会用它的扩展名作为输出扩展名 |
 | `-r, --read-only` | 只读方式加载源文件，默认 `true`。需要可编辑加载时写 `-r=false` |
-| `--filter-data JSON` | 过滤器导出选项 |
+| `--filter-data JSON` | UNO `FilterData`（PDF 与图形导出参数，如 `{"Quality":90}`） |
 | `--load-options JSON` | MediaDescriptor 加载属性 |
-| `--store-options JSON` | MediaDescriptor 保存属性 |
+| `--store-options JSON` | 顶层 store 保存属性（含 CSV/TXT 的 `FilterOptions`） |
 | `--interaction-policy P` | `observe`、`abort` 或 `password`，默认 `password` |
 | `--interaction-log F` | 脱敏交互事件日志，只在 `observe` 时写入 |
-| `-P, --password-file F` | 从文件首行或 stdin 读取密码。文件组和其他用户权限必须为 0，`-` 表示 stdin |
+| `-P, --password-file F` | 密码文件（权限须 0600，`-` 表示 stdin）。`convert` 读首行（未传 `-p` 且未传 `-P` 时回落 `LO_PASSWORD`）；`batch` 逐行读取且行数须等于 `FILE` 个数，与 `--passwords` 互斥 |
 
 `convert` 另有 `-p, --password P`，`batch` 另有 `--passwords P` 和 `-o, --outdir D`。
 
@@ -105,7 +105,7 @@ loctl convert -n 'HTML (StarWriter)' input.docx output.html
 
 路径支持绝对路径、相对路径和 `~/...`，`~<username>` 会被拒绝。`convert` 不允许输出覆盖源文件。
 
-`batch` 默认把输出放在源文件所在目录。指定 `--format` 时使用同基名和新扩展名。只指定 `--filter` 时会去掉源扩展名。`--outdir` 必须已经存在，多个输入不能映射到同一个输出。
+`batch` 默认把输出放在源文件所在目录。指定 `--format` 时使用同基名和 `--format` 扩展名；只指定 `--filter` 时按该过滤器在 LibreOffice 实时能力中的首个 TypeDetection 扩展名命名（如 `writer_png_Export` 生成 `.png`；过滤器无已知扩展名时需显式传 `--format`）。`--filter` 与 `--format` 同传时，`--filter` 决定导出过滤器，`--format` 必须与该过滤器的 `Type` 或扩展名匹配（归一化后比较，含大小写与点前缀归一化），否则按参数冲突报错退出 1。过滤器不存在、无导出能力（无 `EXPORT` 位）也在连接 LibreOffice 读取能力后按用法错退出 1。`--outdir` 必须已经存在，输出不能覆盖源文件（同名同扩展名时需用 `--outdir` 区分），多个输入不能映射到同一个输出路径。
 
 ```sh
 mkdir -p ./out

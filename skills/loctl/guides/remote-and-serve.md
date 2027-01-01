@@ -100,7 +100,7 @@ HTTP 接口不提供密码、过滤器选项、MediaDescriptor 选项或交互�
 | `422` | `UNSUPPORTED_FORMAT`、`DOCUMENT_LOAD_FAILED`、`WRONG_PASSWORD` | 文档或格式处理失败 |
 | `429` | `QUEUE_FULL` | 服务队列已满 |
 | `500` | `INTERNAL_ERROR` | 未分类的内部错误 |
-| `503` | `WORKER_UNHEALTHY` | Worker 不健康 |
+| `503` | `WORKER_UNHEALTHY`、`CONVERSION_CANCELED`、`SDK_CLOSED` | Worker 不健康，或服务关闭导致转换被取消 |
 | `504` | `CONVERSION_TIMEOUT` | 转换超时 |
 
 按 `Ctrl-C` 或发送 `SIGTERM` 可优雅关闭服务并清理 Standalone LibreOffice 进程。

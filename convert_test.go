@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package loconvert
@@ -1044,7 +1044,7 @@ func TestConvertErrorSameInstance(t *testing.T) {
 		t.Fatalf("Convert Result = %+v, want non-nil Result.Err", res)
 	}
 
-	if !errors.Is(err, res.Err) {
+	if err != res.Err { //nolint:errorlint // pointer identity with res.Err is the contract, not Code equality.
 		t.Fatalf("Convert returned err (%p) != res.Err (%p)", err, res.Err)
 	}
 }

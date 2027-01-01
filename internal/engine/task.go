@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package engine
@@ -7,9 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -627,14 +625,7 @@ func isExplicitLoadFault(err error) bool {
 		return true
 	}
 
-	if _, ok := errors.AsType[*net.OpError](err); ok {
-		return true
-	}
-
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return true
-	}
-	return false
+	return isNetworkFault(err)
 }
 
 // taskStatus maps a classified failure to the terminal Status. Unknown wins

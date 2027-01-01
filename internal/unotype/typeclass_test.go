@@ -1,9 +1,12 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package unotype
 
-import "testing"
+import (
+	"strconv"
+	"testing"
+)
 
 func TestTypeClassString(t *testing.T) {
 	cases := map[TypeClass]string{
@@ -38,9 +41,11 @@ func TestTypeClassString(t *testing.T) {
 		TypeClass(99):        "unknown",
 	}
 	for class, want := range cases {
-		if got := class.String(); got != want {
-			t.Fatalf("TypeClass(%d).String() = %q, want %q", class, got, want)
-		}
+		t.Run(strconv.Itoa(int(class)), func(t *testing.T) {
+			if got := class.String(); got != want {
+				t.Fatalf("TypeClass(%d).String() = %q, want %q", class, got, want)
+			}
+		})
 	}
 }
 

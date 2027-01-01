@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package standalone
@@ -11,8 +11,11 @@ import (
 // supervise watches one worker's process and restarts it on the same loopback
 // port after an unexpected exit, so the engine's reconnect re-establishes the
 // UNO session without a new endpoint (design.md §6.1 fault recovery, §18.4).
-// Restarts are bounded by RestartLimit and spaced by RestartBackoff. It never
-// restarts a process during Close, and never touches a process it did not start.
+// Restarts after unexpected exits are bounded by RestartLimit and spaced by
+// RestartBackoff. A single failed restart attempt (start or readiness wait)
+// stops supervision and leaves that worker down, even if w.restarts is still
+// below RestartLimit. It never restarts a process during Close, and never
+// touches a process it did not start.
 func (r *Runtime) supervise(w *worker) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

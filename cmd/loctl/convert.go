@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package main
@@ -17,13 +17,7 @@ import (
 	loconvert "github.com/chaunsin/go-libreoffice-convert"
 )
 
-// convertUsage renders the structured help for the convert subcommand.
-func convertUsage() {
-	fmt.Fprint(os.Stderr, `Usage:
-  loctl convert SRC DST [--format F] [flags]
-
-Flags:
-  -f, --format F             target format (e.g. pdf); optional when DST has a file extension
+const convertFlagsHelp = `  -f, --format F             target format (e.g. pdf); optional when DST has a file extension
   -n, --filter N             explicit internal filter name
   -r, --read-only            load the source read-only (default true; pass -r=false or --read-only=false to disable)
   -p, --password P           source password (visible in process list; prefer --password-file)
@@ -34,7 +28,15 @@ Flags:
       --interaction-policy P interaction policy: observe|abort|password (default password)
       --interaction-log F    write de-identified interaction events to F (only with --interaction-policy=observe)
   -h, --help                 help for convert
+`
 
+// convertUsage renders the structured help for the convert subcommand.
+func convertUsage() {
+	fmt.Fprint(os.Stderr, `Usage:
+  loctl convert SRC DST [--format F] [flags]
+
+Flags:
+`+convertFlagsHelp+`
 Notes:
   Flags may appear before or after SRC/DST (e.g. "convert SRC DST --format md"
   and "convert --format md SRC DST" are equivalent). Use "--" to end flag parsing.
@@ -81,7 +83,7 @@ type commonConvertFlags struct {
 }
 
 func (f *commonConvertFlags) register(fs *flag.FlagSet, pwFileUsage, optionSuffix string) {
-	fs.StringVar(&f.format, "format", "", "target format (e.g. pdf); optional for convert when DST has a file extension")
+	fs.StringVar(&f.format, "format", "", "target format (e.g. pdf)")
 	fs.StringVar(&f.format, "f", "", "target format (shorthand)")
 
 	fs.StringVar(&f.filterName, "filter", "", "explicit internal Filter name")

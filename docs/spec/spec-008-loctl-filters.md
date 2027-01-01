@@ -4,6 +4,8 @@
 > 文档状态：可实施（PRD §8.1 七项决策与 AC-318、AC-328 测试口径均已确认并同步 PRD；2026-12-29 三视角只读审查发现的问题已全部修订闭环，无未决技术契约）
 > 生成日期：2026-12-29 | 目标分支：master | 已检查提交：`980ed9f`（检查时工作区另有其他未提交改动，已按磁盘现状核对代码契约）
 
+> **实现状态补记（2027-01-01）**：正文保留为设计时基线，不改写原接口/AC 文本。落地实现相对本 SPEC 的精简已在 `docs/prd/prd-001-fr-ac.md` §C.4 登记：① `-o/--output` 合法值精简为 `table`/`csv`/`json`（`cmd/loctl/filters.go` 中 `filterOutputTable`/`filterOutputCSV`/`filterOutputJSON`），`plain` 已移除且传 `-o plain` 返回用法错退出 `1`；② 未按 §4/§5 拆出 `renderTable`/`renderPlain`/`renderCSV`/`renderJSON` 四个顶层函数，渲染统一内联在 `renderFilters(format string, w io.Writer, filters []loconvert.FilterView) error`（外层 `writeFiltersOutput` 负责包装写出与错误传播，`filterRow`/`filterFlags` 负责行映射），CSV 仍用 `encoding/csv` 并检查 `Flush` 后 `Error()`。正文中的 `table|plain|json|csv` 集合、`renderPlain`/`renderTable` 函数签名及要求“直调 `renderPlain` 单测”的测试指导（含 AC-302/AC-329 中按四函数直调的写法）均以当前代码与 §C.4 为准；`writeFiltersOutput` 层 `ENOSPC` 错误传播与 stdout/stderr 契约不变。
+
 ## 1. 概述
 
 ### 1.1 目标与范围

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package standalone
@@ -128,12 +128,15 @@ func waitReady(parent context.Context, p *process, port int, timeout time.Durati
 	}
 }
 
-// stop terminates a process the SDK started: graceful signal to the whole
-// process group, wait, then group kill (design.md §6.7). Group-wide signaling
-// reaps grandchildren that would otherwise be orphaned. It never signals a
-// process it did not start. Both waits are bounded: if the group kill fails
-// (EPERM/already reaped) or the process is uninterruptible, cmd.Wait may never
-// return, so an unbounded receive here would hang the caller forever.
+// stop terminates a process the SDK started (design.md §6.7). On Unix it sends
+// SIGTERM to the whole process group, waits, then sends SIGKILL to the group so
+// grandchildren are reaped rather than orphaned. On Windows with a Job Object
+// (windowsJob) it requests UNO termination when ready (closing the Job Object
+// on timeout or when not ready); otherwise it uses platform.GracefulSignal and
+// platform.KillGroup. It never signals a process it did not start. All waits
+// are bounded: if the kill fails (EPERM/already reaped) or the process is
+// uninterruptible, cmd.Wait may never return, so an unbounded receive here
+// would hang the caller forever.
 func (p *process) stop(timeout time.Duration) error {
 	p.stopOnce.Do(func() { p.stopErr = p.stopTree(timeout) })
 	return p.stopErr

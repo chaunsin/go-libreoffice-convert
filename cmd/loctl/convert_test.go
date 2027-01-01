@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package main
@@ -57,7 +57,7 @@ func TestResolveConvertPasswordStdin(t *testing.T) {
 		t.Fatalf("chmod stdin stand-in: %v", err)
 	}
 
-	f, err := os.Open(path) //nolint:gosec // test-controlled path.
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatalf("open stdin stand-in: %v", err)
 	}
@@ -724,7 +724,7 @@ func TestCmdConvertExecutionAndExitCodes(t *testing.T) {
 			t.Fatalf("exit = %d, want %d", code, exitOK)
 		}
 
-		data, err := os.ReadFile(filepath.Join(home, "events.log")) //nolint:gosec // test-controlled temp home
+		data, err := os.ReadFile(filepath.Join(home, "events.log"))
 		if err != nil || !strings.Contains(string(data), "PASSWORD_ENTER") {
 			t.Fatalf("interaction log = %q, err = %v", string(data), err)
 		}

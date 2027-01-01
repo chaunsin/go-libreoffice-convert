@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package main
@@ -91,7 +91,7 @@ func TestWriteInteractionLogRedactsPasswords(t *testing.T) {
 		t.Fatalf("writeInteractionLog: %v", err)
 	}
 
-	data, err := os.ReadFile(path) //nolint:gosec // path is a t.TempDir output
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package worker
@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -145,11 +146,14 @@ func WithRecycling(maxTasks int, maxLifetime time.Duration) Option {
 	}
 }
 
-// ValidateEndpoints normalizes and validates the endpoint list: non-empty,
-// unique, valid host:port shapes (A2 / FR-02). Uniqueness is checked on a
+// ValidateEndpoints validates and normalizes the endpoint list: non-empty,
+// unique host:port or pipe://NAME entries (A2 / FR-02). Surrounding whitespace
+// is trimmed in the returned slice. host:port uniqueness is checked on a
 // canonical key (see endpointDuplicateKey) so equivalent spellings such as
 // "host:http"/"host:80" or "::1"/"0:0:0:0:0:0:0:1" are rejected, while the
-// returned slice keeps each original endpoint verbatim.
+// endpoint's own spelling (e.g. expanded IPv6) is otherwise preserved.
+// pipe://NAME uniqueness folds case only on Windows (named pipes are
+// case-insensitive there); Unix domain socket paths are case-sensitive.
 func ValidateEndpoints(endpoints []string) ([]string, error) {
 	if len(endpoints) == 0 {
 		return nil, errors.New("pool: at least one endpoint is required")
@@ -169,7 +173,11 @@ func ValidateEndpoints(endpoints []string) ([]string, error) {
 				return nil, fmt.Errorf("pool: endpoint %q has an invalid pipe name", ep)
 			}
 
-			key := "pipe://" + strings.ToLower(name)
+			key := "pipe://" + name
+			if runtime.GOOS == "windows" {
+				key = strings.ToLower(key)
+			}
+
 			if _, dup := seen[key]; dup {
 				return nil, fmt.Errorf("pool: duplicate endpoint %q", ep)
 			}
@@ -244,8 +252,8 @@ func (c *Config) validate() error {
 // endpointDuplicateKey builds a stable identity for duplicate detection only.
 // It lowercases and unbrackets the host, canonicalizes literal IPs via
 // net.ParseIP where possible, and uses the numeric port (service names were
-// already resolved by net.LookupPort). The original endpoint string is never
-// modified, so callers keep seeing what they configured.
+// already resolved by net.LookupPort). The input slice and its strings are not
+// mutated in place.
 func endpointDuplicateKey(host string, port int) string {
 	h := strings.ToLower(strings.Trim(host, "[]"))
 	if ip := net.ParseIP(h); ip != nil {

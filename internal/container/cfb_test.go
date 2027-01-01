@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package container
@@ -151,7 +151,7 @@ func cfbSectorFixture(t *testing.T) (*os.File, []byte, int64) {
 		t.Fatalf("write fixture: %v", err)
 	}
 
-	f, err := os.Open(path) //nolint:gosec // path is a t.TempDir output of this test
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatalf("open fixture: %v", err)
 	}

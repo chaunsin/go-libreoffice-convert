@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package urp
@@ -53,9 +53,11 @@ type InterfaceExporter interface {
 	SupportsInterface(iface *unotype.Type) bool
 }
 
-// IncomingCall is one decoded request addressed to an exported object. Fields
-// mirror incomingRequest plus the resolved object, so an implementation can
-// translate the UNO call without touching urp internals.
+// IncomingCall is one decoded request dispatched to an exported object. It
+// carries the handler-facing fields from incomingRequest (TID, OID, Iface,
+// resolved Method, FunctionID and Args; ForceSynchronous stays internal) plus
+// ReceivedAt, so an implementation can translate the UNO call without
+// touching urp internals.
 type IncomingCall struct {
 	TID        string
 	OID        string
@@ -63,9 +65,10 @@ type IncomingCall struct {
 	Method     *unotype.Method // resolved method; handler sets it on the Reply for encoding
 	FunctionID uint16
 	Args       []any
-	// ReceivedAt is stamped when serve() finishes decoding the request. It is
-	// the timing anchor for the "readLoop → dispatcher" latency budget
-	// (SPEC §8.1); handlers and benchmarks use time.Since(ReceivedAt).
+	// ReceivedAt is stamped in serve() when constructing IncomingCall (after
+	// request decoding and inline release/queryInterface handling, just before
+	// enqueueing on inbound). time.Since(ReceivedAt) at Handle entry measures
+	// inbound-queue and dispatch latency up to Handle entry.
 	ReceivedAt time.Time
 }
 

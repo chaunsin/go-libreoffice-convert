@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package engine
@@ -83,7 +83,7 @@ func TestVersionMatrix(t *testing.T) {
 			t.Fatalf("MATRIX step5 %s: %v / %v", tc.name, err, res.Err)
 		}
 
-		data, err := os.ReadFile(out) //nolint:gosec // path is a t.TempDir output of this test.
+		data, err := os.ReadFile(out)
 		if err != nil {
 			t.Fatalf("read %s output: %v", tc.name, err)
 		}

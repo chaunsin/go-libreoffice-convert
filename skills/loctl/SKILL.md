@@ -70,7 +70,7 @@ description: 使用 loctl 命令行完成 LibreOffice 文档转换、批量转�
 - 全局 flag 必须写在子命令之前。正确形式是 `loctl [global flags] <command> [command flags]`。
 - `--remote` 连接已有实例。`-e/--endpoint` 默认是 `127.0.0.1:2002`，也可以用 `LO_ENDPOINT` 覆盖，只在 Remote 模式生效。
 - `-t/--timeout` 默认 `1m30s`。`-v/--version` 只打印构建信息，不启动 LibreOffice。
-- `batch` 至少指定 `--format` 或 `--filter` 之一。`convert` 在 `DST` 带文件扩展名（如 `out.pdf`）时可省略 `--format`（优先级 `--filter` > `--format` > `DST` 扩展名；`--format` 与 `DST` 后缀不一致，或 `DST` 无扩展名且未指定 `--format`/`--filter` 时报用法错退出 1）。flag 可以放在路径之前或之后，使用 `--` 结束 flag 解析。
+- `batch` 至少指定 `--format` 或 `--filter` 之一：只给 `--filter` 时从该过滤器的实时能力推导输出扩展名（如 `writer_png_Export` → `.png`）；`--format` 与 `--filter` 同传时必须与该过滤器匹配，冲突、过滤器不存在、非导出过滤器或无法推导扩展名（未给 `--format`）均报用法错退出 1（需连上 LibreOffice 读取能力快照后判定）。`convert` 在 `DST` 带文件扩展名（如 `out.pdf`）时可省略 `--format`（优先级 `--filter` > `--format` > `DST` 扩展名；无 `--filter` 时 `--format` 与 `DST` 后缀不一致，或 `DST` 无扩展名且未指定 `--format`/`--filter` 时报用法错退出 1）。flag 可以放在路径之前或之后，使用 `--` 结束 flag 解析。
 - 路径支持绝对路径、相对路径和当前用户的 `~/...`，`~<username>` 会被拒绝。
 - `--filter-data`、`--load-options` 和 `--store-options` 都要求 JSON 对象，值只能是字符串、布尔值或数字。数组、嵌套对象和 `null` 会被拒绝，需要精确 UNO 类型时使用 SDK。`--filter-data` 和 `--store-options` 对应 LibreOffice 两套历史并存的属性，按目标格式选哪个见 [命令参考](guides/commands.md) 的「JSON 选项」速查表；填错了 LibreOffice 通常不报错，直接忽略。
 

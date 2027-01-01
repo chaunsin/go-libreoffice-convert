@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package platform
@@ -89,7 +89,7 @@ func StartProcessTree(cmd *exec.Cmd) (*ProcessTree, error) {
 		return nil, errors.Join(err, tree.Close())
 	}
 
-	pid := uint32(cmd.Process.Pid) //nolint:gosec // Windows process IDs are DWORDs.
+	pid := uint32(cmd.Process.Pid)
 	if err := joinJob(handle, pid); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
@@ -141,7 +141,7 @@ func (t *ProcessTree) ResidentBytes(ctx context.Context) (int64, error) {
 			return 0, err
 		}
 
-		bytes, err := workingSet(uint32(pid)) //nolint:gosec // Job-list process IDs are DWORDs.
+		bytes, err := workingSet(uint32(pid))
 		if err != nil {
 			return 0, err
 		}
@@ -314,5 +314,5 @@ func workingSet(pid uint32) (int64, error) {
 		uintptr(counters.size)); ok == 0 {
 		return 0, fmt.Errorf("sample working set: %w", err)
 	}
-	return int64(counters.workingSet), nil //nolint:gosec // Windows user-mode working sets fit in int64.
+	return int64(counters.workingSet), nil
 }

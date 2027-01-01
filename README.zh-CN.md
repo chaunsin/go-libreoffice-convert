@@ -60,7 +60,7 @@ make buildinfo   # 只打印这次会注入的版本信息
 
 ## 快速开始
 
-默认就是 **Standalone** 模式，不用自己先启动 LibreOffice。只要机器上装了 LibreOffice（装在非默认位置的话，用 `LO_EXECUTABLE` 指到 `soffice` 路径），SDK 会自动拉起无头实例，并在关闭时清理干净。
+默认就是 **Standalone** 模式，不用自己先启动 LibreOffice。只要机器上装了 LibreOffice，SDK 会自动拉起无头实例，并在关闭时清理干净。如果装在非默认位置，可以用 `LO_EXECUTABLE` 指到 `soffice` 可执行文件路径。当 `StandaloneConfig.Executable` 留空时，自动探测顺序为：`LO_EXECUTABLE` → `SOFFICE`（备用环境变量，前一个未设置或路径不可执行时生效）→ `PATH` 中的 `soffice` → 系统默认安装目录。这两个环境变量仅在 Standalone 模式下生效；显式指定 `StandaloneConfig.Executable` 优先级最高，路径无效时会直接报错。
 
 ```go
 package main
@@ -149,10 +149,10 @@ loctl -v
 几个容易踩的点：
 
 - 全局选项（`--remote`、`--endpoint`、`--timeout`、SSH 相关参数等）要放在子命令**前面**；子命令自己的完整参数用 `loctl help <command>` 查看。
-- `--endpoint` 填 `host:port` 或 `pipe://NAME`，默认 `127.0.0.1:2002`，也可以用环境变量 `LO_ENDPOINT` 改；`--timeout` 默认 90s。
+- `--endpoint` 填 `host:port` 或 `pipe://NAME`，仅在配合 `--remote` 时生效（Standalone 模式下被忽略），默认 `127.0.0.1:2002`，也可以用环境变量 `LO_ENDPOINT` 改；`--timeout` 默认 90s。
 - 走 SSH 时，把这几个一起带上：`--remote --ssh-address HOST:22 --ssh-user USER --ssh-key FILE --ssh-known-hosts FILE`。如果两端不在同一台机器、也没有共享目录，再加 `--transfer-files`。
 - 密码尽量不要直接写在命令行里（会留在 shell 历史和进程列表中），推荐用 `-P`/`--password-file` 从文件读，文件权限必须是 `0600`：`convert` 读文件第一行（没传密码参数或文件时会用环境变量 `LO_PASSWORD` 兜底），`batch` 按文件顺序一行读一个，传 `-` 表示从标准输入读。密码只会交给负责解密的 LibreOffice 进程（本机，或通过 `--remote`/SSH 连到的远端），不落盘、不写日志。
-- `serve` 只监听回环地址，单次请求的输入和输出各限制在 64 MiB 以内；`--workers` 控制本地 LibreOffice 进程数，默认 1 个。
+- `serve` 只监听回环地址，单次请求的输入和输出各限制在 64 MiB 以内；`--workers` 控制 Standalone 模式下本地 LibreOffice 进程数（默认 1 个），在 `--remote` 下显式传入会报错退出 1。
 
 退出码：
 
@@ -160,8 +160,8 @@ loctl -v
 | --- | --- |
 | 0 | 成功 |
 | 1 | 参数或配置错误 |
-| 2 | 转换或输出失败 |
-| 3 | 批量任务部分失败 |
+| 2 | 转换或输出失败（`batch` 下为全部失败或流中断） |
+| 3 | `batch` 仅部分文件失败 |
 | 4 | 健康检查不健康（仅 `health` 子命令） |
 
 ## 进阶用法

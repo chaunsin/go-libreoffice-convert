@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package urp
@@ -565,5 +565,190 @@ func TestSendProtPropDoesNotRecordPendingOnError(t *testing.T) {
 
 	if hasPending {
 		t.Fatal("sendProtProp recorded pending entry despite sendRequest failure")
+	}
+}
+
+// The client wins the random comparison, so it commits CurrentContext itself.
+func TestHandshakeClientCommits(t *testing.T) {
+	c, p := pipePair(t)
+	done := handshakeAsync(c)
+
+	req := p.nextRequest(t)
+	if req.OID != ProtocolPropertiesOID || req.FunctionID != FuncRequestChange {
+		t.Fatalf("first message = %+v, want requestChange", req)
+	}
+
+	if req.TID != ProtocolPropertiesTID {
+		t.Fatalf("TID = %q, want %q", req.TID, ProtocolPropertiesTID)
+	}
+
+	if _, ok := req.Args[0].(int32); !ok {
+		t.Fatalf("requestChange argument = %#v, want long", req.Args[0])
+	}
+
+	p.reply(t, &Reply{TID: req.TID, Method: MethodRequestChange, Return: int32(1)})
+
+	commit := p.nextRequest(t)
+	if commit.FunctionID != FuncCommitChange {
+		t.Fatalf("second message = %+v, want commitChange", commit)
+	}
+
+	props, ok := commit.Args[0].([]any)
+	if !ok || len(props) != 1 {
+		t.Fatalf("commitChange argument = %#v, want one property", commit.Args[0])
+	}
+
+	prop, ok := props[0].(*unotype.Struct)
+	if !ok {
+		t.Fatalf("property = %T, want *unotype.Struct", props[0])
+	}
+
+	if prop.Values[0] != CurrentContextProperty {
+		t.Fatalf("property = %#v, want CurrentContext", prop.Values[0])
+	}
+
+	p.reply(t, &Reply{TID: commit.TID, Method: MethodCommitChange})
+
+	waitHandshake(t, done)
+
+	if !c.CurrentContextMode() {
+		t.Fatal("CurrentContext mode off after a successful commitChange")
+	}
+}
+
+// The peer rejects CurrentContext, so negotiation still succeeds but the writer
+// must not emit a current context.
+func TestHandshakeCurrentContextRejected(t *testing.T) {
+	c, p := pipePair(t)
+	done := handshakeAsync(c)
+
+	req := p.nextRequest(t)
+	p.reply(t, &Reply{TID: req.TID, Method: MethodRequestChange, Return: int32(1)})
+
+	commit := p.nextRequest(t)
+	p.reply(t, &Reply{
+		TID:       commit.TID,
+		Method:    MethodCommitChange,
+		Exception: true,
+		Return:    invalidProtocolChange(nil),
+	})
+
+	waitHandshake(t, done)
+
+	if c.CurrentContextMode() {
+		t.Fatal("CurrentContext mode on after InvalidProtocolChangeException")
+	}
+}
+
+// The peer wins the comparison: it answers 0 to our requestChange, sends its own
+// requestChange, then commits. We must reply 1 and accept its commit.
+func TestHandshakePeerCommits(t *testing.T) {
+	c, p := pipePair(t)
+	done := handshakeAsync(c)
+
+	ours := p.nextRequest(t)
+
+	random, ok := ours.Args[0].(int32)
+	if !ok {
+		t.Fatalf("requestChange argument = %T, want int32", ours.Args[0])
+	}
+
+	if random == int32(^uint32(0)>>1) {
+		t.Skip("client drew the maximum int32; peer cannot outrank it")
+	}
+
+	p.request(t, &Request{
+		TID: ProtocolPropertiesTID, OID: ProtocolPropertiesOID, Iface: TypeXProtocolProps,
+		Method: MethodRequestChange, Args: []any{random + 1},
+	})
+
+	ourReply := p.next(t)
+	if r, ok := ourReply.(*incomingReply); !ok || r.Return != int32(1) {
+		t.Fatalf("our requestChange reply = %#v, want long 1", ourReply)
+	}
+
+	p.reply(t, &Reply{TID: ours.TID, Method: MethodRequestChange, Return: int32(0)})
+
+	p.request(t, &Request{
+		TID: ProtocolPropertiesTID, OID: ProtocolPropertiesOID, Iface: TypeXProtocolProps,
+		Method: MethodCommitChange,
+		Args:   []any{[]any{&unotype.Struct{Type: TypeProtocolProperty, Values: []any{CurrentContextProperty, unotype.Any{Type: unotype.TypeVoid}}}}},
+	})
+
+	commitReply := p.next(t)
+	if r, ok := commitReply.(*incomingReply); !ok || r.Exception {
+		t.Fatalf("our commitChange reply = %#v, want success", commitReply)
+	}
+
+	p.setCurrentContext()
+
+	waitHandshake(t, done)
+
+	if !c.CurrentContextMode() {
+		t.Fatal("CurrentContext mode off after the peer committed it")
+	}
+}
+
+// Equal random numbers force both sides to draw again.
+func TestHandshakeEqualRandomRetries(t *testing.T) {
+	c, p := pipePair(t)
+	done := handshakeAsync(c)
+
+	ours := p.nextRequest(t)
+
+	random, ok := ours.Args[0].(int32)
+	if !ok {
+		t.Fatalf("requestChange argument = %T, want int32", ours.Args[0])
+	}
+
+	p.request(t, &Request{
+		TID: ProtocolPropertiesTID, OID: ProtocolPropertiesOID, Iface: TypeXProtocolProps,
+		Method: MethodRequestChange, Args: []any{random},
+	})
+
+	msg := p.next(t)
+
+	r, ok := msg.(*incomingReply)
+	if !ok {
+		t.Fatalf("message = %T, want *incomingReply", msg)
+	}
+
+	if r.Return != int32(-1) {
+		t.Fatalf("reply to equal random = %#v, want -1", r)
+	}
+
+	p.reply(t, &Reply{TID: ours.TID, Method: MethodRequestChange, Return: int32(-1)})
+
+	retry := p.nextRequest(t)
+	if retry.FunctionID != FuncRequestChange {
+		t.Fatalf("after a tie = %+v, want a fresh requestChange", retry)
+	}
+
+	p.reply(t, &Reply{TID: retry.TID, Method: MethodRequestChange, Return: int32(1)})
+
+	commit := p.nextRequest(t)
+	p.reply(t, &Reply{TID: commit.TID, Method: MethodCommitChange})
+
+	waitHandshake(t, done)
+}
+
+// A peer that predates protocol properties answers RuntimeException; the bridge
+// must fall back to no CurrentContext instead of failing (bridge.cxx:634-648).
+func TestHandshakeLegacyPeer(t *testing.T) {
+	c, p := pipePair(t)
+	done := handshakeAsync(c)
+
+	req := p.nextRequest(t)
+	p.reply(t, &Reply{
+		TID: req.TID, Method: MethodRequestChange, Exception: true,
+		Return: unotype.Any{Type: unotype.TypeRuntimeException, Value: &unotype.Struct{
+			Type: unotype.TypeRuntimeException, Values: []any{"unsupported", unotype.Interface{}},
+		}},
+	})
+
+	waitHandshake(t, done)
+
+	if c.CurrentContextMode() {
+		t.Fatal("CurrentContext mode on for a legacy peer")
 	}
 }

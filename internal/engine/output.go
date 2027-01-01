@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package engine
@@ -369,7 +369,7 @@ func copyFile(ctx context.Context, w io.Writer, path string, bufSize int, onLeak
 		bufSize = DefaultStreamBufferSize
 	}
 
-	f, err := os.Open(path) //nolint:gosec // path is the converter-owned export temp file.
+	f, err := os.Open(path)
 	if err != nil {
 		return 0, fmt.Errorf("converter: open %q: %w", path, err)
 	}

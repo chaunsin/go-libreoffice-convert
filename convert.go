@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 // Package loconvert is the root public SDK for LibreOffice document conversion
@@ -164,8 +164,8 @@ func (c *Converter) Convert(ctx context.Context, req *Request) (*Result, error) 
 // undelivered items carry the context error, while in-flight tasks are detached
 // from cancellation and converge on their own deadline (the strictest of the
 // caller's remaining deadline, Request.Timeout and WorkerTimeout). The returned
-// error is non-nil only for wholesale unavailability (every item CLOSED or
-// WORKER_UNAVAILABLE).
+// error is non-nil only for wholesale unavailability (every item failed with
+// SDK_CLOSED or WORKER_UNHEALTHY).
 func (c *Converter) ConvertBatch(ctx context.Context, requests []*Request) ([]*Result, error) {
 	if c.closed.Load() {
 		return nil, newError(ErrClosed, "batch", "", engine.ErrClosed)
@@ -398,6 +398,8 @@ func (c *Converter) refreshCapabilitiesPeriodically(ctx context.Context) {
 			cancel()
 
 			if err != nil && ctx.Err() == nil {
+				// Intentional degradation (5.3): log and keep serving the previous
+				// capability snapshot until the next refresh tick.
 				c.cfg.logger.WarnContext(ctx, "periodic capability refresh failed", "error", err)
 			}
 		}

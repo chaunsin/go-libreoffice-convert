@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package uno
@@ -158,7 +158,6 @@ func TestM2LoadStoreClose(t *testing.T) {
 
 	call(ctx, t, storable, StoreToURL, dstURL, storeProps)
 
-	//nolint:gosec // test-only: out is a t.TempDir() path built above
 	data, err := os.ReadFile(out)
 	if err != nil {
 		t.Fatalf("read exported PDF: %v", err)
@@ -318,7 +317,6 @@ func TestM2ConvertOfficeDocumentsToPDF(t *testing.T) {
 
 			call(ctx, t, storable, StoreToURL, dstURL, storeProps)
 
-			//nolint:gosec // test-only: out is a t.TempDir() path built above
 			data, err := os.ReadFile(out)
 			if err != nil {
 				t.Fatalf("read exported PDF: %v", err)

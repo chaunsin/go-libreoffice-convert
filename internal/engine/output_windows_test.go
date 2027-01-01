@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 //go:build windows
@@ -29,7 +29,7 @@ func TestReplaceFileWindowsExistingTarget(t *testing.T) {
 		t.Fatalf("replaceFile onto an existing target: %v", err)
 	}
 
-	got, err := os.ReadFile(dst) //nolint:gosec // path is a t.TempDir output of this test.
+	got, err := os.ReadFile(dst)
 	if err != nil {
 		t.Fatalf("read destination: %v", err)
 	}

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 // Command fakelo is a test stand-in for soffice used only by the standalone
@@ -6,9 +6,10 @@
 // connections until killed. It speaks no UNO; it exists to exercise process
 // supervision and restart without a real LibreOffice install.
 //
-// With FAKELLO_SPAWN_CHILD set it also starts a long-lived grandchild in its own
-// process group and prints the grandchild pid to stdout, so tests can verify
-// group-wide termination. With --hold it just sleeps (the grandchild mode).
+// With FAKELLO_SPAWN_CHILD set it also starts a long-lived grandchild in the
+// same process group (deliberately without Setpgid) and prints the grandchild
+// pid to stdout, so tests can verify group-wide termination. With --hold it
+// just sleeps (the grandchild mode).
 package main
 
 import (

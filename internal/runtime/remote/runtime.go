@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 // Package remote implements the Remote run mode: the SDK connects to
@@ -19,19 +19,28 @@ import (
 
 var _ runtime.Runtime = (*Runtime)(nil)
 
-// Endpoint is one remote UNO target reachable from the SSH server
-// (design.md §7.2). Address is what the SSH server can reach, not a public
-// address of the Go client.
+// Endpoint describes one remote UNO target (design.md §7.2).
 type Endpoint struct {
+	// Transport, when non-nil, overrides the Config default transport for this
+	// endpoint. For a pipe:// Address it is still called with ("pipe", name).
 	Transport transport.Transport
 	ID        string
-	Address   string
+	// Address is a host:port reachable from the SSH server for TCP endpoints
+	// (not a public address of the Go client), or pipe://NAME for a local UNO
+	// pipe on the SDK host (which bypasses SSH under the default pipe route).
+	Address string
 }
 
 // Config mirrors the public loconvert.RemoteConfig (design.md §8.5).
 type Config struct {
 	Endpoints []Endpoint
-	SSH       transport.SSHConfig
+	// SSH enables an SSH tunnel only when SSH.Address != "" and is then mutually
+	// exclusive with Transport. Local pipe:// endpoints using the default
+	// PipeTransport route bypass SSH.
+	SSH transport.SSHConfig
+	// Transport is the fallback transport for endpoints that have neither a
+	// non-nil Endpoint.Transport nor the default pipe:// route. Plaintext TCP is
+	// never a default: any endpoint without its own route requires SSH or Transport.
 	Transport transport.Transport
 }
 
@@ -44,10 +53,12 @@ type Runtime struct {
 	tr  transport.Transport
 }
 
-// New validates the endpoints and builds the transport. SSH and a custom
-// transport are mutually exclusive; plaintext TCP is never a default
-// (design.md §8.5).
-func New(cfg Config) (*Runtime, error) { //nolint:gocritic // hugeParam: Config is a value-type constructor argument, symmetric with standalone.New.
+// New validates the endpoints and builds the transport. SSH (when SSH.Address
+// is non-empty) and a custom Config.Transport are mutually exclusive; plaintext
+// TCP is never a default (design.md §8.5). Endpoints that all have their own
+// pipe:// route (default PipeTransport or Endpoint.Transport) do not require
+// SSH or Config.Transport.
+func New(cfg Config) (*Runtime, error) {
 	if len(cfg.Endpoints) == 0 {
 		return nil, fmt.Errorf("%w: remote mode requires at least one endpoint", transport.ErrConfig)
 	}

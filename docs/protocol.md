@@ -4,8 +4,8 @@
 
 ## 1. 连接与握手
 
-- UNO URL：`uno:socket,host=127.0.0.1,port=2002;urp;StarOffice.ComponentContext`。URP 层只做 TCP 连接、不启动进程（进程管理属 Standalone 运行时层，D14）；URL 解析口径与官方 `unourl.cxx` / `connector.cxx` 逐行核对（M0 结论）。初始 TCP 拨号默认 **10s 超时**（`internal/urp/conn.go` `dialTimeout`）；worker 池另以 `DialTimeout`（默认 15s）约束「拨号 + 握手 + 能力发现」整体，后台 `context.Background` 也不会无界挂起。
-- `internal/urp/handshake.go` 完成协议握手并解析 `StarOffice.ComponentContext` 初始对象引用；`internal/urp/conn.go` 维护长连接、请求/回复匹配与关闭语义，**TCP_NODELAY 已确认非问题**。
+- UNO URL：`uno:socket,host=127.0.0.1,port=2002;urp;StarOffice.ComponentContext`。URP 层只做 TCP 连接、不启动进程（进程管理属 Standalone 运行时层，D14）；URL 解析口径与官方 `unourl.cxx` / `connector.cxx` 逐行核对（M0 结论）。初始 TCP 拨号默认 **10s 超时**（`internal/urp/conn.go` `defaultDialTimeout`）；worker 池另以 `DialTimeout`（默认 15s）约束「拨号 + 握手 + 能力发现」整体，后台 `context.Background` 也不会无界挂起。
+- `internal/urp/handshake.go` 完成协议握手与 `CurrentContext` 协商；`StarOffice.ComponentContext` 初始对象引用由 `internal/uno/session.go` 的 `(*Session).resolveInitial` 经 `queryInterface` 解析；`internal/urp/conn.go` 维护长连接、请求/回复匹配与关闭语义，**TCP_NODELAY 已确认非问题**。
 - M0 门槛（AC-001）：完整会话初始化 + 一次无参 UNO 调用，返回值与官方 SDK 客户端一致；golden 向量取自官方实现真实字节流，保存在 `internal/uno/wirecapture_test.go` / `internal/urp/message_test.go`（及 `internal/urp/encode_test.go`），非手写猜测。
 - 连接断开由 `internal/urp.ErrClosed` / `*net.OpError` / `io.EOF` 上抛，`internal/engine` 映射为 `CONNECTION`，`internal/worker` 触发重连。
 
@@ -13,7 +13,7 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `message.go` / `reader.go` / `writer.go` | 消息头、请求/回复帧、块读取与写入；`writer.go` 含大帧归还阈值丢弃（`> 64 KiB` 不回池） |
+| `message.go` / `reader.go` / `writer.go` | 消息头、请求/回复帧与块帧封装写入（连接读块循环 `readBlocks` 在 `conn.go`）；`writer.go` 含大帧归还阈值丢弃（`> 64 KiB` 不回池） |
 | `encode.go` / `decode.go` | 标量、`Any`、`Struct`、`Sequence`、接口引用、异常回复的编解码；`encode.go` 含 `simpleClass` 线编码谓词（D20）与空 `tid`/`any<any>` 拒绝 |
 | `type.go` | 协议私有类型（握手 / CurrentContext、`XProtocolProperties` 常量与方法表）；UNO 类型词汇、注册表、内置类型、序列类型构造在 `internal/unotype`（D20） |
 | `errors.go` | `ErrProtocol` / `ProtocolError` / `MarkProtocol`（供上层 `errors.Is(err, urp.ErrProtocol)` 分类），以及 `ErrClosed` / `ErrQueueFull` / `RemoteError` / `remoteException` |
@@ -34,7 +34,7 @@
 | 写侧缓存事务化 | 一条消息编码失败时缓存不留副作用（对端按位置解析缓存索引，半更新会错位） | `writer.go` |
 | pending 表 TTL | 超时调用保留 pending 表项供迟到回复解码，**30s TTL**（`pendingReplyTTL`）清扫；空闲连接也由后台 ticker 以 `pendingReplyTTL/2`（15s）周期回收过期项，表不会无限增长（B9） | `conn.go` |
 | 写队列上限 | 出站队列 ≤ **1024**（`maxQueueLen`），对端不读时返回 `ErrQueueFull` 而非无界堆积 | `conn.go` |
-| 拨号超时 | 初始 TCP dial 默认 **10s**（`dialTimeout`） | `conn.go` |
+| 拨号超时 | 初始 TCP dial 默认 **10s**（`defaultDialTimeout`） | `conn.go` |
 
 ## 3. 类型系统（`internal/unotype`）
 

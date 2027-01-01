@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 //go:build windows
@@ -410,10 +410,5 @@ func assertDirectChildExited(t *testing.T, exe string, before map[string]struct{
 		}
 
 		time.Sleep(500 * time.Millisecond)
-	}
-
-	if leftovers := windowsImagePIDs(t, "soffice.bin"); len(leftovers) > 0 {
-		t.Logf("known limitation: %d soffice.bin process(es) still running; Windows has no Job Objects, "+
-			"so the process tree is not reaped", len(leftovers))
 	}
 }

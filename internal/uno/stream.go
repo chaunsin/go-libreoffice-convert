@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package uno
@@ -55,7 +55,7 @@ func (s *InputStream) Handle(call *urp.IncomingCall) (*urp.Reply, error) {
 		end := min(s.position+count, limit)
 		data := s.data[s.position:end]
 		s.position = end
-		return &urp.Reply{Return: int32(len(data)), OutArgs: []any{data}}, nil //nolint:gosec // Bounded by the checked 32 MiB count.
+		return &urp.Reply{Return: int32(len(data)), OutArgs: []any{data}}, nil
 	case skipBytesXInputStream:
 		requested, ok := streamArg[int32](call)
 
@@ -66,7 +66,7 @@ func (s *InputStream) Handle(call *urp.IncomingCall) (*urp.Reply, error) {
 
 		s.position += count
 	case availableXInputStream:
-		return &urp.Reply{Return: int32(min(limit-s.position, math.MaxInt32))}, nil //nolint:gosec // Bounded by MaxInt32.
+		return &urp.Reply{Return: int32(min(limit-s.position, math.MaxInt32))}, nil
 	case seekXSeekable:
 		position, ok := streamArg[int64](call)
 		if !ok || position < 0 || position > limit {

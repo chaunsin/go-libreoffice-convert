@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package uno
@@ -401,11 +401,8 @@ func TestDiscoverCapabilitiesReadsTypePreferred(t *testing.T) {
 		return s.DiscoverCapabilities(context.Background())
 	}
 
-	boolAny := func(b bool) any { return b }
-	strAny := func(s string) any { return s }
-
 	t.Run("Preferred bool drives TypePreferred", func(t *testing.T) {
-		caps, err := newCaps(t, new(boolAny(false)), new(boolAny(true)), true)
+		caps, err := newCaps(t, new(any(false)), new(any(true)), true)
 		if err != nil {
 			t.Fatalf("DiscoverCapabilities: %v", err)
 		}
@@ -426,7 +423,7 @@ func TestDiscoverCapabilitiesReadsTypePreferred(t *testing.T) {
 	})
 
 	t.Run("missing Preferred and missing Extensions are optional", func(t *testing.T) {
-		caps, err := newCaps(t, nil, new(boolAny(true)), false)
+		caps, err := newCaps(t, nil, new(any(true)), false)
 		if err != nil {
 			t.Fatalf("DiscoverCapabilities: %v", err)
 		}
@@ -438,7 +435,7 @@ func TestDiscoverCapabilitiesReadsTypePreferred(t *testing.T) {
 	})
 
 	t.Run("wrong Preferred type fails discovery", func(t *testing.T) {
-		_, err := newCaps(t, new(strAny("yes")), nil, true)
+		_, err := newCaps(t, new(any("yes")), nil, true)
 		if err == nil || !strings.Contains(err.Error(), "Preferred is string") {
 			t.Fatalf("DiscoverCapabilities error = %v, want Preferred type error", err)
 		}

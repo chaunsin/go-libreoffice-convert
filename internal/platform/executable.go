@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 // Package platform holds the OS-specific helpers the Standalone runtime needs:
@@ -23,8 +23,16 @@ var ErrNotFound = errors.New("platform: libreoffice executable not found")
 var defaultPathsFunc = defaultPaths
 
 // DiscoverExecutable resolves the soffice executable following design.md §6.2:
-// explicit path → environment → PATH → OS default install locations. It only
-// probes existing installations; it never downloads or installs LibreOffice.
+// explicit path → LO_EXECUTABLE → SOFFICE → PATH (soffice) → OS default install
+// locations. It only probes existing installations; it never downloads or
+// installs LibreOffice.
+//
+// Only the Standalone runtime calls this (Standalone mode only; Remote mode does
+// not read LO_EXECUTABLE or SOFFICE). A non-empty explicit path that is missing
+// or not executable fails immediately. For environment variables, PATH and OS
+// default directories, unusable candidates are intentionally skipped in favor
+// of the next candidate (best-effort probing, 5.3); ErrNotFound is returned only
+// when every candidate fails.
 func DiscoverExecutable(explicit string) (string, error) {
 	if explicit != "" {
 		if err := checkExecutable(explicit); err != nil {
