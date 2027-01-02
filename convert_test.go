@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/chaunsin/go-libreoffice-convert/internal/engine"
+	"github.com/chaunsin/go-libreoffice-convert/internal/runtime"
+	"github.com/chaunsin/go-libreoffice-convert/internal/runtime/standalone"
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
 	"github.com/chaunsin/go-libreoffice-convert/internal/worker"
 	"github.com/chaunsin/go-libreoffice-convert/transport"
@@ -1393,6 +1395,55 @@ func (fakeSession) RefreshCapabilities(context.Context) (*uno.Capabilities, erro
 }
 
 func (fakeSession) Close() error { return nil }
+
+func TestEngineOptionsProcessReadyWiring(t *testing.T) {
+	standaloneRT := &standalone.Runtime{}
+
+	cases := []struct {
+		name        string
+		cfg         Config
+		rt          runtime.Runtime
+		wantReady   bool
+		wantRecycle bool
+	}{
+		{
+			name:      "standalone without MaxMemoryBytes wires ProcessReady only",
+			cfg:       Config{Mode: ModeStandalone},
+			rt:        standaloneRT,
+			wantReady: true,
+		},
+		{
+			name:        "standalone with MaxMemoryBytes wires ProcessReady and RSS recycle",
+			cfg:         Config{Mode: ModeStandalone, Pool: PoolConfig{MaxMemoryBytes: 1}},
+			rt:          standaloneRT,
+			wantReady:   true,
+			wantRecycle: true,
+		},
+		{
+			name: "remote wires neither gate",
+			cfg:  Config{Mode: ModeRemote},
+			rt:   &stubRuntime{},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var o engine.Options
+
+			for _, opt := range engineOptions(&tc.cfg, tc.rt) {
+				opt(&o)
+			}
+
+			if got := o.ProcessReady != nil; got != tc.wantReady {
+				t.Errorf("ProcessReady set = %v, want %v", got, tc.wantReady)
+			}
+
+			if got := o.RecycleProcess != nil; got != tc.wantRecycle {
+				t.Errorf("RecycleProcess set = %v, want %v", got, tc.wantRecycle)
+			}
+		})
+	}
+}
 
 func newAccessorConverter(t *testing.T) (*Converter, *stubRuntime) {
 	t.Helper()

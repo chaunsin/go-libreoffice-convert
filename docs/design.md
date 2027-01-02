@@ -738,6 +738,14 @@ SDK 自动完成：
 10. 故障恢复。
 11. 优雅关闭。
 
+**进程监督与恢复协同（A1/B1）**：Standalone 的监督循环（`supervise`）把一次进程损失视为一次恢复事件，并与 Worker Pool 的重连预算解耦：
+
+- **A1 监督退避重试与预算**：意外退出后，每次重启尝试前先等待 `RestartBackoff`（默认 1s，≤0 归一化为 1s，可被 `Close` 立即打断，含首次尝试前的退避）。单次 `startProcess` 失败（尚未产出进程）或 `waitReady`（`StartupTimeout` 默认 30s）未就绪只消耗 1 次尝试额度，`waitReady` 未就绪的新启动进程先 `stop` 清理；只要累计意外退出尝试次数 `w.restarts < RestartLimit`（默认 3，≤0 归一化为 3，0 不表示禁用）且未 `Close` 就继续退避重试，`w.restarts` 在成功恢复后不清零。新进程只有在 `waitReady` 通过后才在 `r.mu` 下替换 `w.proc` 发布。累计预算耗尽时打 `"standalone: restart limit reached, worker stays down"` 错误日志并退出 `supervise`，此后不再拉起该进程（`w.proc` 保留旧的死进程）。计划内 RSS 回收不消耗也不检查 `w.restarts` 累计额度，且**单次 RSS 事件只做 1 次重启尝试**（失败即把包装后的真实原因 `standalone: RSS restart failed: ...` 发给 `req.done` 并返回非 nil，不再多轮重试、不打 `restart limit` 日志，使单事件墙钟上界收敛为一次重启周期而非 `RestartLimit` 个周期）。`w.recycling` 的类型为 `*recycleRequest`（含不可变 `canceled <-chan struct{}`（即 `reqCtx.Done()`）、容量 1 的 `done` channel（只发送一次最终结果且从不 close）与 `cancelErr func() error`（即 `restartCtx.Err`，用于在取消时保留 `context.DeadlineExceeded` 等真实原因））：**登记延后到 action 真正执行时**在 `r.mu` 内完成（采样阶段不预写 `w.recycling`，action 若因并发重连抢先而未被调用，不会残留非 nil `w.recycling` 卡死该进程后续 RSS 回收）。action 执行时在锁内检查 `r.closing`、重复回收（返回错误，不清理他人标记）以及 `w.proc != current` 或 `current.done` 已关闭——若进程在采样后已自行退出/被替换，action 不重复 `stop` 也不挂接 `req.done`，直接复用 `WaitProcessReady(restartCtx, addr)` 等普通监督的就绪进程返回；正常路径登记 `req` 后 `current.stop`：`current.stop` 失败直接返回该错误并保留 `w.recycling`，`current.stop` 成功同样保留 `w.recycling` 并 `select` 等 `restartCtx.Done()` / `r.stopCh` / `req.done`（`r.closing` 与 `<-r.stopCh` 分支返回 `errRuntimeClosed`，仅 `<-r.stopCh` 分支调用 `clearRecycling` 清理，因为 Runtime 正在关闭不会再有关联监督认领）。登记后的标记由 `supervise` 醒来认领时在锁内清空：无论进程是迟到退出（`stop` 失败）还是已被停掉（`stop` 成功、`restartCtx` 随后取消/超时），`recoverWorker` 都会因 `req.canceled` 已关闭而按取消退出监督，不会把这次计划内回收当成意外崩溃去重启（`w.restarts` 不变），避免在 Pool 已将 Worker 置 `removed` 后养出无人使用的进程。`recoverWorker` 用 `context.WithCancel(ctx)` 派生独立 `eventCtx`，启动时先同步检查 `req.canceled` 是否已关闭（已关闭立即 `cancel()`，不等桥接 goroutine 调度）再接一个随 `defer cancel()` 保证退出的桥接 goroutine（`select` `req.canceled` / `eventCtx.Done()`）联动取消（`req.canceled` 来自 `reqCtx = context.WithCancel(restartCtx)` 且发布前即固定，action 所有退出路径 `defer reqCancel()` 关闭它）：取消 `restartCtx` 或 action 提前失败退出会立即打断退避和 `waitReady`、清理未就绪候选进程，且 `restartWorker` 发布新进程前检查 `r.closing || ctx.Err() != nil` 避免取消后发布；唯一物理残余是 `process.stop` 不接收 ctx，若取消恰逢同步 `stop` 进行最多等本次 `stop` 返回。取消结果保留原因：`recoverWorker` 循环头检测到 `r.closing` 与 action 入口/`<-r.stopCh` 分支报 `errRuntimeClosed`，`restartCtx` 取消经 `cancelOutcome` 保留自身错误（`context.Canceled` 或 `context.DeadlineExceeded`），action 提前退出（如 `current.stop` 失败）或 Runtime 关闭打断 `restartWorker` 映射为 `context.Canceled`；`restartWorker` 发布成功（返回 nil）后以发布为准——即使取消随后到达也视为恢复成功并继续监督新进程（不退出监督而留下无人看护的存活进程）。RSS 最终失败或取消后 `recoverWorker` 返回非 nil，`supervise` 照旧退出（defer 置 `w.supervising=false` 并广播，契约不变）；Pool 在非关闭状态（自身 `ctx.Err() == nil`）收到 RSS 失败会 `failReconnect` 把 Worker 置 `removed`（正常 `Converter.Close` 先关 Pool 再关 Runtime，Pool 因 `ctx.Err() != nil` 不误调 `failReconnect`）。已知残留：RSS 计划内路径（`restart != nil`）成功后不调用 `ProcessReady`，若新进程在随后重连拨号窗口（默认约 0.6s）内再次退出，监督需等 `RestartBackoff` 才重拉，Pool 仍可能耗尽拨号把 Worker 置 `removed`。
+- **B1 非 RSS 重连的进程就绪门控与循环内复查**：Pool 的非 RSS 重连（`reconnect(w, nil)`，由意外断连 `Drain` 后探针失败、健康检查连续失败、连接级回收触发）在进入 `ReconnectPolicy` 的 `MaxAttempts`（含首次立即拨号在内的总 dial 次数）和 `TotalWindow` 计时之前，先调用一次内部钩子 `ProcessReady`（由 `convert.go` 在 Runtime 为 `*standalone.Runtime` 时注入 `Runtime.WaitProcessReady`，与 `MaxMemoryBytes` 无关，Standalone 默认总是注入；Remote 不注入，`ProcessReady` 为 nil 时行为与原有一致）。此外，进入拨号循环后每次后续拨号尝试前（`attempts > 0`、退避 sleep 与首次 `window.Err()` 检查之后、`attempts++` 之前）也会调用一次 `ProcessReady` 复查，防止门控通过后进程二次崩溃时在 `RestartBackoff`（默认 1s）尚未到期的情况下把 3 次拨号在 0.6s 内打空而误置永久 `removed`：
+  - **循环内复查的计时与 ctx**：复查传入外层 Pool 生命周期 ctx（`ctx := p.stopContext()`，非 `window`），因此不被 `window` 提前打断；`deadline` 在循环入口只计算一次、**不因复查续期**。复查前已超窗则直接 break 不多调钩子；复查返回 `nil` 后立即再检查一次 `window.Err()` 与 `deadline`，若等待已耗尽 `TotalWindow` 剩余时间则直接 break 走窗口耗尽收敛（`failReconnect` 且 `lastErr` 合并 `context.DeadlineExceeded`），不再发起超窗拨号。复查本身**不增加也不消耗 `MaxAttempts`**，每次实际执行的拨号（含首次）前恰好对应一次门控调用。
+  - **存活判据与立即返回**：`WaitProcessReady` 的存活判据是 `w.proc` 非空、`p.ready.Load()` 为 true 且 `<-p.done` 未关闭（`ready` 在进程退出后不复位，必须同时检查 `done`）：已存活立即返回 `nil`，因此连接级回收、进程未死的瞬时故障以及「进程活着但 UNO 连不上」的循环内复查都不引入额外等待，拨号时点仍为 0/200/600ms；进程已退出或替换进程未发布且 `w.supervising == true` 时，在 `r.mu` 外通过 close-and-recreate 的 `w.changed` channel 阻塞等待，直到新进程发布（唤醒后重查条件）、`w.supervising` 变 false 或 ctx/Runtime 关闭信号到达（所有状态修改与 `close(ch)` 均在 `r.mu` 内完成，不漏唤醒）。复查只覆盖「进程又死了/未就绪」；若进程活着但持续无法通过 UNO 握手/探针，仍按原 `MaxAttempts`/`TotalWindow` 耗尽置 `removed`。
+  - **错误与取消分支**：`w.supervising == false` 时 `WaitProcessReady` 返回包装 `errSupervisionStopped` 的错误；入口门控或循环内复查返回非 nil 且 Pool `ctx.Err() == nil` 时，Pool 都直接 `failReconnect` 把 Worker 置 `StateRemoved`（入口立即返回不拨号；循环内复查失败不再做剩余无效拨号）。Pool 只检查自身生命周期 ctx（`p.stopContext()`，对应 `healthStop`）的 `ctx.Err()`，不直接感知 Runtime 关闭：正常路径的安全性来自 `Converter.Close` 先关 `engine.Pool`（关闭 `healthStop` 使 `ctx.Err() != nil`）再关 Runtime 的顺序——此时 `WaitProcessReady` 因 Runtime 关闭（`errRuntimeClosed`）或 `ctx.Done()` 返回非 nil 时，Pool 看到 `ctx.Err() != nil` 便直接结束重连而不调用 `failReconnect`，也不打误导性的 worker removed 错误日志（循环内复查同样在 `ctx.Err() != nil` 时直接 `return`）。若绕过 `Converter.Close` 单独先关 Runtime 而 Pool 尚未关闭（`ctx.Err() == nil`），`WaitProcessReady` 返回 `errRuntimeClosed` 仍会触发 Pool 的 `failReconnect` 把该 Worker 置为 `removed`（不会卡在 `StateReconnecting`）。未知 endpoint 立即返回非 nil error 以暴露接线错误。`restart != nil` 的 RSS 路径先同步执行 `restart(ctx)` 成功后才起算 `TotalWindow`，且入口与循环内都不调用 `ProcessReady`；`Pool.Close` 只等健康循环不等重连 goroutine，故就绪等待不会卡住关闭。
+
 ## 6.2 进程探测
 
 探测顺序：
@@ -843,7 +851,7 @@ Worker Ready
 
 ProcessReady 不等于 ServiceReady。
 
-必须通过实际 UNO 握手和必要的 API 调用后，才能将 Worker 注册到 Worker Pool。
+Standalone 非 RSS 重连中的 `ProcessReady` 门控（`WaitProcessReady`）只等到「进程存活且端口 `waitReady` 通过」（进程本已就绪时立即返回）。首次门控把进程重启等待排除在 `TotalWindow` 之外；进入循环后的后续拨号前复查仍受固定 `deadline`（`TotalWindow` 墙钟）约束、不续期窗口。随后仍须通过实际 UNO 握手（`dialAndProbe`：握手、能力快照发现与干净度 `Probe`）和必要的 API 调用后，才能将 Worker 注册回 Worker Pool。
 
 ## 6.6 端口管理
 
@@ -1017,7 +1025,7 @@ SSH 连接异常：
 
 不能因为 SSH TCP 端口可以连接，就认为 UNO 服务已经恢复。
 
-必须重新完成 UNO 握手。
+必须重新完成 UNO 握手。Remote 模式不注入 `ProcessReady` 进程就绪门控（SDK 不负责拉起远程进程），重连直接按 `ReconnectPolicy` 退避拨号并进入 `TotalWindow` 计时（`ProcessReady` 为 nil 时 Pool 行为与原有一致）。
 
 ---
 
@@ -1098,8 +1106,14 @@ type StandaloneConfig struct {
 
     ShutdownTimeout time.Duration
 
+    // RestartLimit 为意外退出后的累计重启尝试上限（默认 3，<=0 归一化为 3，0 不表示禁用）；
+    // 成功恢复后不清零。RSS 计划内回收不占也不检查累计额度，单次 RSS 事件只做 1 次重启尝试，
+    // 并随 action 的 restartCtx 取消立即中止退避/waitReady。
+    // 累计耗尽后记录 restart limit 错误日志并退出监督，该进程不再被拉起（RSS 单次失败或取消同样退出监督）。
     RestartLimit int
 
+    // RestartBackoff 为每次重启尝试前的退避等待（默认 1s，<=0 归一化为 1s，可被 Close 打断）；
+    // 单次启动失败或 waitReady 超时只消耗 1 次尝试额度并继续退避重试。
     RestartBackoff time.Duration
 }
 ```
@@ -1948,7 +1962,7 @@ GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...
 
 # 19. 性能和资源回收
 
-> **实现现状（2026-12-15，修订 2026-11-16 D16）**：三阈值均已实现。`MaxTasksPerWorker`/`MaxWorkerLifetime` 经根包 `PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime` → 引擎 `WithRecycling`（0 关闭；回收重建 UNO 连接而非 LO 进程）生效；`PoolConfig.MaxMemoryBytes` 为 Standalone 自管 LibreOffice 进程树的 RSS 阈值（0 关闭），经 `RecycleAboveRSS` → 引擎 `WithMemoryRecycle` 接入（`options.go:250-252`、`convert.go:552-558`），超限时排空并重启自有进程，就绪后重连并经健康探针恢复，已在本机与 Windows 真机验证（`docs/compatibility.md` §7/§8）。Remote 模式非零值在 `New` 以 `INVALID_CONFIG` 拒绝（RSS 回收仅适用于 Standalone）。2026-11-16 D16 原注记「`MaxMemoryBytes`/RSS 监控延期、未实现，根 Config 与引擎 Options 均不暴露内存阈值」已由 2026-12-12 首发范围（§6.30 / SPEC-006 §12）修订，见 `docs/decisions-and-open-questions.md` D16 修订注记。
+> **实现现状（2026-12-15，修订 2026-11-16 D16）**：三阈值均已实现。`MaxTasksPerWorker`/`MaxWorkerLifetime` 经根包 `PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime` → 引擎 `WithRecycling`（0 关闭；回收重建 UNO 连接而非 LO 进程）生效；`PoolConfig.MaxMemoryBytes` 为 Standalone 自管 LibreOffice 进程树的 RSS 阈值（0 关闭），经 `RecycleAboveRSS` → 引擎 `WithMemoryRecycle` 接入（`options.go:145-147`、`convert.go:570-579`），超限时排空并重启自有进程，就绪后重连并经健康探针恢复，已在本机与 Windows 真机验证（`docs/compatibility.md` §7/§8）。Remote 模式非零值在 `New` 以 `INVALID_CONFIG` 拒绝（RSS 回收仅适用于 Standalone）。2026-11-16 D16 原注记「`MaxMemoryBytes`/RSS 监控延期、未实现，根 Config 与引擎 Options 均不暴露内存阈值」已由 2026-12-12 首发范围（§6.30 / SPEC-006 §12）修订，见 `docs/decisions-and-open-questions.md` D16 修订注记。**RSS 单事件重试与取消口径（2027-01-02 E+）**：单次 RSS 恢复只做 1 次重启尝试（不占也不检查 `RestartLimit` 累计额度），其 `restartCtx` 取消会同步打断重试退避与 `waitReady`，墙钟上界为一次停启周期（见 §6.38 决策 B2）而非多轮预算叠加；RSS 恢复仍受 `TotalWindow` 外「计划内重启时间单独计算」规则约束（`TotalWindow` 在 `restart(ctx)` 成功后才起算）。
 
 建议支持：
 
@@ -1967,6 +1981,7 @@ type RecyclingConfig struct {
 - 一个 Worker 同一时间一个任务。
 - 转换任务数量达到阈值后回收。
 - 达到运行时间阈值后回收。
+- 连接级回收（`MaxTasksPerWorker`/`MaxWorkerLifetime`）触发非 RSS 重连时若进程仍存活，`ProcessReady`（`WaitProcessReady`）立即返回，不引入额外等待（进程已退出时才先等监督拉起新进程）。
 - RSS 超过限制后停止分配新任务。
 - 当前任务结束后关闭并重建实例。
 - 失效 Worker 不进入调度池。

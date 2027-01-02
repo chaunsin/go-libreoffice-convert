@@ -128,6 +128,22 @@ func waitReady(parent context.Context, p *process, port int, timeout time.Durati
 	}
 }
 
+// readyAlive reports whether p passed its readiness check and has not exited.
+// ready stays true after process exit, so done must be checked too. A nil
+// receiver is not alive.
+func (p *process) readyAlive() bool {
+	if p == nil || !p.ready.Load() {
+		return false
+	}
+
+	select {
+	case <-p.done:
+		return false
+	default:
+		return true
+	}
+}
+
 // stop terminates a process the SDK started (design.md §6.7). On Unix it sends
 // SIGTERM to the whole process group, waits, then sends SIGKILL to the group so
 // grandchildren are reaped rather than orphaned. On Windows with a Job Object

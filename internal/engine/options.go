@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package engine
@@ -84,8 +84,13 @@ type Options struct {
 	// Retry is opt-in and independent of worker reconnection.
 	Retry          RetryPolicy
 	RecycleProcess func(context.Context, string) (func(context.Context) error, error)
-	TransferFiles  bool
-	SharedPaths    []SharedPath
+	// ProcessReady is an internal Standalone pre-dial gate for non-RSS
+	// reconnects (restart == nil: unexpected disconnects, health-check failures
+	// and MaxTasksPerWorker/MaxWorkerLifetime recycling). It is not exposed on
+	// the public loconvert.Config and defaults to nil (disabled, e.g. Remote).
+	ProcessReady  func(context.Context, string) error
+	TransferFiles bool
+	SharedPaths   []SharedPath
 	// Logger receives structured logs (FR-15). Defaults to slog.Default().
 	Logger *slog.Logger
 	// Limits hold the optional security caps.
@@ -206,6 +211,18 @@ func WithRetryPolicy(p RetryPolicy) Option {
 // WithMemoryRecycle applies the Standalone runtime's drained-worker RSS check.
 func WithMemoryRecycle(recycle func(context.Context, string) (func(context.Context) error, error)) Option {
 	return func(o *Options) { o.RecycleProcess = recycle }
+}
+
+// WithProcessReady sets the internal Standalone pre-dial readiness gate. It
+// runs only for non-RSS reconnects (restart == nil: unexpected disconnects,
+// health-check failures, MaxTasksPerWorker/MaxWorkerLifetime recycling), not
+// RSS restarts, and is independent of MaxMemoryBytes. The initial call runs
+// before MaxAttempts/TotalWindow start; subsequent calls re-check readiness
+// before later dial attempts under the fixed TotalWindow deadline (returning
+// immediately when the process is alive). In loconvert Standalone mode it is
+// wired to Runtime.WaitProcessReady; nil (default, e.g. Remote) disables it.
+func WithProcessReady(ready func(context.Context, string) error) Option {
+	return func(o *Options) { o.ProcessReady = ready }
 }
 
 // WithRemoteFiles selects stream transport or shared filesystem path mapping.

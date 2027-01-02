@@ -102,6 +102,7 @@ func NewWithContext(ctx context.Context, opts ...Option) (*Converter, error) {
 		worker.WithReconnectPolicy(o.ReconnectPolicy),
 		worker.WithRecycling(o.MaxTasksPerWorker, o.MaxWorkerLifetime),
 		worker.WithMemoryRecycle(o.RecycleProcess),
+		worker.WithProcessReady(o.ProcessReady),
 		worker.WithLogger(o.Logger),
 	}
 	if o.PoolDial != nil {

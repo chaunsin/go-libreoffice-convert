@@ -22,9 +22,10 @@ import (
 // DefaultReconnectPolicy; WithReconnectPolicy replaces the whole policy, so
 // every field must be set explicitly.
 type ReconnectPolicy struct {
-	// MaxAttempts is the number of dial attempts after the initial failure;
-	// the first connection is not a retry (A7). Must be >= 1: zero would remove
-	// the worker on its first failure without any retry.
+	// MaxAttempts is the total number of dial attempts in a reconnect loop,
+	// counting the first immediate dial as attempt 1 (with the default policy,
+	// 3 attempts dial at about 0/200/600ms). Must be >= 1: zero would remove
+	// the worker without dialing.
 	MaxAttempts int
 	// InitialInterval is the wait before the first retry.
 	InitialInterval time.Duration
@@ -32,8 +33,13 @@ type ReconnectPolicy struct {
 	BackoffFactor float64
 	// MaxInterval caps the backoff interval.
 	MaxInterval time.Duration
-	// TotalWindow bounds the whole retry sequence; exhausted when either the
-	// attempt count or the window is reached first (A7).
+	// TotalWindow bounds dial attempts, probes and backoff waits; exhausted
+	// when either the attempt count or the window is reached first (A7).
+	// Standalone pre-dial ProcessReady waits are excluded from the window: an
+	// initial gate waits outside it, and an in-loop re-check already running
+	// when the window expires is not interrupted (the loop stops dialing once
+	// the deadline has passed, so a slow re-check can make a reconnect outlast
+	// TotalWindow).
 	TotalWindow time.Duration
 }
 
@@ -90,6 +96,21 @@ type Config struct {
 	// RecycleProcess samples RSS and returns a restart action on a breach.
 	// The action waits for a new process under the pool's lifetime context.
 	RecycleProcess func(context.Context, string) (func(context.Context) error, error)
+	// ProcessReady is an optional pre-dial gate for Standalone non-RSS
+	// reconnects (restart == nil: unexpected disconnects, health-check
+	// failures and connection-level recycling). It runs once before the
+	// reconnect budget starts and again before each subsequent dial attempt
+	// inside the budget loop (after backoff, before MaxAttempts is spent; the
+	// re-check uses the pool lifetime ctx and does not extend TotalWindow).
+	// The hook must honor ctx: one that ignores cancellation blocks the
+	// reconnect goroutine until it returns (Pool.Close itself does not wait
+	// for reconnect goroutines, so an unresponsive hook leaks that goroutine
+	// instead of hanging Close).
+	// It returns nil immediately when the managed process is alive and ready,
+	// and a non-nil error when supervision has permanently stopped, the
+	// runtime closed, the endpoint is unknown to the runtime, or ctx was
+	// canceled. nil disables the gate and is the default for Remote.
+	ProcessReady func(context.Context, string) error
 }
 
 // Option mutates Config.
@@ -113,6 +134,13 @@ func WithReconnectPolicy(p ReconnectPolicy) Option {
 // WithMemoryRecycle delegates an idle worker's RSS handling to its owner.
 func WithMemoryRecycle(recycle func(context.Context, string) (func(context.Context) error, error)) Option {
 	return func(c *Config) { c.RecycleProcess = recycle }
+}
+
+// WithProcessReady sets the optional pre-dial process readiness gate for
+// non-RSS reconnects (initial gate and pre-dial re-checks inside the loop;
+// skipped when restart != nil); nil disables it. See Config.ProcessReady.
+func WithProcessReady(ready func(context.Context, string) error) Option {
+	return func(c *Config) { c.ProcessReady = ready }
 }
 
 // WithDialTimeout bounds a single dial attempt during (re)connection.

@@ -606,6 +606,21 @@ func (p *Pool) startReconnectLocked(w *Worker, restart func(context.Context) err
 // policy (A7). It runs at most once per worker at a time (singleflight).
 func (p *Pool) reconnect(w *Worker, restart func(context.Context) error) {
 	ctx := p.stopContext()
+	// waitReady reports whether dialing may proceed. A failed ProcessReady
+	// during Pool shutdown is not a recovery failure; otherwise it removes w.
+	waitReady := func() bool {
+		err := p.cfg.ProcessReady(ctx, w.endpoint)
+		if err == nil {
+			return true
+		}
+
+		if ctx.Err() == nil {
+			p.failReconnect(w, fmt.Errorf("pool: wait process ready %s: %w", w.endpoint, err))
+		}
+
+		return false
+	}
+
 	if restart != nil {
 		if err := restart(ctx); err != nil {
 			if ctx.Err() == nil {
@@ -613,10 +628,17 @@ func (p *Pool) reconnect(w *Worker, restart func(context.Context) error) {
 			}
 			return
 		}
+	} else if p.cfg.ProcessReady != nil {
+		if !waitReady() {
+			return
+		}
 	}
 
-	// Planned process shutdown and startup use the runtime's timeouts. Dial
-	// attempts and their time window start only after the replacement is ready.
+	// Planned process shutdown/startup (restart) and the first Standalone
+	// pre-dial process readiness wait (ProcessReady) run outside the reconnect
+	// budget. Dial attempts and their time window start only after the managed
+	// process is ready; later ProcessReady re-checks inside the loop still fall
+	// under the fixed TotalWindow deadline.
 	policy := p.cfg.ReconnectPolicy
 	deadline := time.Now().Add(policy.TotalWindow)
 
@@ -642,6 +664,24 @@ func (p *Pool) reconnect(w *Worker, restart func(context.Context) error) {
 
 		if window.Err() != nil || !time.Now().Before(deadline) {
 			break
+		}
+
+		// The managed process may have exited again after the pre-dial gate
+		// (crash loop) while RestartBackoff is still pending in supervision.
+		// Re-check before spending another dial attempt on a dead port. This
+		// wait uses the outer ctx (not window) and does not extend deadline:
+		// if it consumes the rest of TotalWindow, the loop breaks below and
+		// converges on TotalWindow exhaustion. Because the re-check itself is
+		// not interrupted by the deadline, a reconnect can outlast TotalWindow
+		// by however long ProcessReady waits for supervision.
+		if attempts > 0 && restart == nil && p.cfg.ProcessReady != nil {
+			if !waitReady() {
+				return
+			}
+
+			if window.Err() != nil || !time.Now().Before(deadline) {
+				break
+			}
 		}
 
 		attempts++

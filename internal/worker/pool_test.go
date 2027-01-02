@@ -1683,6 +1683,629 @@ func TestDrainWakesHealthLoopImmediately(t *testing.T) {
 	})
 }
 
+func TestReconnectProcessReadyWaitsBeforeBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			dials      atomic.Int32
+			hookCalls  atomic.Int32
+			hookDoneAt time.Time
+			offsetsMu  sync.Mutex
+			offsets    []time.Duration
+		)
+
+		dial := func(context.Context, string, *slog.Logger) (Session, error) {
+			n := dials.Add(1)
+			if n == 1 {
+				return &fakeSession{}, nil
+			}
+
+			offsetsMu.Lock()
+
+			offsets = append(offsets, time.Since(hookDoneAt))
+
+			offsetsMu.Unlock()
+
+			if n < 4 {
+				return nil, errors.New("replacement not accepting connections yet")
+			}
+
+			return &fakeSession{}, nil
+		}
+
+		p, err := New(t.Context(), []string{"127.0.0.1:1"},
+			WithHealthCheck(time.Hour, time.Second, 3),
+			WithReconnectPolicy(ReconnectPolicy{
+				MaxAttempts: 3, InitialInterval: 200 * time.Millisecond,
+				BackoffFactor: 2, MaxInterval: 5 * time.Second, TotalWindow: 2 * time.Second,
+			}),
+			WithDial(dial),
+			WithLogger(discardLogger()),
+			WithProcessReady(func(ctx context.Context, addr string) error {
+				if err := checkProcessReadyContext(t, ctx, addr); err != nil {
+					return err
+				}
+
+				// Exceed TotalWindow on purpose on the initial gate only: the
+				// first pre-dial wait must not burn the window, while later
+				// in-loop re-checks return immediately here (process alive).
+				if hookCalls.Add(1) == 1 {
+					time.Sleep(5 * time.Second)
+
+					if err := checkProcessReadyContext(t, ctx, addr); err != nil {
+						return err
+					}
+
+					hookDoneAt = time.Now()
+				}
+
+				return nil
+			}),
+		)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		defer func() { _ = p.Close() }()
+
+		w := p.workers[0]
+		p.startReconnect(w, nil)
+		synctest.Wait()
+
+		if hookCalls.Load() != 1 {
+			t.Fatalf("ProcessReady calls = %d after synctest.Wait, want 1", hookCalls.Load())
+		}
+
+		if w.State() != StateReconnecting {
+			t.Fatalf("state while ProcessReady is waiting = %v, want StateReconnecting", w.State())
+		}
+
+		time.Sleep(6 * time.Second)
+		synctest.Wait()
+
+		stats := p.Stats()
+		if w.State() != StateIdle || stats.Reconnects != 1 || stats.Removed != 0 {
+			t.Fatalf("after recovery: state=%v stats=%+v, want Idle, Reconnects=1, Removed=0", w.State(), stats)
+		}
+
+		want := []time.Duration{0, 200 * time.Millisecond, 600 * time.Millisecond}
+
+		offsetsMu.Lock()
+		got := slices.Clone(offsets)
+		offsetsMu.Unlock()
+
+		if !slices.Equal(got, want) {
+			t.Fatalf("reconnect dial offsets relative to gate completion = %v, want %v", got, want)
+		}
+
+		// One initial gate plus one re-check before each of the 2 subsequent dials.
+		if calls := hookCalls.Load(); calls != 3 {
+			t.Fatalf("ProcessReady calls after 3 dials = %d, want 3", calls)
+		}
+	})
+}
+
+func TestReconnectProcessReadyRecheckRecoversAfterSecondCrash(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			alive     atomic.Bool
+			dials     atomic.Int32
+			hookCalls atomic.Int32
+		)
+
+		alive.Store(true)
+
+		dial := func(context.Context, string, *slog.Logger) (Session, error) {
+			n := dials.Add(1)
+			if n == 1 {
+				return &fakeSession{}, nil
+			}
+
+			if n == 2 {
+				// Process passed the initial gate, then crashed again. Standalone
+				// supervision needs RestartBackoff plus startup (~5s) before it
+				// listens again, longer than a 0/200/600ms dial burst.
+				alive.Store(false)
+
+				go func() {
+					time.Sleep(5 * time.Second)
+					alive.Store(true)
+				}()
+			}
+
+			if !alive.Load() {
+				return nil, errors.New("connection refused")
+			}
+
+			return &fakeSession{}, nil
+		}
+
+		p, err := New(t.Context(), []string{"127.0.0.1:1"},
+			WithHealthCheck(time.Hour, time.Second, 3),
+			WithReconnectPolicy(ReconnectPolicy{
+				MaxAttempts: 3, InitialInterval: 200 * time.Millisecond,
+				BackoffFactor: 2, MaxInterval: 5 * time.Second, TotalWindow: 30 * time.Second,
+			}),
+			WithDial(dial),
+			WithLogger(discardLogger()),
+			WithProcessReady(func(ctx context.Context, addr string) error {
+				if err := checkProcessReadyContext(t, ctx, addr); err != nil {
+					return err
+				}
+
+				hookCalls.Add(1)
+
+				for !alive.Load() {
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(50 * time.Millisecond):
+					}
+				}
+
+				return nil
+			}),
+		)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		defer func() { _ = p.Close() }()
+
+		w := p.workers[0]
+		p.startReconnect(w, nil)
+
+		// Without the in-loop re-check, all 3 attempts would fail at 0/200/600ms
+		// (virtual) and remove the worker long before supervision restarts the
+		// process at 5s.
+		time.Sleep(6 * time.Second)
+		synctest.Wait()
+
+		stats := p.Stats()
+		if w.State() != StateIdle || stats.Reconnects != 1 || stats.Removed != 0 {
+			t.Fatalf("after second-crash recovery: state=%v stats=%+v, want Idle, Reconnects=1, Removed=0", w.State(), stats)
+		}
+
+		if got := dials.Load(); got != 3 {
+			t.Fatalf("total dials = %d (1 initial + 2 reconnect), want 3", got)
+		}
+
+		if got := hookCalls.Load(); got != 2 {
+			t.Fatalf("ProcessReady calls = %d (initial + 1 re-check), want 2", got)
+		}
+	})
+}
+
+func TestReconnectProcessReadyRecheckSupervisionStopRemovesWithoutMoreDials(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			dials          atomic.Int32
+			reconnectDials atomic.Int32
+			hookCalls      atomic.Int32
+		)
+
+		dial := func(context.Context, string, *slog.Logger) (Session, error) {
+			if dials.Add(1) == 1 {
+				return &fakeSession{}, nil
+			}
+
+			reconnectDials.Add(1)
+			return nil, errors.New("connection refused")
+		}
+
+		p, err := New(t.Context(), []string{"127.0.0.1:1"},
+			WithHealthCheck(time.Hour, time.Second, 3),
+			WithDial(dial),
+			WithLogger(discardLogger()),
+			WithProcessReady(func(ctx context.Context, addr string) error {
+				if err := checkProcessReadyContext(t, ctx, addr); err != nil {
+					return err
+				}
+
+				if hookCalls.Add(1) == 1 {
+					return nil
+				}
+
+				return errors.New("supervision stopped")
+			}),
+		)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		defer func() { _ = p.Close() }()
+
+		w := p.workers[0]
+		p.startReconnect(w, nil)
+		time.Sleep(time.Second)
+		synctest.Wait()
+
+		if w.State() != StateRemoved {
+			t.Fatalf("worker state = %v, want StateRemoved after re-check supervision stop", w.State())
+		}
+
+		if got := reconnectDials.Load(); got != 1 {
+			t.Fatalf("reconnect dials = %d, want 1 (stopped after first failed dial + failed re-check)", got)
+		}
+
+		if got := hookCalls.Load(); got != 2 {
+			t.Fatalf("ProcessReady calls = %d, want 2", got)
+		}
+	})
+}
+
+func TestReconnectProcessReadyErrorRemovesWithoutDial(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			dials          atomic.Int32
+			reconnectDials atomic.Int32
+		)
+
+		dial := func(context.Context, string, *slog.Logger) (Session, error) {
+			if dials.Add(1) == 1 {
+				return &fakeSession{}, nil
+			}
+
+			reconnectDials.Add(1)
+			return &fakeSession{}, nil
+		}
+
+		p, err := New(t.Context(), []string{"127.0.0.1:1"},
+			WithHealthCheck(time.Hour, time.Second, 3),
+			WithDial(dial),
+			WithLogger(discardLogger()),
+			WithProcessReady(func(ctx context.Context, addr string) error {
+				if err := checkProcessReadyContext(t, ctx, addr); err != nil {
+					return err
+				}
+
+				return errors.New("supervision stopped")
+			}),
+		)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		defer func() { _ = p.Close() }()
+
+		w := p.workers[0]
+		p.startReconnect(w, nil)
+		synctest.Wait()
+
+		if w.State() != StateRemoved {
+			t.Fatalf("worker state = %v, want StateRemoved after ProcessReady error", w.State())
+		}
+
+		if got := reconnectDials.Load(); got != 0 {
+			t.Fatalf("reconnect dial count = %d, want 0 when ProcessReady fails", got)
+		}
+
+		if stats := p.Stats(); stats.Reconnects != 0 {
+			t.Fatalf("stats.Reconnects = %d, want 0", stats.Reconnects)
+		}
+	})
+}
+
+func TestReconnectProcessReadyRecheckPoolCloseCancelsWithoutFail(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			dials     atomic.Int32
+			hookCalls atomic.Int32
+		)
+
+		recheckStarted := make(chan struct{})
+		records := make(chan slog.Record, 16)
+
+		dial := func(context.Context, string, *slog.Logger) (Session, error) {
+			if dials.Add(1) == 1 {
+				return &fakeSession{}, nil
+			}
+
+			return nil, errors.New("connection refused")
+		}
+
+		p, err := New(t.Context(), []string{"127.0.0.1:1"},
+			WithHealthCheck(time.Hour, time.Second, 3),
+			WithDial(dial),
+			WithLogger(slog.New(poolRecordHandler{records: records})),
+			WithProcessReady(func(ctx context.Context, addr string) error {
+				if err := checkProcessReadyContext(t, ctx, addr); err != nil {
+					return err
+				}
+
+				if hookCalls.Add(1) == 1 {
+					return nil
+				}
+
+				close(recheckStarted)
+				<-ctx.Done()
+
+				return ctx.Err()
+			}),
+		)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		w := p.workers[0]
+		p.startReconnect(w, nil)
+
+		select {
+		case <-recheckStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("in-loop ProcessReady re-check did not start")
+		}
+
+		start := time.Now()
+
+		if err := p.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("Close took virtual %v, want 0", elapsed)
+		}
+
+		synctest.Wait()
+
+		for {
+			select {
+			case rec := <-records:
+				if rec.Level >= slog.LevelError && rec.Message == "pool: worker removed after recovery failure" {
+					t.Fatalf("unexpected failure log on Pool.Close during re-check: %q", rec.Message)
+				}
+			default:
+				return
+			}
+		}
+	})
+}
+
+func TestReconnectProcessReadyRecheckKeepsTotalWindowBound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			dials          atomic.Int32
+			reconnectDials atomic.Int32
+			hookCalls      atomic.Int32
+		)
+
+		dial := func(context.Context, string, *slog.Logger) (Session, error) {
+			if dials.Add(1) == 1 {
+				return &fakeSession{}, nil
+			}
+
+			reconnectDials.Add(1)
+			return nil, errors.New("connection refused")
+		}
+
+		p, err := New(t.Context(), []string{"127.0.0.1:1"},
+			WithHealthCheck(time.Hour, time.Second, 3),
+			WithReconnectPolicy(ReconnectPolicy{
+				MaxAttempts: 5, InitialInterval: 200 * time.Millisecond,
+				BackoffFactor: 2, MaxInterval: 5 * time.Second, TotalWindow: 2 * time.Second,
+			}),
+			WithDial(dial),
+			WithLogger(discardLogger()),
+			WithProcessReady(func(ctx context.Context, addr string) error {
+				if err := checkProcessReadyContext(t, ctx, addr); err != nil {
+					return err
+				}
+
+				if hookCalls.Add(1) == 1 {
+					return nil
+				}
+
+				// Uses the outer ctx (not window), so it may outlive the remaining
+				// TotalWindow, but the loop must then stop without another dial.
+				time.Sleep(5 * time.Second)
+
+				return checkProcessReadyContext(t, ctx, addr)
+			}),
+		)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		defer func() { _ = p.Close() }()
+
+		w := p.workers[0]
+		p.startReconnect(w, nil)
+		time.Sleep(6 * time.Second)
+		synctest.Wait()
+
+		if w.State() != StateRemoved {
+			t.Fatalf("worker state = %v, want StateRemoved after re-check consumed TotalWindow", w.State())
+		}
+
+		if got := reconnectDials.Load(); got != 1 {
+			t.Fatalf("reconnect dials = %d, want 1 (no dial after TotalWindow expired)", got)
+		}
+
+		if got := hookCalls.Load(); got != 2 {
+			t.Fatalf("ProcessReady calls = %d, want 2", got)
+		}
+
+		p.mu.Lock()
+		lastErr := p.lastErr
+		p.mu.Unlock()
+
+		if !errors.Is(lastErr, context.DeadlineExceeded) {
+			t.Fatalf("p.lastErr = %v, want wrapping context.DeadlineExceeded", lastErr)
+		}
+	})
+}
+
+func TestReconnectProcessReadyPoolCloseCancelsWithoutFail(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		records := make(chan slog.Record, 16)
+
+		p, err := New(t.Context(), []string{"127.0.0.1:1"},
+			WithHealthCheck(time.Hour, time.Second, 3),
+			WithDial(dialer(&fakeSession{})),
+			WithLogger(slog.New(poolRecordHandler{records: records})),
+			WithProcessReady(func(ctx context.Context, addr string) error {
+				if err := checkProcessReadyContext(t, ctx, addr); err != nil {
+					return err
+				}
+
+				close(started)
+				<-ctx.Done()
+
+				return ctx.Err()
+			}),
+		)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		w := p.workers[0]
+		p.startReconnect(w, nil)
+
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("ProcessReady hook did not start")
+		}
+
+		start := time.Now()
+
+		if err := p.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("Close took virtual %v, want 0", elapsed)
+		}
+
+		synctest.Wait()
+
+		for {
+			select {
+			case rec := <-records:
+				if rec.Level >= slog.LevelError && rec.Message == "pool: worker removed after recovery failure" {
+					t.Fatalf("unexpected failure log on Pool.Close cancellation: %q", rec.Message)
+				}
+			default:
+				return
+			}
+		}
+	})
+}
+
+func TestReconnectProcessReadySkippedWhenRestartSet(t *testing.T) {
+	t.Run("restart success skips ProcessReady", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var hookCalls atomic.Int32
+
+			p, err := New(t.Context(), []string{"127.0.0.1:1"},
+				WithHealthCheck(time.Hour, time.Second, 3),
+				WithDial(dialer(&fakeSession{}, &fakeSession{})),
+				WithLogger(discardLogger()),
+				WithProcessReady(func(context.Context, string) error {
+					hookCalls.Add(1)
+					return nil
+				}),
+			)
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+
+			defer func() { _ = p.Close() }()
+
+			w := p.workers[0]
+			p.startReconnect(w, func(context.Context) error { return nil })
+			synctest.Wait()
+
+			if hookCalls.Load() != 0 {
+				t.Fatalf("ProcessReady called %d times with non-nil restart, want 0", hookCalls.Load())
+			}
+
+			if w.State() != StateIdle || p.Stats().Reconnects != 1 {
+				t.Fatalf("state=%v stats=%+v, want StateIdle and Reconnects=1", w.State(), p.Stats())
+			}
+		})
+	})
+
+	t.Run("restart failure skips ProcessReady and removes worker", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var hookCalls atomic.Int32
+
+			p, err := New(t.Context(), []string{"127.0.0.1:1"},
+				WithHealthCheck(time.Hour, time.Second, 3),
+				WithDial(dialer(&fakeSession{}, &fakeSession{})),
+				WithLogger(discardLogger()),
+				WithProcessReady(func(context.Context, string) error {
+					hookCalls.Add(1)
+					return nil
+				}),
+			)
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+
+			defer func() { _ = p.Close() }()
+
+			w := p.workers[0]
+			p.startReconnect(w, func(context.Context) error { return errors.New("planned restart failed") })
+			synctest.Wait()
+
+			if hookCalls.Load() != 0 {
+				t.Fatalf("ProcessReady called %d times after failed restart, want 0", hookCalls.Load())
+			}
+
+			if w.State() != StateRemoved || p.Stats().Reconnects != 0 {
+				t.Fatalf("state=%v stats=%+v, want StateRemoved and Reconnects=0", w.State(), p.Stats())
+			}
+		})
+	})
+
+	t.Run("nil ProcessReady with nil restart reconnects directly", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p, err := New(t.Context(), []string{"127.0.0.1:1"},
+				WithHealthCheck(time.Hour, time.Second, 3),
+				WithDial(dialer(&fakeSession{}, &fakeSession{})),
+				WithLogger(discardLogger()),
+				WithProcessReady(nil),
+			)
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+
+			defer func() { _ = p.Close() }()
+
+			w := p.workers[0]
+			p.startReconnect(w, nil)
+			synctest.Wait()
+
+			if w.State() != StateIdle || p.Stats().Reconnects != 1 {
+				t.Fatalf("state=%v stats=%+v, want StateIdle and Reconnects=1 with nil gate", w.State(), p.Stats())
+			}
+		})
+	})
+}
+
+// checkProcessReadyContext asserts that ProcessReady is invoked with the outer
+// pool lifetime ctx (no deadline, not canceled) and the worker endpoint. It
+// returns ctx.Err() when canceled so hooks honor cancellation.
+func checkProcessReadyContext(t *testing.T, ctx context.Context, addr string) error {
+	t.Helper()
+
+	if err := ctx.Err(); err != nil {
+		t.Errorf("ProcessReady ctx already ended when the hook ran: %v", err)
+		return err
+	}
+
+	if _, ok := ctx.Deadline(); ok {
+		t.Error("ProcessReady ctx has a deadline, want the outer pool lifetime ctx without one")
+	}
+
+	if addr != "127.0.0.1:1" {
+		t.Errorf("ProcessReady addr = %q, want the worker endpoint 127.0.0.1:1", addr)
+	}
+
+	return nil
+}
+
 // blackHoleDial blocks until the dial context expires, simulating an endpoint
 // that accepts TCP but never answers the URP handshake.
 func blackHoleDial(ctx context.Context, _ string, _ *slog.Logger) (Session, error) {
@@ -1729,3 +2352,22 @@ func recycleOptions(d *countingDial, maxTasks int, maxLifetime time.Duration) []
 		WithDial(d.dial),
 	}
 }
+
+// poolRecordHandler forwards slog records to a buffered channel.
+type poolRecordHandler struct {
+	records chan slog.Record
+}
+
+func (h poolRecordHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h poolRecordHandler) Handle(_ context.Context, r slog.Record) error { //nolint:gocritic // hugeParam: slog.Handler mandates slog.Record by value.
+	select {
+	case h.records <- r.Clone():
+	default:
+	}
+	return nil
+}
+
+func (h poolRecordHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h poolRecordHandler) WithGroup(string) slog.Handler { return h }

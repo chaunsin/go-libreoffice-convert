@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package engine
@@ -17,6 +17,69 @@ import (
 	"github.com/chaunsin/go-libreoffice-convert/internal/uno"
 	"github.com/chaunsin/go-libreoffice-convert/internal/worker"
 )
+
+func TestConverterProcessReadyPassthrough(t *testing.T) {
+	readyAddrs := make(chan string, 4)
+
+	c, err := New(
+		WithEndpoint("127.0.0.1:2002"),
+		WithPoolDial(func(context.Context, string, *slog.Logger) (worker.Session, error) {
+			return &scriptedSession{caps: scriptedCaps()}, nil
+		}),
+		WithRecycling(1, 0),
+		WithProcessReady(func(_ context.Context, addr string) error {
+			readyAddrs <- addr
+			return nil
+		}),
+		WithLogger(slog.New(slog.DiscardHandler)),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	defer func() { _ = c.Close() }()
+
+	if got := len(readyAddrs); got != 0 {
+		t.Fatalf("ProcessReady called %d times during startup, want 0", got)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	w, err := c.p.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+
+	// Releasing a worker that reached MaxTasksPerWorker triggers a non-RSS
+	// reconnect (restart == nil), which must pass through o.ProcessReady.
+	c.p.Release(w)
+
+	select {
+	case addr := <-readyAddrs:
+		if addr != "127.0.0.1:2002" {
+			t.Fatalf("ProcessReady addr = %q, want 127.0.0.1:2002", addr)
+		}
+	case <-ctx.Done():
+		t.Fatalf("ProcessReady hook not called on non-RSS reconnect: %v", ctx.Err())
+	}
+
+	// A second Acquire blocks until the reconnecting worker returns to idle.
+	w2, err := c.p.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("Acquire after reconnect: %v", err)
+	}
+
+	if w2 != w {
+		t.Fatal("Acquire after reconnect returned a different worker, want the reconnected one")
+	}
+
+	if got := len(readyAddrs); got != 0 {
+		t.Fatalf("ProcessReady received %d extra calls for one reconnect, want 0", got)
+	}
+
+	c.p.Release(w2)
+}
 
 func TestCheckOpenAndClosed(t *testing.T) {
 	c := &Converter{}

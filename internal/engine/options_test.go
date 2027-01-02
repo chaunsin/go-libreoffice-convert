@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package engine
@@ -517,6 +517,37 @@ func TestOptionSlicesCloned(t *testing.T) {
 
 	if o.Limits.AllowedDirs[0] != "/tmp/a" {
 		t.Fatalf("WithLimits aliased caller slice: %v", o.Limits.AllowedDirs)
+	}
+}
+
+func TestWithProcessReady(t *testing.T) {
+	o := optsFor(1)
+	if o.ProcessReady != nil {
+		t.Fatal("ProcessReady is non-nil by default, want nil")
+	}
+
+	ready := func(context.Context, string) error { return nil }
+	WithProcessReady(ready)(&o)
+
+	if o.ProcessReady == nil {
+		t.Fatal("WithProcessReady did not set Options.ProcessReady")
+	}
+
+	var called bool
+
+	WithProcessReady(func(context.Context, string) error {
+		called = true
+		return nil
+	})(&o)
+
+	if err := o.ProcessReady(context.Background(), "127.0.0.1:2002"); err != nil || !called {
+		t.Fatalf("ProcessReady hook = err %v, called %v; want nil, true", err, called)
+	}
+
+	WithProcessReady(nil)(&o)
+
+	if o.ProcessReady != nil {
+		t.Fatal("WithProcessReady(nil) did not clear Options.ProcessReady")
 	}
 }
 

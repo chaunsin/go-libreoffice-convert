@@ -543,6 +543,13 @@ func buildRuntime(cfg *Config) (runtime.Runtime, error) {
 // pool dial seam, so both run modes use the identical UNO bridge and conversion
 // path (design.md §5.1).
 func buildEngine(ctx context.Context, cfg *Config, rt runtime.Runtime) (*engine.Converter, error) {
+	return engine.NewWithContext(ctx, engineOptions(cfg, rt)...)
+}
+
+// engineOptions translates the public Config and the active runtime into engine
+// options. It is separate from buildEngine so tests can assert run-mode wiring
+// (for example ProcessReady only for Standalone) without launching a process.
+func engineOptions(cfg *Config, rt runtime.Runtime) []engine.Option {
 	opts := []engine.Option{
 		engine.WithEndpoints(rt.Endpoints()),
 		engine.WithLogger(cfg.logger),
@@ -555,12 +562,21 @@ func buildEngine(ctx context.Context, cfg *Config, rt runtime.Runtime) (*engine.
 		opts = append(opts, engine.WithMaxWorkers(cfg.Pool.MaxWorkers))
 	}
 
-	if standaloneRuntime, ok := rt.(*standalone.Runtime); ok && cfg.Pool.MaxMemoryBytes > 0 {
-		limit := cfg.Pool.MaxMemoryBytes
+	// In Standalone mode non-RSS reconnects first wait for the managed process
+	// to be ready (or supervision to stop) before spending
+	// MaxAttempts/TotalWindow, and re-check readiness before subsequent dial
+	// attempts under the fixed TotalWindow. ProcessReady is independent of
+	// MaxMemoryBytes; Remote is not gated.
+	if standaloneRuntime, ok := rt.(*standalone.Runtime); ok {
+		if cfg.Pool.MaxMemoryBytes > 0 {
+			limit := cfg.Pool.MaxMemoryBytes
 
-		opts = append(opts, engine.WithMemoryRecycle(func(ctx context.Context, endpoint string) (func(context.Context) error, error) {
-			return standaloneRuntime.RecycleAboveRSS(ctx, endpoint, limit)
-		}))
+			opts = append(opts, engine.WithMemoryRecycle(func(ctx context.Context, endpoint string) (func(context.Context) error, error) {
+				return standaloneRuntime.RecycleAboveRSS(ctx, endpoint, limit)
+			}))
+		}
+
+		opts = append(opts, engine.WithProcessReady(standaloneRuntime.WaitProcessReady))
 	}
 
 	if cfg.Pool.QueueSize > 0 {
@@ -632,5 +648,5 @@ func buildEngine(ctx context.Context, cfg *Config, rt runtime.Runtime) (*engine.
 		opts = append(opts, engine.WithReconnectPolicy(engine.ReconnectPolicy(cfg.Reconnect)))
 	}
 
-	return engine.NewWithContext(ctx, opts...)
+	return opts
 }

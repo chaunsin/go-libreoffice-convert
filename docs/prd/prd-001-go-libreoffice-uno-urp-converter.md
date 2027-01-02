@@ -373,6 +373,8 @@ Application / CLI
 | A11 | 安全默认值 | 目录白名单与大小上限**默认关闭**（保 `New()` 零值可用）；文档强制提示「面向不可信上传必须显式开启」；宏/外部资源策略由加载属性**显式设置**，可由 `Options` 覆盖 |
 | A12 | 日志注入 | `WithLogger(*slog.Logger)`，默认 `slog.Default()`；底层 `urp` 包不打印日志 |
 | A13 | 错误码枚举 | 与 13 个哨兵 **1:1**：`CLOSED` / `WORKER_UNAVAILABLE` / `UNSUPPORTED_FORMAT` / `FILTER_NOT_FOUND` / `INVALID_REQUEST` / `AMBIGUOUS_FILTER` / `TIMEOUT` / `PROTOCOL` / `CONNECTION` / `OUTPUT_INVALID` / `IO` / `ENCRYPTED_DOCUMENT` / `CLEANUP_FAILED`；`INTERNAL` 仅兜底码 / 日志用 |
+
+> **实现状态补记（2027-01-01，A7）**：A7 原文「3 次重试（不含首次连接）」与当前实现口径不同——`ReconnectPolicy.MaxAttempts`（默认 3）是**单次重连的总 dial 次数（含首次立即拨号）**，默认参数下三次拨号时点约为 0/200/600ms（两次退避间隔依次为 200ms、400ms）。Standalone 的非 RSS 重连在进入拨号循环前先等托管进程就绪（首次进程就绪等待与 `MaxAttempts`/`TotalWindow` 分开计时），进入循环后每次后续拨号前还会复查一次进程就绪且不延长 `TotalWindow` 截止时间（复查本身不被窗口打断，窗口过期后不再拨号并按耗尽置 `removed`；监督永久停止则立即置 `removed`）；Remote 不注入进程就绪等待，仍立即计时。详见 `docs/decisions-and-open-questions.md` §6.38。
 | A14 | 能力表刷新 | v1.0 仅「连接/重连成功后」+ 显式 `RefreshCapabilities()` 两个触发点，**不做周期性自动刷新**；空表/探测失败**明确报错**；不可变快照、原子替换、singleflight |
 | A15 | CLI 子命令与发布 | `convert` / `batch` / `filters`（别名 `capabilities`）/ `health` / `version`；**随 SDK 同仓库同 tag 发布**，CI 产出多平台 `CGO_ENABLED=0` 二进制 |
 | A16 | 多 Filter 命中 | 同一文档服务内依次按 `Flags` 含 DEFAULT 位、`TypeDetection.Preferred`、`Flags` 含 PREFERED 位消歧（仅非空且严格缩小时采用，2026-12-29 D23 修订）；仍多命中（如 `html`/`xml` 多方言）返回 `ErrAmbiguousFilter`，要求显式 `FilterName`，不硬编码静态 Filter 映射表 |

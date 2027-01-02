@@ -270,6 +270,8 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 
 **验收关联**: AC-014、AC-015、AC-026。
 
+> 实现状态补记（2027-01-01）：上文「3 次重试不含首次连接」与当前实现口径不同——`ReconnectPolicy.MaxAttempts`（默认 3）是**单次重连的总 dial 次数（含首次立即拨号）**，默认参数下三次拨号时点约为 0/200/600ms（两次退避间隔依次为 200ms、400ms）。此外，Standalone 的非 RSS 重连（意外断连、健康检查连续失败、`MaxTasksPerWorker`/`MaxWorkerLifetime` 连接级回收）在进入拨号循环前先等托管进程就绪（进程本已存活且端口就绪立即返回，不额外等待），**首次**进程就绪等待时间与 `MaxAttempts`/`TotalWindow` 分开计时；进入循环后每次后续拨号前还会复查一次进程就绪（存活立即返回、二次崩溃则等监督拉起），循环内复查不延长 `TotalWindow` 截止时间（复查耗完窗口剩余时间仍按窗口耗尽置 `removed`，监督永久停止则立即置 `removed`）；Remote 不注入进程就绪等待，仍立即计时。Pool 不自行 `exec.Command` 启动 `soffice` 的边界不变（Standalone 由 Runtime 监督负责拉起进程，Pool 只等待）。
+
 ---
 
 <a id="fr-10"></a>
@@ -512,6 +514,8 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 | AC-029 | 临时文件生命周期与配额（D5） | 并发大批量 + 人为触发超时/取消/失败 + 逼近配额 | 检查在册临时文件 | 所有路径任务结束即清理、无残留；临时目录 `0700`、随机后缀、与目标同目录同 FS；超配额时**背压等待**而非无限增长，可被 `ctx` 取消；不出现 OOM |
 | AC-030 | 大批量资源上界基准（里程碑 M4） | 单/多 Worker，大批量流式转换 | 运行流式 vs 全量内存 vs 全量临时文件对照基准 | 报告给出峰值内存、在册临时文件数与总字节、spill 次数、缓冲用量、背压等待时长；证明流式路径存在可测资源上界；结论写入稳定性记录 |
 
+> 实现状态补记（2027-01-01，AC-015）：「重连次数或总窗口任一先到」中的次数与总窗口均指进程就绪后的重连拨号阶段（`MaxAttempts` 为含首次立即拨号在内的总 dial 次数，`TotalWindow` 从首次拨号前起算）；Standalone 非 RSS 重连在起算前先等托管进程就绪（Remote 立即起算）。除次数/总窗口耗尽外，Standalone 进程监督永久放弃时（非 RSS 重连：`RestartLimit` 累计耗尽，`ProcessReady`/`WaitProcessReady` 返回错误；RSS 计划内回收：单次重启尝试失败或事件取消，2027-01-02 起 RSS 单事件由最多 `RestartLimit` 次收敛为 1 次，由回收 action `restart(ctx)` 直接返回错误而不经 `WaitProcessReady`），Pool 在非关闭状态下同样把 Worker 终态置 `removed`，等待任务按 FR-09 结局③收敛为 `ErrWorkerUnavailable`（公共码 `WORKER_UNHEALTHY`），不无限挂起；正常关闭路径（`Converter.Close` 先关 Pool 再关 Runtime）中的取消不触发误判 `removed`。详见 `docs/decisions-and-open-questions.md` §6.38。
+
 ---
 
 
@@ -551,11 +555,11 @@ Acquire Worker → Validate Request → FileURL(Source/Destination)
 | 项 | 状态 |
 | --- | --- |
 | FR-12 / AC-018（安全基线） | **根公共 API 已满足**：`WithLimits`（目录白名单 + 输入/输出大小上限，`MaxOutputSize` 默认 512MiB、0 显式关闭）、`WithTaskTimeout` 三层超时、staging 0700/配额背压均可从根包配置并由引擎执行；白名单在文件操作前再解析规范路径（防 TOCTOU），导出看门狗超限提前中止 |
-| FR-14（Runtime/Capabilities 对外） | **根公共 API 已满足**：`Runtime(ctx)` / `Capabilities(ctx)` / `RefreshCapabilities(ctx)`；UNO 层 `BuildID`/`Platform` 保持为空，根包在未探测到时可由 `Standalone.Metadata` 或远端 `Endpoint.Metadata` 回填，未配置时才为空（`convert.go:403-425`、`options.go:202-231`；D18 修订/SPEC-006 §12 第 11 项） |
+| FR-14（Runtime/Capabilities 对外） | **根公共 API 已满足**：`Runtime(ctx)` / `Capabilities(ctx)` / `RefreshCapabilities(ctx)`；UNO 层 `BuildID`/`Platform` 保持为空，根包在未探测到时可由 `Standalone.Metadata` 或远端 `Endpoint.Metadata` 回填，未配置时才为空（`convert.go:409-430`、`options.go:97,126-133`；D18 修订/SPEC-006 §12 第 11 项） |
 | FR-20（数据通道与配置） | **根公共 API 已满足**：`WithStreamBufferSize`/`WithSpillThreshold`/`WithMaxTempFileSize`/`WithTempFileQuota`/`WithStreamPrefetch`/`WithTempDir`；`Request.SourceReader`/`DestinationWriter` 字节流 IO（与路径互斥） |
 | AC-030（Metrics 可观测） | **根公共 API 已满足**：`Converter.Metrics()` 返回纯值 `loconvert.Metrics`，`Close` 后仍可读 |
 | FR-13（任务级重试） | **已落地（2026-12-12 首发范围扩展，SPEC-006 §12 第 02 项）**：`Config.Retry.MaxAttempts` 默认 0（关闭），取值 0–3；文件路径任务租到 Worker 后，若首次派发前确认连接已断开，可换空闲健康 Worker；所有尝试共享原执行槽位与截止时间，重连与任务重试独立计数（见 FR-13 与 `docs/sdk-guide.md` §3.2）。原 v1.1 延期口径已被取代 |
-| design §19 RSS/`MaxMemoryBytes` | **已落地（2026-12-12 首发范围扩展，SPEC-006 §12 第 04 项）**：仅 Standalone 支持 `PoolConfig.MaxMemoryBytes`（自管进程树 RSS 上限，0 关闭），超限排空并重启进程后重连恢复；Remote 模式非零值在 `New` 以 `INVALID_CONFIG` 拒绝（`options.go:250-252`、`convert.go:552-558`、`docs/sdk-guide.md` §9）。回收仍支持 `PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime` 两个阈值 |
+| design §19 RSS/`MaxMemoryBytes` | **已落地（2026-12-12 首发范围扩展，SPEC-006 §12 第 04 项）**：仅 Standalone 支持 `PoolConfig.MaxMemoryBytes`（自管进程树 RSS 上限，0 关闭），超限排空并重启进程后重连恢复；Remote 模式非零值在 `New` 以 `INVALID_CONFIG` 拒绝（`options.go:145-147`、`options.go:352-354`、`convert.go:570-579`、`docs/sdk-guide.md` §9）。回收仍支持 `PoolConfig.MaxTasksPerWorker`/`MaxWorkerLifetime` 两个阈值 |
 
 ### C.2 实现状态补记（2026-11-18，任务终态枚举与错误码扩展）
 

@@ -8,7 +8,7 @@
 
 | 模式 | 谁启动 LO | 说明 |
 | --- | --- | --- |
-| SDK `ModeStandalone` | **SDK 自行发现/启动/管理** | 仅 loopback endpoint、仅自有进程：独立 Profile、进程组隔离，优雅关闭 SIGTERM→超时升级 SIGKILL 按进程组回收（`kill(-pgid)`），意外退出按 `RestartLimit`/`RestartBackoff` 重启 |
+| SDK `ModeStandalone` | **SDK 自行发现/启动/管理** | 仅 loopback endpoint、仅自有进程：独立 Profile、进程组隔离，优雅关闭 SIGTERM→超时升级 SIGKILL 按进程组回收（`kill(-pgid)`），意外退出每次先等 `RestartBackoff`（默认 1s）再重启尝试，累计尝试达 `RestartLimit`（默认 3，成功恢复不清零）后退出监督并保持下线 |
 | SDK `ModeRemote` | **部署侧** | SDK 经 SSH 隧道（或显式自定义 Transport）连接单独部署的 LO，只重连、不启动/不杀远程进程 |
 | CLI `loctl` | **默认 SDK 自启（standalone）** | 默认发现/启动/管理本地 LO；显式 `--remote` 时切回部署侧模型，只连接已运行的 headless 实例（FR-11 的原始约束仅适用于 `--remote` 路径，见决策记录 §6.21） |
 
@@ -66,9 +66,19 @@ soffice --headless --norestore --nodefault --nofirststartwizard \
 
 - 默认 10s 周期探活、5s 超时、连续 3 次失败触发重连；重连全量重建会话对象链与能力表，并通过「可接受新加载」探针（Desktop 组件计数为 0）才回池。
 - 探针发现**未重启的同一 LO 仍有残留文档**时，Worker 保持摘除、不放行新任务：**Remote 模式**需部署系统 kill-restart Runtime（SDK 只关连接、不杀远程进程）；**Standalone 模式**由 SDK 管理自有进程（按 `RestartLimit` 重启、进程组回收），重启次数耗尽后该 worker 保持下线并记录结构化日志。
-- 默认最多重连 3 次。首次立即拨号，前两次失败后依次等待 200 ms 和 400 ms。拨号、探测和等待共用 30 s 的 `TotalWindow`。自定义传输必须响应传入的 `ctx`。计划内 RSS 回收的进程重启时间单独计算。
-- 重连次数或总窗口任一耗尽时，对应 Worker 下线。所有 Worker 都下线后，等待任务返回公共错误码 `WORKER_UNHEALTHY`（引擎内部 `WORKER_UNAVAILABLE`），错误链保留重连次数和最后的失败原因。
+- 默认最多重连 3 次。首次立即拨号，前两次失败后依次等待 200 ms 和 400 ms。拨号、探测和等待共用 30 s 的 `TotalWindow`（与次数先到为准）。自定义传输必须响应传入的 `ctx`。**计划内重启与首次进程就绪等待时间单独计算、不计入该窗口**：既适用于计划内 RSS 回收（进程重启就绪后再起算），也适用于 **Standalone 非 RSS 重连的首次门控**（意外断连 `Drain` 后探针失败、健康检查连续失败、连接级 `MaxTasksPerWorker`/`MaxWorkerLifetime` 回收触发时，若托管进程已退出或尚未发布就绪进程，Pool 先等监督拉起的新进程就绪；进程本已存活且端口就绪时立即返回，不额外等待）。此外，进入拨号循环后的每次后续拨号前也会复查一次进程就绪：进程存活立即返回（不额外耗时、拨号仍在约 0/200/600 ms 发出）；若进程在首次门控后又二次崩溃，则等监督拉起后再拨，避免在监督默认 1 s `RestartBackoff` 期间就把 3 次拨号耗尽。注意只有**首次门控**完全在 `TotalWindow` 之外，循环内复查虽不会被 `TotalWindow` 的 ctx 提前打断，但不会延长 `TotalWindow` 的固定截止时间——若复查耗光了窗口剩余时间，就不再发起后续拨号并按窗口耗尽下线（错误链含 `context.DeadlineExceeded`）；复查发现监督已永久停止时也立即下线，不做剩余无效拨号。Remote 不注入进程就绪等待，直接进入拨号计时。
+- **监督放弃与重连耗尽**：Standalone 的 `RestartLimit`（默认 3，≤0 归一化为 3，0 不表示禁用）限制意外退出后的**累计重启尝试次数**，成功恢复后不清零累计值。每次重启尝试前先退避 `RestartBackoff`（默认 1s，≤0 归一化为 1s，可被 `Close` 立即打断，首次尝试前同样先退避）；单次 `startProcess` 失败（尚未启动出进程）或 `StartupTimeout`（默认 30s）内 `waitReady` 未就绪只消耗 1 次尝试额度，只要累计尝试未达 `RestartLimit` 且未 `Close` 就继续退避重试（`waitReady` 未就绪的新启动进程会先 `stop` 清理，新进程仅在就绪检查通过后才替换发布）。RSS 计划内回收不占用也不检查该累计额度，且**单次 RSS 恢复事件只做 1 次重启尝试**：首次失败即返回包装真实原因的错误（`standalone: RSS restart failed: ...`，具体原因由 `restartWorker` 记录 `restart attempt failed` 日志），不再多轮重试也不打 `restart limit` 日志；若 action 的 `restartCtx` 被取消（或 action 提前失败退出），重试中的退避与 `waitReady` 会立即中止并清理未就绪候选进程（唯一例外是取消恰逢同步 `process.stop` 执行期间，最多等本次 `stop` 返回，典型秒级、最坏 `2×ShutdownTimeout`）。累计尝试耗尽后打 `"standalone: restart limit reached, worker stays down"` 错误日志（含 `worker`/`endpoint`/`restarts`/`attempts` 属性）并退出监督，该 worker 进程此后不再被拉起、保持下线（RSS 单次恢复失败或取消后监督同样退出）。另外，RSS 回收标记 `w.recycling` 只在 action 真正执行时才登记：若 action 未被调用（例如并发重连抢先）不会残留标记阻塞后续 RSS 采样；若 action 执行时进程已退出或已被替换，直接等监督普通恢复的就绪进程而不重复停止。若停止当前进程本身失败（`stop` 超时仍未退出），回收请求保持登记：进程随后迟到退出时会被认作本次失败的回收而停止监督，不会按意外崩溃重新拉起已被 Pool 下线的进程。Pool 感知监督已永久停止（或 RSS 失败触发重连失败）时把对应 Worker 置为下线（`removed`）；重连次数或总窗口任一耗尽时，对应 Worker 同样下线。所有 Worker 都下线后，等待/新任务返回公共错误码 `WORKER_UNHEALTHY`（引擎内部 `WORKER_UNAVAILABLE`），错误链保留 `ErrExhausted` 与最后的恢复失败原因。正常关闭路径下（`Converter.Close` 先关 Pool 再关 Runtime），Pool/Runtime `Close` 引起的就绪等待取消使 Pool 看到自身 `ctx.Err() != nil` 而直接结束重连，不算恢复失败、不会把 Worker 标记下线，也不打印 worker removed 错误日志（若单独先关 Runtime 而 Pool 未关，Pool 会因 `ctx.Err() == nil` 将该 Worker 按恢复失败置 `removed`）。已知残留：**RSS 计划内重启成功后不调用 `ProcessReady` 复查**——若新进程在随后重连拨号窗口（默认约 0.6s）内再次退出，仍可能耗尽拨号把该 Worker 置 `removed`；该门控与复查仅覆盖非 RSS 重连路径（见 `docs/design.md` §9 与 `docs/decisions-and-open-questions.md` §6.38）。
 - 超时任务一律摘除。`Config.Retry` 仅重放租用后确认连接中断、尚未调用 LibreOffice 的文件型任务，且要求另一个空闲 Worker。
+
+### 空闲进程崩溃的假 idle 窗口
+
+以下窗口对 **Standalone 与 Remote 通用**（本期保持既有健康检查阈值与状态机行为不变）：
+
+- **前 `Failures-1` 次失败仍 idle 可租**：默认 `Health.Interval=10s`、`Health.Timeout=5s`、`Health.Failures=3`。处于 `idle` 的 Worker 第 1、2 次探针失败只累加内部失败计数，不改状态、不移出空闲队列，仍可被 `Acquire`/`TryAcquire` 租出（探针成功或任务以可复用结果 `Release` 回池会重置该计数）。第 3 次连续失败才直接 `idle → reconnecting` 触发重连，**不经过 `unhealthy`**（`unhealthy` 由 `Drain` 设置；处于 `unhealthy` 的 Worker 第 1 次失败探针即转重连）。
+- **无需业务流量也会自动发现并恢复**：典型本地进程被强杀后连接断开，探针立即失败，最坏距上次成功探活约 `3 × 10s = 30s`（通常约 20~30s，取决于 tick 相位）进入重连；若探针挂满 `Timeout`（5s）才失败，上界约 `Failures × (Interval + Timeout)` ≈ 45s。只有 Pool 完成重连并替换新会话后 Worker 才恢复正常；新进程在同一端口重新监听并不意味着旧连接恢复。
+- **窗口内租到旧会话的任务失败**：旧 URP/TCP 会话不可自愈（即便新进程已在同端口监听，旧连接仍是死的），任务在 UNO 调用（如加载文档）时失败。常见公开错误码为 `UNO_CONNECT_FAILED`（`urp.ErrClosed`、EOF/UnexpectedEOF、非 dial 类 `net.OpError`）；若底层是 `*net.OpError` 且 `Op=="dial"` 则为 `TRANSPORT_DIAL_FAILED`。例外：任务自身 `ctx`/超时先到期则报 `CONVERSION_TIMEOUT`（或取消 `CONVERSION_CANCELED`）；所有 Worker 已下线导致 `Acquire` 失败则报 `WORKER_UNHEALTHY`；若连接失败发生在导出 `storeToURL` 派发点之后，`Result.Status` 可能为 `TaskUnknown`（**先检查目标文件是否已生成再决定是否重试，勿盲目重复提交**）。
+- **加速恢复机制**：上述连接类失败属不可复用错误（不在 `IsReusable` 白名单），任务返回时会调用 `Pool.Drain(w)` 把 Worker 置 `unhealthy` 并立即唤醒健康循环，下一次（第 1 次）失败探针即转入重连，不必等满 3 次空闲探活失败。若业务开启 `Retry`（FR-13，默认 `MaxAttempts=0` 关闭），符合派发前断连等条件的请求可在其他空闲 Worker 上重试。
+- **调参取舍**：对空闲崩溃切换时延敏感，可调小 `Health.Interval`（如 1–2s）或 `Health.Failures`（如 1–2）。注意更低 `Failures` 会把短暂 UNO 卡顿/探活超时放大为连接重建（每次重建需重新握手与能力发现），且同时作用于 Remote（Remote 进程恢复依赖部署侧编排，SDK 不拉起远程进程，Remote 重连也不会等进程就绪）。
 
 ## 4.1 加密文档与密码（部署侧注意）
 
@@ -137,6 +147,8 @@ service:
 | --- | --- |
 | `New()` 报连接错误 | Runtime 未启动 / 端口不符 / Profile 被占用；检查 `--accept` 与 `Config.Remote.Endpoints`（CLI `--endpoint` / `LO_ENDPOINT`） |
 | 首轮正常、随后 `WORKER_UNHEALTHY` | LO 崩溃或残留文档；查看探针结论，Remote 必要时 kill-restart，Standalone 检查重启次数是否耗尽 |
+| 日志出现 `standalone: restart limit reached`（`restart limit`）并伴随 `WORKER_UNHEALTHY` | Standalone 意外退出累计重启尝试达 `RestartLimit`，监督已退出且不再拉起该进程（RSS 单次失败不再打此日志，见下一行）。查看 Worker 目录 `logs/soffice.log`、端口占用/Profile 锁、二进制权限与磁盘空间；环境恢复后需重启 SDK 实例重建 Worker |
+| 日志出现 `standalone: restart attempt failed`（前缀，完整消息为 `... failed to start worker` 或 `... failed, restarted worker not ready`）后伴随 `standalone: RSS restart failed` 或 `pool: worker removed after recovery failure` 与 `WORKER_UNHEALTHY` | Standalone RSS 单次恢复的唯一一次重启尝试失败（RSS 单事件不重试，立即退出监督）。非 RSS 意外退出重试时也会出现同前缀日志，但会在 `RestartLimit` 预算内继续退避重试，直至成功或出现 `restart limit reached`；仅按此前缀匹配不能断定是 RSS 失败。原因排查同上；正常 RSS 成功路径仅耗时约数秒，不做多轮预算叠加 |
 | `DOCUMENT_LOAD_FAILED`（加密证据） | 加密文档缺/错密码；无 `InteractionHandler`，SDK 不提供交互式密码输入 |
 | `DOCUMENT_LOAD_FAILED` / `DOCUMENT_EXPORT_FAILED` 但文件看起来正常 | headless 空引用（损坏/格式不识别）；M4 实测垃圾字节反会被文本回退成功导入 |
 | 任务长期挂起 | 检查 `TempFileQuota` 是否小于工作集（含导出增量）、三层超时设置、`ctx` 是否被取消 |

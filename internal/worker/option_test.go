@@ -4,6 +4,7 @@
 package worker
 
 import (
+	"context"
 	"runtime"
 	"strings"
 	"testing"
@@ -173,6 +174,30 @@ func TestReconnectPolicyValidation(t *testing.T) {
 		if err := cfg.validate(); err == nil {
 			t.Errorf("case %d: invalid policy accepted", i)
 		}
+	}
+}
+
+func TestWithProcessReady(t *testing.T) {
+	cfg := testConfig()
+	if cfg.ProcessReady != nil {
+		t.Fatal("ProcessReady is non-nil by default, want nil")
+	}
+
+	ready := func(context.Context, string) error { return nil }
+	WithProcessReady(ready)(&cfg)
+
+	if cfg.ProcessReady == nil {
+		t.Fatal("WithProcessReady did not set Config.ProcessReady")
+	}
+
+	if err := cfg.ProcessReady(context.Background(), "127.0.0.1:1"); err != nil {
+		t.Fatalf("ProcessReady hook returned %v, want nil", err)
+	}
+
+	WithProcessReady(nil)(&cfg)
+
+	if cfg.ProcessReady != nil {
+		t.Fatal("WithProcessReady(nil) did not clear Config.ProcessReady")
 	}
 }
 

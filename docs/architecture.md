@@ -120,7 +120,7 @@ Config 校验（校验 ModeRemote 端点/传输与 MaxWorkers 上限；WithConfi
 
 - 默认健康检查 10s / 5s / 3 次；默认重连 `MaxAttempts=3, InitialInterval=200ms, BackoffFactor=2, MaxInterval=5s, TotalWindow=30s`。
 - 「可接受新加载」探针要求 `XDesktop.getComponents()` 枚举计数为 0，识别超时残留/close veto 泄漏的文档。
-- 每个 Worker 同时只有一次恢复流程。首次拨号立即执行，再次拨号前依次等待初始间隔及其倍增值，最大为 `MaxInterval`。计划内的进程重启就绪后，拨号、健康探测和间隔等待共用 `TotalWindow`。只有通过探针且仍在窗口内的新会话可以回池。
+- 每个 Worker 同时只有一次恢复流程。首次拨号立即执行，再次拨号前依次等待初始间隔及其倍增值，最大为 `MaxInterval`。进程就绪后的拨号、健康探测和间隔等待共用 `TotalWindow`：进程就绪等待单独计算——既包括计划内 RSS 回收，也包括 Standalone 非 RSS 重连的**首次**门控（意外断连、健康检查失败、连接级回收时进程未存活/未就绪先等监督拉起，进程本已就绪立即返回；进入拨号循环后每次后续拨号前还会复查就绪，该复查消耗固定 `TotalWindow` 的剩余时间、不续期截止时间）；Remote 不注入进程就绪等待，立即计时（详见[部署契约 §4](deployment.md#4-健康检查摘除与恢复fr-08fr-09d2)）。只有通过探针且仍在窗口内的新会话可以回池。
 - `Acquire` 等待恢复。所有 Worker 下线时，返回的错误同时保留 `worker.ErrExhausted` 与最后一次恢复失败的原因。独立的任务重试（FR-13）默认关闭，开启条件见 [SDK 指南](sdk-guide.md)。
 - `Pool.Close` 用 `errors.Join` 汇总所有会话关闭错误，不在持锁状态下关闭会话。
 

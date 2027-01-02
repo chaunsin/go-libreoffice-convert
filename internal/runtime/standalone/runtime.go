@@ -26,6 +26,9 @@ var (
 	_ runtime.Runtime = (*Runtime)(nil)
 
 	errRuntimeClosed = errors.New("standalone: runtime closed")
+	// errSupervisionStopped reports that a worker's process is not ready and no
+	// supervisor remains to restart it.
+	errSupervisionStopped = errors.New("standalone: process supervision stopped")
 )
 
 // Config mirrors the public loconvert.StandaloneConfig (design.md §8.4).
@@ -44,8 +47,10 @@ type Config struct {
 	StartupTimeout time.Duration
 	// ShutdownTimeout bounds graceful shutdown waits; <= 0 defaults to 10s.
 	ShutdownTimeout time.Duration
-	// RestartLimit caps cumulative restarts after unexpected worker exits; <= 0
-	// defaults to 3 (0 does not disable restarts).
+	// RestartLimit caps cumulative unexpected-exit restart attempts; <= 0
+	// defaults to 3 (0 does not disable restarts). Successes never reset the
+	// counter. Planned RSS recycles neither consume nor check it: each RSS
+	// event gets a single restart attempt.
 	RestartLimit int
 	// RestartBackoff is the pause before each restart attempt; <= 0 defaults to 1s.
 	RestartBackoff time.Duration
@@ -63,7 +68,7 @@ type Runtime struct {
 	tr         transport.Transport
 
 	stopCh    chan struct{} // closed by Close to stop supervision
-	mu        sync.Mutex    // guards started, closing, workers, sessionDir and each worker's proc/restarts/recycling
+	mu        sync.Mutex    // guards started, closing, workers, sessionDir and each worker's proc/restarts/recycling/changed/supervising
 	started   bool
 	closing   bool
 	closeOnce sync.Once
@@ -79,13 +84,26 @@ type workerDirs struct {
 	logs    string
 }
 
+// recycleRequest is one planned RSS restart request. canceled is the reqCtx.Done
+// channel derived from the action's restartCtx, fixed before publication to
+// w.recycling (closed on restartCtx cancel or action exit); cancelErr reports
+// restartCtx.Err so recovery keeps context.DeadlineExceeded; done receives the
+// single final outcome from recoverWorker and is never closed.
+type recycleRequest struct {
+	canceled  <-chan struct{}
+	done      chan error
+	cancelErr func() error
+}
+
 type worker struct {
-	id        string
-	port      int
-	dirs      workerDirs
-	proc      *process   // guarded by Runtime.mu
-	restarts  int        // guarded by Runtime.mu
-	recycling chan error // reports completion of an RSS-driven restart; guarded by Runtime.mu
+	id          string
+	port        int
+	dirs        workerDirs
+	proc        *process        // guarded by Runtime.mu
+	restarts    int             // guarded by Runtime.mu
+	recycling   *recycleRequest // RSS request registered by the action until supervise claims it or the worker is discarded on Runtime close; guarded by Runtime.mu
+	changed     chan struct{}   // closed and replaced on process or supervision changes; guarded by Runtime.mu
+	supervising bool            // true while a supervisor is running or expected; guarded by Runtime.mu
 }
 
 // New validates the configuration and discovers the executable. It does not
@@ -203,7 +221,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 			return err
 		}
 
-		w := &worker{id: id, port: port, dirs: dirs, proc: proc}
+		w := &worker{id: id, port: port, dirs: dirs, proc: proc, supervising: true}
 		r.workers = append(r.workers, w)
 		r.mu.Unlock()
 
@@ -213,6 +231,8 @@ func (r *Runtime) Start(ctx context.Context) error {
 			// misleading readiness error.
 			r.mu.Lock()
 			closing := r.closing
+			w.supervising = false
+			r.signalWorkerLocked(w)
 			r.mu.Unlock()
 
 			_ = r.Close()
@@ -225,11 +245,14 @@ func (r *Runtime) Start(ctx context.Context) error {
 
 		r.mu.Lock()
 		if r.closing {
+			w.supervising = false
+			r.signalWorkerLocked(w)
 			r.mu.Unlock()
 			_ = r.Close()
 			return errRuntimeClosed
 		}
 
+		r.signalWorkerLocked(w)
 		r.wg.Go(func() {
 			r.supervise(w)
 		})
@@ -302,32 +325,7 @@ func (r *Runtime) RecycleAboveRSS(ctx context.Context, addr string, limit int64)
 		return nil, err
 	}
 
-	ready := make(chan error, 1)
-	w.recycling = ready
-
-	return func(restartCtx context.Context) error {
-		if err := restartCtx.Err(); err != nil {
-			return err
-		}
-
-		if err := current.stop(r.cfg.ShutdownTimeout); err != nil {
-			r.mu.Lock()
-			if w.recycling == ready {
-				w.recycling = nil
-			}
-			r.mu.Unlock()
-			return err
-		}
-
-		select {
-		case <-restartCtx.Done():
-			return restartCtx.Err()
-		case <-r.stopCh:
-			return context.Canceled
-		case err := <-ready:
-			return err
-		}
-	}, nil
+	return r.newRecycleAction(w, current), nil
 }
 
 // Close terminates only the processes this runtime started and removes the
@@ -337,7 +335,12 @@ func (r *Runtime) RecycleAboveRSS(ctx context.Context, addr string, limit int64)
 func (r *Runtime) Close() error {
 	r.closeOnce.Do(func() {
 		r.mu.Lock()
+
 		r.closing = true
+
+		for _, w := range r.workers {
+			r.signalWorkerLocked(w)
+		}
 		r.mu.Unlock()
 
 		if r.stopCh != nil {
@@ -373,6 +376,74 @@ func (r *Runtime) Close() error {
 	})
 
 	return r.closeErr
+}
+
+// WaitProcessReady blocks until the managed process for addr is alive and its
+// acceptor passed the readiness check, or returns an error:
+//   - ctx ends first: ctx.Err() (context.Canceled or context.DeadlineExceeded);
+//   - Runtime closes (r.closing or r.stopCh): errRuntimeClosed;
+//   - addr is not managed by this runtime: a descriptive error;
+//   - the process is not ready and supervision has stopped (e.g. RestartLimit
+//     exhausted or an RSS failure): an error wrapping errSupervisionStopped.
+//
+// ProcessReady is not ServiceReady: the UNO handshake, capability table and
+// Probe still run in the pool's dialAndProbe. Waiting happens outside r.mu so
+// supervision and Close can make progress concurrently.
+func (r *Runtime) WaitProcessReady(ctx context.Context, addr string) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		r.mu.Lock()
+
+		// Check closing before worker lookup: Close clears r.workers once the
+		// supervision goroutines exit, and callers racing Close must still see
+		// errRuntimeClosed rather than "not managed".
+		if r.closing {
+			r.mu.Unlock()
+			return errRuntimeClosed
+		}
+
+		var w *worker
+
+		for _, candidate := range r.workers {
+			if endpoint(candidate.port) == addr {
+				w = candidate
+				break
+			}
+		}
+
+		if w == nil {
+			r.mu.Unlock()
+			return fmt.Errorf("standalone: endpoint %s is not managed by this runtime", addr)
+		}
+
+		if w.proc.readyAlive() {
+			r.mu.Unlock()
+			return nil
+		}
+
+		if !w.supervising {
+			r.mu.Unlock()
+			return fmt.Errorf("%w: endpoint %s", errSupervisionStopped, addr)
+		}
+
+		if w.changed == nil {
+			w.changed = make(chan struct{})
+		}
+
+		ch := w.changed
+		r.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-r.stopCh:
+			return errRuntimeClosed
+		case <-ch:
+		}
+	}
 }
 
 // secureBaseDir forces 0700 on the base dir. MkdirAll leaves pre-existing
@@ -440,4 +511,110 @@ func allocPort() (int, error) {
 
 func endpoint(port int) string {
 	return fmt.Sprintf("127.0.0.1:%d", port)
+}
+
+// signalWorkerLocked must be called with r.mu held.
+func (r *Runtime) signalWorkerLocked(w *worker) {
+	if w.changed != nil {
+		close(w.changed)
+	}
+
+	w.changed = make(chan struct{})
+}
+
+// newRecycleAction builds the restart action for one RSS breach. w.recycling is
+// registered inside the action under r.mu rather than during sampling, so an
+// action that is never invoked (e.g. a concurrent reconnect won the race)
+// cannot leave a stale marker blocking future RSS recycles. The action performs
+// a single restart attempt and aborts promptly on restartCtx cancellation or
+// Runtime stop. Once registered, the marker stays until supervise claims it or
+// Close discards r.workers: a failed current.stop leaves it for a late process
+// exit (Close does not clear it and process.stop caches its first result, so a
+// surviving process keeps RSS recycling blocked), and a successful stop leaves
+// it because supervision must claim the closed process as this recycle
+// (stopping) instead of treating it as an unexpected crash.
+func (r *Runtime) newRecycleAction(w *worker, current *process) func(context.Context) error {
+	return func(restartCtx context.Context) error {
+		if err := restartCtx.Err(); err != nil {
+			return err
+		}
+
+		// reqCtx cancels immediately when restartCtx is canceled, and defer
+		// reqCancel also closes req.canceled if this action exits early (for
+		// example a failed current.stop), stopping recoverWorker promptly.
+		reqCtx, reqCancel := context.WithCancel(restartCtx)
+		defer reqCancel()
+
+		req := &recycleRequest{
+			canceled:  reqCtx.Done(),
+			done:      make(chan error, 1),
+			cancelErr: restartCtx.Err,
+		}
+
+		r.mu.Lock()
+
+		if r.closing {
+			r.mu.Unlock()
+			return errRuntimeClosed
+		}
+
+		if w.recycling != nil {
+			r.mu.Unlock()
+			return errors.New("standalone: RSS recycle already in progress")
+		}
+
+		exited := false
+
+		select {
+		case <-current.done:
+			exited = true
+		default:
+		}
+
+		// The process already exited or was replaced since sampling: normal
+		// supervision owns that recovery, so do not stop twice or wait on an
+		// unclaimed req.done; just wait for a ready managed process.
+		if w.proc != current || exited {
+			r.mu.Unlock()
+			return r.WaitProcessReady(restartCtx, endpoint(w.port))
+		}
+
+		w.recycling = req
+		r.mu.Unlock()
+
+		if err := current.stop(r.cfg.ShutdownTimeout); err != nil {
+			// Keep w.recycling registered: the process may still exit later, and
+			// a late supervise wake-up must claim this req and stop supervision
+			// (req.canceled is closed by defer reqCancel) instead of treating the
+			// exit as an unexpected crash and restarting a worker the pool has
+			// already removed.
+			return err
+		}
+
+		select {
+		case <-restartCtx.Done():
+			// Keep w.recycling: current.stop succeeded, so supervision wakes on
+			// the closed process and must claim this req to stop instead of
+			// restarting it as an unexpected exit.
+			return restartCtx.Err()
+		case <-r.stopCh:
+			// Runtime is closing, so no supervisor will claim the request.
+			r.clearRecycling(w, req)
+
+			return errRuntimeClosed
+		case err := <-req.done:
+			return err
+		}
+	}
+}
+
+// clearRecycling drops a pending RSS recycle request when the action aborts
+// because Runtime is closing (so no supervisor will claim it), unless supervise
+// already claimed it or registered a newer request.
+func (r *Runtime) clearRecycling(w *worker, req *recycleRequest) {
+	r.mu.Lock()
+	if w.recycling == req {
+		w.recycling = nil
+	}
+	r.mu.Unlock()
 }

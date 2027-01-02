@@ -70,6 +70,8 @@ urp/                 不改动
 
 `ReconnectPolicy{MaxAttempts:3, InitialInterval:200ms, BackoffFactor:2, MaxInterval:5s, TotalWindow:30s}`。次数与窗口任一先到即耗尽。重连成功：URP 握手 → ComponentContext → ServiceManager → Desktop → `DiscoverCapabilities` → 探针（Desktop+组件计数 0）→ 入池。任一失败按策略继续；探针失败保持摘除（不消耗次数？——不：探针失败视为本轮重连失败，计一次尝试，避免无限快循环）。等待中任务的三种结局（FR-09）由 Acquire 的 ctx 与 pool 状态信号实现。
 
+> 实现状态补记（2027-01-01）：`MaxAttempts` 现行实现口径为**重连循环的总 dial 次数（含首次立即拨号）**，默认 `3` 对应约 0/200/600ms 三次拨号（退避间隔 200ms、400ms），与本节「次数与窗口任一先到」同时生效。重连进程就绪计时：计划内 RSS 重启先等 `restart(ctx)` 完成再起算 `TotalWindow`；Standalone 非 RSS 重连（`restart == nil`，含意外断连、健康检查失败与 `MaxTasksPerWorker`/`MaxWorkerLifetime` 连接级回收）在 `MaxAttempts`/`TotalWindow` 起算前先调内部 `ProcessReady`（`Runtime.WaitProcessReady`，进程已存活就绪立即返回），且进入循环后每次后续拨号前也复查一次（用外层 Pool ctx 等待、不延长 `TotalWindow` 固定 `deadline`，不消耗 `MaxAttempts`），Remote 不注入该钩子、行为不变。首次门控或循环内复查返回错误（如监督永久放弃 `w.supervising == false`）且 Pool `ctx.Err() == nil` 时使 Pool `failReconnect` 置 `removed`；循环内复查若耗尽了 `TotalWindow` 剩余时间，复查返回后不再拨号并按窗口超时收敛（含 `context.DeadlineExceeded`）；正常 `Pool.Close` 取消钩子 ctx（`ctx.Err() != nil`）则直接退出重连、不算恢复失败。详见 `docs/decisions-and-open-questions.md` §6.38。
+
 ### 2.4 健康检查（A9 定稿）
 
 周期 10s；单次探针超时 5s；连续失败 3 次判不健康并触发重连。探针 = 创建 Desktop + getComponents 计数（空闲 Worker 应为 0；非 0 视为不干净，等价探针失败）。健康检查同时复核所有 unhealthy（非 removed）Worker：探活通过 → 回 idle。

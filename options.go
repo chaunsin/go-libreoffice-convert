@@ -1,4 +1,4 @@
-// Copyright (c) 2026 chaunsin
+// Copyright (c) 2026-2027 chaunsin
 // SPDX-License-Identifier: Apache-2.0
 
 package loconvert
@@ -66,11 +66,25 @@ type Config struct {
 // forced to 0700): ProfileDir wins when both are set, otherwise RuntimeDir is
 // used, and os.TempDir()/go-libreoffice-convert is the fallback. Each runtime
 // creates its session-* directory under that base, with per-worker profile,
-// tmp and logs directories below it. RestartLimit bounds how many times a
-// worker process is restarted after an unexpected exit (<=0 defaults to 3);
-// RestartBackoff spaces those restarts (<=0 defaults to 1s). Restarts reuse
-// the same loopback port so the engine's reconnect re-establishes the UNO
-// session (design.md §6.1, §18.4).
+// tmp and logs directories below it. RestartLimit bounds cumulative restart
+// attempts after unexpected process exits: each attempt consumes 1, successes
+// never reset the counter. Planned RSS-driven recycles do not use or check
+// RestartLimit; each RSS event gets a single restart attempt so its wall time
+// stays bounded by one restart cycle, and it stops immediately if the action's
+// context is canceled. Every restart attempt (including the first after a loss)
+// waits RestartBackoff before starting, cancellable by Close or (for RSS) by
+// the action context; for unexpected exits, a failed start or readiness check
+// consumes one attempt and retries with the remaining budget. Once the budget is
+// exhausted, supervision logs "restart limit" and stops restarting that worker
+// permanently (RSS supervision likewise exits if its single attempt fails or
+// the event is canceled). RestartLimit <= 0 defaults to 3 (0 does
+// not disable restarts); RestartBackoff <= 0 defaults to 1s. Restarts reuse the
+// same loopback port so the engine's reconnect re-establishes the UNO session
+// (design.md §6.1, §18.4). Non-RSS Standalone reconnects (unexpected
+// disconnects, health-check failures, MaxTasksPerWorker/MaxWorkerLifetime
+// recycling) first wait for the managed process to become ready — returning
+// immediately if it is already alive and ready — or for supervision to stop,
+// before counting MaxAttempts and TotalWindow.
 type StandaloneConfig struct {
 	Executable      string
 	WorkerCount     int
@@ -160,6 +174,10 @@ type StreamConfig struct {
 
 // HealthConfig tunes the FR-08 worker health arbitration. Zero fields keep
 // the engine defaults (10s period, 5s probe timeout, 3 consecutive failures).
+// Idle workers remain leasable until consecutive probe failures reach
+// Failures; a task leasing a stale broken session may fail with a connection
+// error and trigger Drain (which accelerates the next failing probe into
+// reconnection).
 type HealthConfig struct {
 	Interval time.Duration
 	Timeout  time.Duration
@@ -170,7 +188,17 @@ type HealthConfig struct {
 // The zero value keeps the engine default (3 attempts, 200ms initial interval,
 // factor 2, 5s max interval, 30s total window). When set, MaxAttempts must be
 // >= 1, InitialInterval > 0, BackoffFactor finite and >= 1, MaxInterval >=
-// InitialInterval, and TotalWindow > 0.
+// InitialInterval, and TotalWindow > 0. In Standalone mode, non-RSS reconnects
+// (unexpected disconnects, health-check failures, MaxTasksPerWorker/
+// MaxWorkerLifetime recycling) first wait for the managed process to become
+// ready — returning immediately if it already is — or for supervision to stop,
+// before counting MaxAttempts and TotalWindow, and re-check readiness before
+// each subsequent dial attempt inside the loop (a re-check already in progress
+// is not interrupted by the deadline, and the re-check never extends
+// TotalWindow: the loop stops dialing once the window expires, so a slow
+// re-check can make a reconnect outlast TotalWindow); Remote starts counting
+// immediately. MaxAttempts is the total dial count including the first
+// immediate dial.
 type ReconnectPolicy struct {
 	MaxAttempts     int
 	InitialInterval time.Duration

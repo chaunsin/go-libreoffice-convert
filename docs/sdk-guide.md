@@ -58,7 +58,7 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `Retry` | `RetryPolicy.MaxAttempts` 为每项额外尝试次数，0–3，默认 0。触发条件见 §3.2 |
 | `CapabilityRefreshInterval` | 周期刷新能力快照的时间间隔，默认 0 关闭。失败时保留上次有效快照 |
 
-`StandaloneConfig.RestartLimit`（默认 3）和 `RestartBackoff`（默认 1s）约束 Worker 意外退出后的重启。`PoolConfig.MaxWorkers` 的上限为本地进程数或远端端点数，0 取该上限。`QueueSize` 为 0 时使用默认队列长度 1024。`MaxTasksPerWorker`、`MaxWorkerLifetime` 和 Standalone 专用的 `MaxMemoryBytes` 为可选回收阈值，0 关闭。
+`StandaloneConfig.RestartLimit`（默认 3）和 `RestartBackoff`（默认 1s）约束 Standalone Worker 意外退出后的监督重启：每次重启尝试前先等 `RestartBackoff`（可被 `Close` 打断，首次尝试前同样先等），单次 `startProcess` 失败或 `waitReady` 在 `StartupTimeout` 内未就绪只消耗 1 次累计尝试额度并继续退避重试（`waitReady` 未就绪的新启动进程先 `stop` 清理）；`RestartLimit` 是累计尝试上限，成功恢复后不清零（0 不表示禁用，≤0 归一化为 3），耗尽后打 `standalone: restart limit reached` 错误日志并退出监督，该 Worker 进程此后不再重启。计划内 RSS 回收不占用也不检查 `RestartLimit` 累计额度，且单次 RSS 恢复事件只做 1 次重启尝试（避免多轮重试把单次回收墙钟拉长到数分钟），并响应回收 action `ctx` 的取消立即中止退避与 `waitReady`（`process.stop` 执行期间不可中断的物理边界除外），最终失败或取消后监督同样退出。此外，Standalone 的非 RSS 重连（意外断连、健康检查失败、连接级回收）会先等托管进程监督拉起并就绪（进程本已就绪则立即返回），随后才开始计 `Reconnect` 的 `MaxAttempts`（含首次立即拨号在内的总 dial 次数）与 `TotalWindow`；进入循环后每次后续拨号前也会复查一次进程就绪（存活则立即返回、不改变退避节奏；进程二次退出则等监督拉起），循环内复查不延长 `TotalWindow` 截止时间，复查耗完窗口剩余时间或发现监督已永久停止即按耗尽置 `removed`，`Pool.Close` 取消则静默结束不误标。Remote 不等进程就绪，立即计时。`PoolConfig.MaxWorkers` 的上限为本地进程数或远端端点数，0 取该上限。`QueueSize` 为 0 时使用默认队列长度 1024。`MaxTasksPerWorker`、`MaxWorkerLifetime` 和 Standalone 专用的 `MaxMemoryBytes` 为可选回收阈值，0 关闭。
 
 `ModeRemote` 要求至少一个端点，每个端点都须提供非空地址和可用的传输方式。`SharedPaths` 按最长匹配的本地绝对目录映射到远端挂载根。`TransferFiles` 要求所有端点走配置的 SSH 隧道，与 `SharedPaths` 互斥。
 
@@ -80,6 +80,8 @@ c, err := loconvert.New(loconvert.WithConfig(loconvert.Config{
 | `WithInteractionHandler(h)` | nil（不导出处理器） | 进程级默认交互策略（`InteractionHandler`）；请求级 `Request.InteractionHandler` 可覆盖。未注入时保持 v1.0 无头语义（AC-036） |
 
 配置校验在 `New` 阶段完成，非法配置返回 `INVALID_CONFIG`（AC-013），不推迟到首个任务；`Standalone` 的 `StartupTimeout`/`ShutdownTimeout`/`RestartLimit`/`RestartBackoff` 为 ≤0 时按默认值归一化（30s / 10s / 3 / 1s），其余零值调优字段按引擎默认处理。流式调优的完整语义见 [流式与缓冲策略](streaming.md)。
+
+健康检查默认 10s / 5s / 连续 3 次失败：空闲（`idle`）Worker 在少于 `Health.Failures` 次探针失败前仍保持可租，第 `Failures` 次（默认 3）连续失败才转重连，因此空闲进程崩溃存在「假 idle」窗口；窗口内租到旧连接而失败的任务会以不可复用错误触发 `Drain` 加速下一次失败探针转入重连。对切换时延敏感可调小 `Health.Interval`（如 1–2s）或 `Health.Failures`（如 1–2），代价是短暂探活抖动更易触发连接重建（对 Remote 同样生效）。完整时延上界、公开错误码与取舍见[部署契约 §4](deployment.md#空闲进程崩溃的假-idle-窗口)。
 
 **性能**：同一连接上对同一内容类的重复转换会在 UNO 会话内缓存运行时文档服务名列表，后续同类任务无需每任务再发起服务名查询；该行为自动生效、无需配置，且不影响 Filter 解析（见 [决策 §6.25](decisions-and-open-questions.md)）。
 
@@ -242,7 +244,7 @@ CLI 对应 `convert --password P` 与 `batch --passwords 'alpha,,beta'` / `--pas
 
 引擎内部 `internal/engine.Error{Op, Code, Source, Err}` 用 16 个 `Code` / 15 个哨兵细分（`ENCRYPTED_DOCUMENT`/`WRONG_PASSWORD`/`IO`/`CONNECTION` 等，`INTERNAL` 为仅日志兜底、无业务哨兵），根包按固定优先级映射为上表 22 个公共码；`Op` 标识失败阶段（`stage/acquire/load/filter/export/close/validate/finalize/cleanup/reconnect/capabilities`）。`CodeIO` 在 `load` → `DOCUMENT_LOAD_FAILED`、`export`/`finalize` → `DOCUMENT_EXPORT_FAILED`，其余阶段 → `EXECUTION_UNKNOWN`；非引擎错误与未识别引擎码兜底为 `INTERNAL_ERROR`（Op 由调用方给出：config/validate/convert/batch/stream/capabilities/health/runtime/preview/extract）。映射实现见根包 `errors.go`。**CLI 与外部调用方只应匹配这 22 个公共码**，引擎内部码不是公共契约。
 
-共享目录不存在时，`New` 返回 `INVALID_CONFIG`，同时可用 `errors.Is(err, os.ErrNotExist)` 检查文件系统原因。重连期间，等待中的任务可先因自身截止时间到期而失败。如果所有 Worker 先耗尽恢复预算，则返回 `WORKER_UNHEALTHY`，错误链保留最后的恢复失败。即使该原因含有 `context.DeadlineExceeded` 或 `context.Canceled`，也应按公共错误码判断本次任务的结果。
+共享目录不存在时，`New` 返回 `INVALID_CONFIG`，同时可用 `errors.Is(err, os.ErrNotExist)` 检查文件系统原因。重连期间，等待中的任务可先因自身截止时间到期而失败。如果所有 Worker 先耗尽恢复预算，则返回 `WORKER_UNHEALTHY`，错误链保留最后的恢复失败。即使该原因含有 `context.DeadlineExceeded` 或 `context.Canceled`，也应按公共错误码判断本次任务的结果。Standalone 监督耗尽退出导致重连直接结束时，对应 Worker 会被置为 `removed`，最终向等待任务返回 `WORKER_UNHEALTHY`；而 Pool/Runtime 正常 `Close` 引起的恢复等待取消不算恢复失败，不会误标 `removed`，也不打印 worker removed 错误日志。
 
 ## 6. 超时（A9）
 
@@ -272,13 +274,15 @@ LO_TEST_ENDPOINT=127.0.0.1:2002 LO_TEST_ENDPOINTS=127.0.0.1:2008,127.0.0.1:2009 
 
 ⚠️ `TestIntegrationReconnectLifecycle` 与 `TestStabilityMidFlightDisconnect` **会 kill 端口上的进程**，必须指向一次性 scratch 实例、最后单独运行。多个 Converter 的 pool 并存连同一 LO 实例时组件探针可能互相看到对方文档，测试需拉长 `HealthCheckInterval` 或用不同端口。
 
+`TestIntegrationStandaloneCrashRecovery` 由 `LO_TEST_SOFFICE` 门控：本地 `make test`（未设置 `LO_TEST_SOFFICE`）会跳过，CI `lo-matrix` 作业会运行，用于验证默认 `RestartBackoff`/`Reconnect` 参数下 Standalone 进程崩溃后的自愈能力。
+
 ## 9. 已知限制
 
 - 字节流 IO 默认使用文件通道。设置 `Request.DirectStream` 并同时提供 `SourceReader` 和 `DestinationWriter`，转换引擎通过 UNO 流回调传输输入和校验后的输出，内存缓冲受配置限制。LibreOffice 过滤器与 profile 有各自的临时目录行为。
 - 加密/损坏文档的判定以**交互通道的三态证据**为主：注入 `InteractionHandler` 后，LO 通过 UNO `XInteractionHandler` 回调发起密码请求，SDK 可程序化应答；`PASSWORD_REENTER` 会精确区分 `WRONG_PASSWORD`。未注入策略时不导出 `XInteractionHandler`，退化到有界的 CFB 目录流名 / ODF manifest 兜底探测，保持默认无头兜底行为（AC-036）。旧版「损坏 `.doc` 因 OLE2 magic 被误判为加密」的限制已在 M6 修复（见 [M6 报告](reports/m6-interaction-report.md)）。
 - 人工交互（弹窗/等待 stdin）仍不支持；交互策略是程序化的 UNO 回调应答。静态密码 `Request.Password` 与策略注入可共存；密码不进入日志、`InteractionEvent` 或错误文本。加密的 legacy `.doc`（Word 自有加密）不携带 `EncryptionInfo` 流，只能靠交互通道识别，CFB 兜底不覆盖它。
 - 配置 `Standalone.Metadata` 或远端 `Endpoint.Metadata` 可提供经核验的 `BuildID` 和 `Platform`。`Result.LibreOfficeVersion` 使用 `WorkerID` 对应的任务快照和端点元数据。设定 `Config.CapabilityRefreshInterval` 启用周期刷新。刷新失败保留上一份快照，关闭时停止后台刷新。
-- `PoolConfig.MaxMemoryBytes` 为 Standalone 自管 LibreOffice 进程树的 RSS 阈值。0 关闭。超过阈值后排空并重启。新进程就绪后开始重连，通过健康探针后再次派发。正常 Worker 在 RSS 采样期间暂停接单，健康探测仍按 `Health.Failures` 的连续失败次数判定。因故障摘除的 Worker 首次探测失败即重连。
+- `PoolConfig.MaxMemoryBytes` 为 Standalone 自管 LibreOffice 进程树的 RSS 阈值。0 关闭。超过阈值后排空并重启。新进程就绪后开始重连，通过健康探针后再次派发。正常 Worker 在 RSS 采样期间暂停接单，健康探测仍按 `Health.Failures` 的连续失败次数判定。因故障摘除的 Worker 首次探测失败即重连。单次 RSS 恢复只尝试重启 1 次（不消耗 `RestartLimit` 累计次数），重连阶段仍从重启成功后才起算 `TotalWindow`：正常成功约 3~4s；默认参数下单事件墙钟理论上限约 `20s（旧进程 stop 上限） + 1s（backoff） + 30s（StartupTimeout） + 20s（候选进程 stop 上限）` ≈ 71s，常见僵死场景下两处 `stop` 均在优雅信号等待超时后由 SIGKILL 立即结束，典型约 `10+1+30+10 = 51s`；action `ctx` 取消（如 `Pool.Close`）会立即中止退避/`waitReady`。
 - Windows Standalone 使用 Job Object 回收进程树。确认 UNO 连接的对端属于当前 Job 后才尝试优雅退出，其他情况由 Job Object 强制回收。输出先刷新文件数据，再执行同卷替换。Windows 的目录项持久性由文件系统决定。
 - 26.2.7.2 已在 CI Ubuntu 26.04 x86_64 通过 FR-16 矩阵、加密文档、M6 双向回调、稳定性/基准小值冒烟与破坏性断链重连用例，并在本机 macOS arm64 补跑 1000 次长稳、三通道基准与两个破坏性用例。该分支已于 2026-11-30 上游 EOL，待 27.2.0 正式发布后按 A3 替换，详见 [兼容性记录](compatibility.md)。
 
