@@ -633,6 +633,7 @@ type fakeConverterClient struct {
 	caps            *loconvert.Capabilities
 	capsErr         error
 	closeErr        error
+	recorded        []*loconvert.Request // requests served by the default ConvertStream
 }
 
 func (f *fakeConverterClient) Convert(ctx context.Context, req *loconvert.Request) (*loconvert.Result, error) {
@@ -652,6 +653,7 @@ func (f *fakeConverterClient) ConvertStream(ctx context.Context, in <-chan *loco
 		defer close(out)
 
 		for req := range in {
+			f.recorded = append(f.recorded, req)
 			out <- &loconvert.Result{
 				InputPath:  req.InputPath,
 				OutputPath: req.OutputPath,

@@ -53,6 +53,25 @@ func NormalizeFormat(format string) string {
 	return strings.ToLower(strings.TrimLeft(strings.TrimSpace(format), "."))
 }
 
+// MatchesFormat reports whether a filter with the given Type name and
+// TypeDetection extensions serves format (normalized like NormalizeFormat).
+// Either Type or one of Extensions must equal format; an empty format never
+// matches.
+func MatchesFormat(typeName string, extensions []string, format string) bool {
+	norm := NormalizeFormat(format)
+	if norm == "" {
+		return false
+	}
+
+	if NormalizeFormat(typeName) == norm {
+		return true
+	}
+
+	return slices.ContainsFunc(extensions, func(ext string) bool {
+		return NormalizeFormat(ext) == norm
+	})
+}
+
 // ResolveFilter selects an export filter for the services reported by an
 // already-loaded document. It never performs I/O or guesses from a Filter name.
 func (c *Capabilities) ResolveFilter(documentServices []string, format, filterName string, autoDetect bool) (Filter, error) {
@@ -81,7 +100,7 @@ func (c *Capabilities) ResolveFilter(documentServices []string, format, filterNa
 
 	for i := range c.filters {
 		filter := &c.filters[i]
-		if filter.Flags&FilterExport == 0 || !matchesDocumentService(filter, services) || !matchesFormat(filter, format) {
+		if filter.Flags&FilterExport == 0 || !matchesDocumentService(filter, services) || !MatchesFormat(filter.Type, filter.Extensions, format) {
 			continue
 		}
 
@@ -169,16 +188,6 @@ func (c *Capabilities) availableFormats(services map[string]struct{}) []string {
 func matchesDocumentService(f *Filter, services map[string]struct{}) bool {
 	_, ok := services[f.DocumentService]
 	return ok
-}
-
-func matchesFormat(f *Filter, format string) bool {
-	if NormalizeFormat(f.Type) == format {
-		return true
-	}
-
-	return slices.ContainsFunc(f.Extensions, func(ext string) bool {
-		return NormalizeFormat(ext) == format
-	})
 }
 
 func serviceSet(services []string) map[string]struct{} {

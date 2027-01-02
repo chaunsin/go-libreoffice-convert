@@ -295,11 +295,9 @@ func filterViews(filters []loconvert.FilterView, q filterQuery) []loconvert.Filt
 			}
 		}
 
-		if len(q.ext) > 0 &&
-			!slices.Contains(q.ext, uno.NormalizeFormat(f.Type)) &&
-			!slices.ContainsFunc(f.Extensions, func(ext string) bool {
-				return slices.Contains(q.ext, uno.NormalizeFormat(ext))
-			}) {
+		if len(q.ext) > 0 && !slices.ContainsFunc(q.ext, func(format string) bool {
+			return uno.MatchesFormat(f.Type, f.Extensions, format)
+		}) {
 			continue
 		}
 

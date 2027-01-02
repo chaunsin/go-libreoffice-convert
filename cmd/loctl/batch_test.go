@@ -584,28 +584,8 @@ func TestCmdBatchFilterFormatResolution(t *testing.T) {
 	}
 
 	t.Run("filter-only derives extension for destination", func(t *testing.T) {
-		var gotReqs []*loconvert.Request
-
-		withMockConverter(t, &fakeConverterClient{
-			caps: batchTestCaps(),
-			convertStreamFn: func(_ context.Context, in <-chan *loconvert.Request) <-chan *loconvert.Result {
-				out := make(chan *loconvert.Result)
-				go func() {
-					defer close(out)
-
-					for req := range in {
-						gotReqs = append(gotReqs, req)
-						out <- &loconvert.Result{
-							InputPath:  req.InputPath,
-							OutputPath: req.OutputPath,
-							FilterName: req.FilterName,
-							Status:     loconvert.TaskSucceeded,
-						}
-					}
-				}()
-				return out
-			},
-		})
+		fake := &fakeConverterClient{caps: batchTestCaps()}
+		withMockConverter(t, fake)
 
 		code := cmdBatch(t.Context(), []string{"--filter", "writer_png_Export", srcDocx, srcRaw}, invalidConfig)
 		if code != exitOK {
@@ -613,7 +593,11 @@ func TestCmdBatchFilterFormatResolution(t *testing.T) {
 		}
 
 		wantDests := []string{filepath.Join(dir, "a.png"), filepath.Join(dir, "rawdata.png")}
-		for i, req := range gotReqs {
+		if len(fake.recorded) != len(wantDests) {
+			t.Fatalf("captured %d requests, want %d", len(fake.recorded), len(wantDests))
+		}
+
+		for i, req := range fake.recorded {
 			if req.OutputPath != wantDests[i] || req.FilterName != "writer_png_Export" || req.OutputFormat != "" {
 				t.Fatalf("req[%d] = %+v, want OutputPath=%s FilterName=writer_png_Export OutputFormat empty", i, req, wantDests[i])
 			}
@@ -786,27 +770,8 @@ func TestCmdBatchExecutionAndExitCodes(t *testing.T) {
 	})
 
 	t.Run("forwards filter-data, load-options and store-options", func(t *testing.T) {
-		var gotReqs []*loconvert.Request
-
-		withMockConverter(t, &fakeConverterClient{
-			convertStreamFn: func(_ context.Context, in <-chan *loconvert.Request) <-chan *loconvert.Result {
-				out := make(chan *loconvert.Result)
-				go func() {
-					defer close(out)
-
-					for req := range in {
-						gotReqs = append(gotReqs, req)
-						out <- &loconvert.Result{
-							InputPath:  req.InputPath,
-							OutputPath: req.OutputPath,
-							FilterName: "writer_pdf_Export",
-							Status:     loconvert.TaskSucceeded,
-						}
-					}
-				}()
-				return out
-			},
-		})
+		fake := &fakeConverterClient{}
+		withMockConverter(t, fake)
 
 		code := cmdBatch(t.Context(), []string{
 			"--format", "pdf",
@@ -820,11 +785,11 @@ func TestCmdBatchExecutionAndExitCodes(t *testing.T) {
 			t.Fatalf("exit = %d, want %d", code, exitOK)
 		}
 
-		if len(gotReqs) != 2 {
-			t.Fatalf("captured %d requests, want 2", len(gotReqs))
+		if len(fake.recorded) != 2 {
+			t.Fatalf("captured %d requests, want 2", len(fake.recorded))
 		}
 
-		for i, req := range gotReqs {
+		for i, req := range fake.recorded {
 			if req.FilterData["Quality"] != int32(85) ||
 				req.LoadOptions["Zoom"] != int32(100) ||
 				req.StoreOptions["FilterOptions"] != "UTF8,LF" ||

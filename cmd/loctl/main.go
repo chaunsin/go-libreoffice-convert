@@ -116,7 +116,8 @@ Global Flags:
 
 Commands:
   convert  SRC DST [--format F] [flags]  convert a single document
-  batch    (--format F | --filter N) [flags] FILE...  batch convert multiple documents
+  batch    (--format F | --filter N) [flags] FILE...
+           batch convert multiple documents
   filters  [flags]                       list and filter available import/export filters
   health                                 check LibreOffice endpoint health
   serve    [--listen IP:port]            serve conversion, health and metrics over HTTP
@@ -127,8 +128,10 @@ Commands:
   help     [command]                     display help for a command
 
 Convert Flags:
-`+convertFlagsHelp+`Batch Flags:
-`+batchFlagsHelp+`Notes:
+`+convertFlagsHelp+`
+Batch Flags:
+`+batchFlagsHelp+`
+Notes:
   By default the CLI discovers and starts a local LibreOffice (standalone mode).
   Pass --remote to connect to an already-running instance: -e/--endpoint (or
   LO_ENDPOINT) then selects its URP address; those settings are ignored otherwise.

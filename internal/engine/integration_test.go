@@ -1316,7 +1316,7 @@ func newEncryptedFixtureWith(t *testing.T, endpoint, path, password, filter stri
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	url := fmt.Sprintf("uno:socket,host=%s,port=%s;urp;StarOffice.ComponentContext", "127.0.0.1", portOf(endpoint))
+	url := unoURLForTest(endpoint)
 
 	// LO's protocol-property handshake can transiently fail when a previous
 	// connection was just torn down and LO's acceptor is still settling.
@@ -1346,31 +1346,7 @@ func newEncryptedFixtureWith(t *testing.T, endpoint, path, password, filter stri
 		}
 	}()
 
-	doc, err := s.LoadComponent(ctx, "private:factory/swriter", []any{
-		uno.PropertyValueOf("Hidden", unoBool(true)),
-	})
-	if err != nil {
-		t.Fatalf("create writer document: %v", err)
-	}
-
-	fileURL, ferr := uno.FileURL(path)
-	if ferr != nil {
-		t.Fatalf("file url: %v", ferr)
-	}
-
-	props := []any{
-		uno.PropertyValueOf("FilterName", unoString(filter)),
-		uno.PropertyValueOf("Overwrite", unoBool(true)),
-		uno.PropertyValueOf("Password", unoString(password)),
-	}
-
-	if err := storeToURL(ctx, doc, fileURL, props); err != nil {
-		t.Fatalf("store encrypted fixture: %v", err)
-	}
-
-	if err := closeDocument(doc, testLogger()); err != nil {
-		t.Fatalf("close fixture document: %v", err)
-	}
+	storeRealContainer(ctx, t, s, filepath.Dir(path), filepath.Base(path), filter, password)
 
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("fixture missing after store: %v", err)
@@ -1481,7 +1457,7 @@ func realOfficeSession(t *testing.T, endpoint string) (*uno.Session, context.Con
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	url := fmt.Sprintf("uno:socket,host=127.0.0.1,port=%s;urp;StarOffice.ComponentContext", portOf(endpoint))
+	url := unoURLForTest(endpoint)
 
 	s, err := uno.Dial(ctx, url, testLogger())
 	if err != nil {

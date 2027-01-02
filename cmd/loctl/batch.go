@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	loconvert "github.com/chaunsin/go-libreoffice-convert"
@@ -339,8 +338,8 @@ func resolvePasswords(spec, path string, count int) ([]string, error) {
 // resolveBatchFormat validates --filter (when set) against the live capability
 // snapshot and returns the extension format used to name destination files.
 // With --format omitted, it derives the extension from the filter's first
-// TypeDetection extension; when both are set they must agree (same match rule
-// as uno's format matching: Type or one of Extensions, case-insensitive).
+// TypeDetection extension; when both are set they must agree (uno.MatchesFormat:
+// Type or one of Extensions, case-insensitive).
 func resolveBatchFormat(ctx context.Context, c cmdConverter, format, filterName string) (string, int, bool) {
 	if filterName == "" {
 		return format, exitOK, true
@@ -368,7 +367,7 @@ func resolveBatchFormat(ctx context.Context, c cmdConverter, format, filterName 
 		}
 
 		if format != "" {
-			if !filterMatchesFormat(f, format) {
+			if !uno.MatchesFormat(f.Type, f.Extensions, format) {
 				return "", failUsage("--format %q conflicts with --filter %q (filter extensions: %s); omit --format to derive from --filter",
 					format, filterName, strings.Join(f.Extensions, ", ")), false
 			}
@@ -394,21 +393,6 @@ func firstFilterExtension(f *loconvert.FilterView) string {
 		}
 	}
 	return ""
-}
-
-func filterMatchesFormat(f *loconvert.FilterView, format string) bool {
-	norm := uno.NormalizeFormat(format)
-	if norm == "" {
-		return false
-	}
-
-	if uno.NormalizeFormat(f.Type) == norm {
-		return true
-	}
-
-	return slices.ContainsFunc(f.Extensions, func(ext string) bool {
-		return uno.NormalizeFormat(ext) == norm
-	})
 }
 
 // batchDestination derives the target path: outdir when given, otherwise the

@@ -36,6 +36,30 @@ func TestNormalizeFormat(t *testing.T) {
 	}
 }
 
+func TestMatchesFormat(t *testing.T) {
+	tests := []struct {
+		name       string
+		typeName   string
+		extensions []string
+		format     string
+		want       bool
+	}{
+		{name: "matches type", typeName: "writer_PDF_Export", extensions: []string{"pdf"}, format: "writer_pdf_export", want: true},
+		{name: "matches extension", typeName: "calc_MS_Excel_2007_XML", extensions: []string{"xlsx"}, format: ".XLSX", want: true},
+		{name: "matches secondary extension", typeName: "writer_jpg_Export", extensions: []string{"jpg", "jpeg"}, format: "jpeg", want: true},
+		{name: "no match", typeName: "writer_pdf_Export", extensions: []string{"pdf"}, format: "png", want: false},
+		{name: "empty format never matches", typeName: "writer_pdf_Export", extensions: []string{"pdf", ""}, format: ".", want: false},
+		{name: "no extensions", typeName: "CUSTOM_MEDIA_TYPE", format: "custom_media_type", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := MatchesFormat(tt.typeName, tt.extensions, tt.format); got != tt.want {
+				t.Fatalf("MatchesFormat(%q, %v, %q) = %v, want %v", tt.typeName, tt.extensions, tt.format, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestResolveFilter(t *testing.T) {
 	writer := Filter{
 		Name:            writerPDFExport,
